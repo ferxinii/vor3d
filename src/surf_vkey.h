@@ -16,6 +16,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <stdbool.h>
 #include <math.h>
 
@@ -307,11 +308,11 @@ static inline bool tkey_equals(const void *a, const void *b)
 /* `tris` holds the facet-fan triangles of every piece of the cell. Assembles the
  * boundary surface and splits it into connected components (a pinched cell yields
  * >1). On success fills *out_meshes (malloc'd array, caller frees each + the
- * array) and *out_n (>= 1). Returns 1 (built), 0 (empty / nothing valid), -1 (alloc). */
+ * array) and *out_n (>= 1). Returns 1 (built), 0 (empty), -1 (alloc, or a component
+ * that is not a closed manifold: printed, the caller fails the whole diagram). */
 static inline int build_cell_surface(const s_dynarray *tris, int cell_seed,
                                      s_trimesh **out_meshes, int *out_n)
 {
-    (void)cell_seed;
     *out_meshes = NULL; *out_n = 0;
     size_t Ntri = tris->N;
     if (Ntri == 0) return 0;
@@ -445,14 +446,22 @@ static inline int build_cell_surface(const s_dynarray *tris, int cell_seed,
             nf++;
         }
         s_trimesh m = trimesh_from_arrays(cc, nv, cf, nf);
-        if (trimesh_is_valid(&m)) meshes[nmesh++] = m;   /* else not closed: nothing allocated */
+        if (!trimesh_is_valid(&m)) {     /* never return output known to be wrong */
+            fprintf(stderr, "vor3d_diagram: surface of cell %d: component %d (%d triangles) "
+                            "is not closed (or out of memory); no diagram returned\n",
+                    cell_seed, c, nf);
+            for (int q = 0; q < nmesh; q++) free_trimesh(&meshes[q]);
+            free(meshes); free(cc); free(cf); free(l2); free(labels);
+            dynarray_free(&faces); free(coords);
+            return -1;
+        }
+        meshes[nmesh++] = m;
         for (int t = 0; t < Nf; t++) if (labels[t] == c) /* reset only touched l2 entries */
             for (int k = 0; k < 3; k++) l2[F[3*t+k]] = -1;
     }
     free(cc); free(cf); free(l2); free(labels);
     dynarray_free(&faces); free(coords);
 
-    if (nmesh == 0) { free(meshes); return 0; }
     *out_meshes = meshes;
     *out_n = nmesh;
     return 1;

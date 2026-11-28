@@ -381,6 +381,13 @@ static int lp_cmp_lambda(s_point A, s_point B, s_point s, s_point tj, s_point tk
  * Each category fills both completely from its exact evidence; inc_key then derives
  * the key from the incidence alone (minimal CDT simplex x minimal Voronoi feature),
  * so every construction of one point in every tet/piece of the cell gets one key. */
+/* Per-cell memo of completed clusters: within a cell, the local reference set (k4 or
+ * c3) fixes the sphere/circle, so the walk runs once per cluster per cell. */
+struct inc_memo {
+    int seed;                     /* cell the entries belong to (-1: empty) */
+    s_dynarray e;                 /* int32[9]: rank, local ref[4], global ref[4] */
+};
+
 struct inc_ctx {
     int s;
     const s_points *seeds; const double *w;
@@ -388,6 +395,9 @@ struct inc_ctx {
     const int *tet_vids;          /* NULL: no tet (interior whole-cell hull) */
     int coinc[4];                 /* partner whose bisector contains tet face f, -1 none */
     long *ovf;                    /* per-call count of labels that overflowed bis[] */
+    const struct ncvx_cell_adjacency *adj;   /* cluster walk (inc_cluster_walk) */
+    const uint8_t *degen;         /* [seed] in a >= 5-cospherical Delaunay cell (NULL: none) */
+    struct inc_memo *memo;
 };
 
 /* Close the incidence under tet face f == bisector {s, coinc[f]}.  Weighted
@@ -427,15 +437,110 @@ static void vv_cluster_add(s_vlabel *lb, int s, int j1, int j2, int j3,
     }
 }
 
+/* Lexicographically smallest affinely independent 4-subset of E[0..ne) (sorted
+ * ascending), exact orient3d. Returns 0 if E is coplanar. */
+static int inc_indep4(const int32_t *E, int ne, const s_points *seeds, int32_t k4[4])
+{
+    for (int a = 0; a < ne; a++)
+    for (int b = a+1; b < ne; b++)
+    for (int c = b+1; c < ne; c++)
+    for (int d = c+1; d < ne; d++) {
+        s_point pa = seeds->p[E[a]], pb = seeds->p[E[b]], pc = seeds->p[E[c]], pd = seeds->p[E[d]];
+        if (orient3d(pa.x,pa.y,pa.z, pb.x,pb.y,pb.z, pc.x,pc.y,pc.z, pd.x,pd.y,pd.z) != 0) {
+            k4[0] = E[a]; k4[1] = E[b]; k4[2] = E[c]; k4[3] = E[d];
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Is seed u exactly on the cluster's sphere (rank 3, through ref[0..3]) or circle
+ * (rank 2, through ref[0..2])? Weighted: orthosphere / orthocircle. */
+static int inc_on_cluster(int u, int rank, const int32_t ref[4], const struct inc_ctx *X)
+{
+    const s_point *P = X->seeds->p;
+    if (rank == 3) {
+        s_point sph[4] = { P[ref[0]], P[ref[1]], P[ref[2]], P[ref[3]] };
+        if (!X->w) return test_insphere(sph, P[u]) == 0;
+        double w[4] = { X->w[ref[0]], X->w[ref[1]], X->w[ref[2]], X->w[ref[3]] };
+        return test_orthosphere(4, sph, w, P[u], X->w[u]) == 0;
+    }
+    if (!X->w) return test_points_concyclic(P[ref[0]], P[ref[1]], P[ref[2]], P[u]);
+    return test_points_coorthocircular(P[ref[0]], X->w[ref[0]], P[ref[1]], X->w[ref[1]],
+                                       P[ref[2]], X->w[ref[2]], P[u], X->w[u]);
+}
+
+/* Complete a degenerate cluster C[0..n) (all on the sphere/circle through ref) by a
+ * walk over DT edges: the Delaunay cell (polytope) or face (polygon) of the cluster
+ * is triangulated by the DT, so its boundary edges connect every member. Members
+ * that are not neighbours of the cell's seed are found this way, which makes the
+ * key independent of the cell. Returns the new count, -1 if over INC_CLUSTER_MAX. */
+#define INC_CLUSTER_MAX 64
+static int inc_cluster_walk(int32_t *C, int n, int rank, const int32_t ref[4],
+                            const struct inc_ctx *X)
+{
+    const struct ncvx_cell_adjacency *adj = X->adj;
+    for (int h = 0; h < n; h++) {
+        int m = C[h];
+        for (int k = adj->offset[m]; k < adj->offset[m + 1]; k++) {
+            int u = adj->neighbor[k], seen = 0;
+            for (int i = 0; i < n && !seen; i++) seen = (C[i] == u);
+            if (seen || !inc_on_cluster(u, rank, ref, X)) continue;
+            if (n == INC_CLUSTER_MAX) return -1;
+            C[n++] = u;
+        }
+    }
+    return n;
+}
+
+/* Replace the cell-local reference set ref of a degenerate cluster (rank 3: the
+ * independent 4 of E; rank 2: s + two smallest partners, ref[3] = -1) by the
+ * cluster's canonical one: complete E by inc_cluster_walk, then the smallest
+ * independent 4 (sphere) or the 3 smallest members (circle). Memoised per cell.
+ * Returns 0 if the cluster exceeds INC_CLUSTER_MAX (printed). */
+static int inc_cluster_canon(int32_t ref[4], int rank, const int32_t *E, int ne,
+                             const struct inc_ctx *X)
+{
+    struct inc_memo *M = X->memo;
+    if (M->seed != X->s) { M->seed = X->s; M->e.N = 0; }
+    for (size_t i = 0; i < M->e.N; i++) {
+        const int32_t *m = (const int32_t *)M->e.items + 9 * i;
+        if (m[0] == rank && !memcmp(m + 1, ref, 4 * sizeof(int32_t))) {
+            memcpy(ref, m + 5, 4 * sizeof(int32_t));
+            return 1;
+        }
+    }
+    int32_t m[9] = { rank, ref[0], ref[1], ref[2], ref[3] };
+    int32_t C[INC_CLUSTER_MAX];
+    memcpy(C, E, (size_t)ne * sizeof(int32_t));
+    int n = inc_cluster_walk(C, ne, rank, ref, X);
+    if (n < 0) {
+        fprintf(stderr, "ncvx: seed %d: degenerate cluster > %d seeds\n", X->s, INC_CLUSTER_MAX);
+        return 0;
+    }
+    for (int i = 1; i < n; i++) {                         /* sort ascending */
+        int32_t x = C[i]; int j = i - 1;
+        while (j >= 0 && C[j] > x) { C[j+1] = C[j]; j--; }
+        C[j+1] = x;
+    }
+    if (rank == 3) inc_indep4(C, n, X->seeds, ref);
+    else { ref[0] = C[0]; ref[1] = C[1]; ref[2] = C[2]; ref[3] = -1; }
+    memcpy(m + 5, ref, 4 * sizeof(int32_t));
+    dynarray_push(&M->e, m);                              /* on failure: no memo, still correct */
+    return 1;
+}
+
 /* Key + cdt[] from the incidence (fmask, bis) alone:
  *   CDT simplex  = the tet vertices on every face in fmask (vertex/edge/face/none);
  *   Voronoi feature = rank of the partner normals {t - s}: 3 vertex, 2 edge, 1 face.
  *   CDT vertex          -> TV(v)
  *   Voronoi vertex      -> VV(lexicographically smallest affinely independent 4-subset
- *                             of {s} + bis; exact orient3d; need not contain s)
- *   CDT edge x V. edge  -> EE(s, two smallest partners, edge)
- *   CDT face x V. edge  -> EF(s, two smallest partners, face)
+ *                             of the cluster; exact orient3d; need not contain s)
+ *   CDT edge x V. edge  -> EE(three smallest cluster members, edge)
+ *   CDT face x V. edge  -> EF(three smallest cluster members, face)
  *   CDT edge x V. face  -> VB(edge, s, t)
+ * Cluster = {s} + bis, completed by inc_cluster_walk when s is degen (bis only holds
+ * the neighbours of s), so the same point gets the same key in every cell.
  * Any other combination is not a vertex (inconsistent incidence): returns 0 and
  * leaves the key unchanged (the caller pre-sets its construction key). */
 static long g_inc_bad = 0;
@@ -465,21 +570,23 @@ static int inc_key(s_vlabel *lb, const struct inc_ctx *X)
     if (pc == 3) {
         key = vkey_TV(cs[0]);
     } else {
-        int vv = 0, k4[4] = { 0 };
-        for (int a = 0; a < ne && !vv; a++)
-        for (int b = a+1; b < ne && !vv; b++)
-        for (int cc = b+1; cc < ne && !vv; cc++)
-        for (int d = cc+1; d < ne && !vv; d++) {
-            s_point pa = X->seeds->p[E[a]], pb = X->seeds->p[E[b]];
-            s_point pq = X->seeds->p[E[cc]], pd = X->seeds->p[E[d]];
-            if (orient3d(pa.x,pa.y,pa.z, pb.x,pb.y,pb.z, pq.x,pq.y,pq.z, pd.x,pd.y,pd.z) != 0) {
-                k4[0] = E[a]; k4[1] = E[b]; k4[2] = E[cc]; k4[3] = E[d]; vv = 1;
-            }
-        }
+        int32_t k4[4] = { 0 };
+        int vv = inc_indep4(E, ne, X->seeds, k4);
         int rank = vv ? 3 : (np >= 2 ? 2 : np);
+        int32_t c3[3] = { X->s, np > 0 ? P[0] : -1, np > 1 ? P[1] : -1 };
+        if (rank >= 2 && X->degen && X->degen[X->s]) {
+            int32_t ref[4] = { k4[0], k4[1], k4[2], k4[3] };
+            if (rank == 2) { ref[0] = c3[0]; ref[1] = c3[1]; ref[2] = c3[2]; ref[3] = -1; }
+            if (!inc_cluster_canon(ref, rank, E, ne, X)) {  /* fails the surface (as bis[] ovf) */
+                lb->ovf = 255;
+                return 0;
+            }
+            if (rank == 3) memcpy(k4, ref, sizeof(k4));
+            else memcpy(c3, ref, sizeof(c3));
+        }
         if      (rank == 3)              key = vkey_VV(k4[0], k4[1], k4[2], k4[3]);
-        else if (rank == 2 && pc == 2)   key = vkey_EE(X->s, P[0], P[1], cs[0], cs[1]);
-        else if (rank == 2 && pc == 1)   key = vkey_EF(X->s, P[0], P[1], cs[0], cs[1], cs[2]);
+        else if (rank == 2 && pc == 2)   key = vkey_EE(c3[0], c3[1], c3[2], cs[0], cs[1]);
+        else if (rank == 2 && pc == 1)   key = vkey_EF(c3[0], c3[1], c3[2], cs[0], cs[1], cs[2]);
         else if (rank == 1 && pc == 2)   key = vkey_VB(cs[0], cs[1], X->s, P[0]);
         else { g_inc_bad++; return 0; }
     }
@@ -571,13 +678,54 @@ struct ncvx_cellbuf {
     s_dynarray vsg;    /* int8: tet-vertex x bisector signs */
     s_dynarray def;    /* s_cid3[3]: defining planes per candidate (NCVX_AUDIT only) */
     long ovf;          /* labels whose partner list overflowed SV_NBIS (inc_finish) */
+    const struct ncvx_cell_adjacency *adj;
+    uint8_t *degen;    /* [N] (owned): seed_degenerate_flags */
+    struct inc_memo memo;
 };
 #define NCVX_CELLBUF_INIT { { .item_size = sizeof(s_point) }, { .item_size = sizeof(s_vlabel) }, \
                             { .item_size = sizeof(int) }, { .item_size = 1 }, { .item_size = 1 }, \
-                            { .item_size = 3 * sizeof(s_cid3) }, 0 }
+                            { .item_size = 3 * sizeof(s_cid3) }, 0, NULL, NULL, \
+                            { -1, { .item_size = 9 * sizeof(int32_t) } } }
 #define NCVX_CELLBUF_FREE(cb) do { dynarray_free(&(cb).pts); dynarray_free(&(cb).cand);  \
         dynarray_free(&(cb).pmap); dynarray_free(&(cb).set); dynarray_free(&(cb).vsg); \
-        dynarray_free(&(cb).def); } while (0)
+        dynarray_free(&(cb).def); free((cb).degen); (cb).degen = NULL; \
+        dynarray_free(&(cb).memo.e); } while (0)
+
+/* degen[v] = 1 iff real seed v is a vertex of a Delaunay cell with >= 5 cospherical
+ * (weighted: orthospherical) vertices, i.e. of two face-adjacent DT tets whose
+ * opposite vertex lies exactly on the other's sphere. Every member of such a
+ * cluster is marked, and so is every member of a >= 4 cocircular set (that circle
+ * lies on a >= 5-point sphere). Unmarked seeds have complete clusters in their own
+ * neighbour list, so inc_key never walks for them. NULL on allocation failure. */
+static uint8_t *seed_degenerate_flags(const s_scplx *dt, const s_points *seeds,
+                                      const double *w, int N)
+{
+    uint8_t *degen = calloc((size_t)(N > 0 ? N : 1), 1);
+    if (!degen) return NULL;
+    for (const s_ncell *t = dt->head; t; t = t->next) {
+        const int *v = t->vertex_id;
+        if (v[0] < 0 || v[0] >= N || v[1] < 0 || v[1] >= N ||
+            v[2] < 0 || v[2] >= N || v[3] < 0 || v[3] >= N) continue;
+        for (int f = 0; f < 4; f++) {
+            const s_ncell *o = t->opposite[f];
+            if (!o || (uintptr_t)o < (uintptr_t)t) continue;     /* each pair once */
+            int q = -1;
+            for (int k = 0; k < 4; k++) {
+                int x = o->vertex_id[k];
+                if (x != v[0] && x != v[1] && x != v[2] && x != v[3]) { q = x; break; }
+            }
+            if (q < 0 || q >= N) continue;
+            s_point sph[4] = { seeds->p[v[0]], seeds->p[v[1]], seeds->p[v[2]], seeds->p[v[3]] };
+            int on;
+            if (w) {
+                double ws[4] = { w[v[0]], w[v[1]], w[v[2]], w[v[3]] };
+                on = test_orthosphere(4, sph, ws, seeds->p[q], w[q]) == 0;
+            } else on = test_insphere(sph, seeds->p[q]) == 0;
+            if (on) { degen[v[0]] = degen[v[1]] = degen[v[2]] = degen[v[3]] = degen[q] = 1; }
+        }
+    }
+    return degen;
+}
 
 /* NCVX_AUDIT (debug, env): recompute every candidate's incidence by brute force --
  * lp3_feasible(defining triple; plane) == 0 for each tet face and neighbour
@@ -969,7 +1117,7 @@ static int clip_vcell_clip_tet_lp(int seed_id, const s_points *seeds,
     if (!dynarray_ensure_capacity(&cb->vsg, (size_t)(4 * (NB ? NB : 1)))) goto err;
     int8_t *vs = cb->vsg.items;
     struct inc_ctx X = { seed_id, seeds, seed_weights, nbr, NB, tet_vids, { -1, -1, -1, -1 },
-                         pc_out ? &cb->ovf : NULL };
+                         pc_out ? &cb->ovf : NULL, cb->adj, cb->degen, &cb->memo };
     for (int k = 0; k < NB; k++) {
         s_point t = seeds->p[nbr[k]];
         double wt = seed_weights ? seed_weights[nbr[k]] : 0.0;
@@ -1266,7 +1414,7 @@ static int emit_interior_cell(int seed_id, const s_points *seeds,
     s_point s = seeds->p[seed_id];
     double s_w = seed_weights ? seed_weights[seed_id] : 0.0;
     struct inc_ctx X = { seed_id, seeds, seed_weights, nbr, NB, NULL, { -1, -1, -1, -1 },
-                         pc_out ? &cb->ovf : NULL };
+                         pc_out ? &cb->ovf : NULL, cb->adj, cb->degen, &cb->memo };
     for (int vi = 0; vi < n_vtx; vi++) {
         int j1 = vor_vtx[3*vi+0], j2 = vor_vtx[3*vi+1], j3 = vor_vtx[3*vi+2];
         s_point tetc[4] = { s, seeds->p[j1], seeds->p[j2], seeds->p[j3] };
@@ -2476,6 +2624,133 @@ static s_mo_heap mo_heap_pop(s_mo_heap *h, int *n)
     return top;
 }
 
+/* NCVX_KEYAUDIT (debug, env): the same point gets the same key in every cell.
+ * Over all surface corners of all cells: (a) one key -> one point (coordinates
+ * within 1e-12 of the bbox); (b) corners of DIFFERENT cells that coincide (same
+ * 1e-9 * bbox quantisation cell) and name the same feature (ka_same_feature) carry
+ * one seed cluster (a split = both seed sets on one circle/sphere, exact). Debug only: tolerances here never
+ * feed back into the output. */
+typedef struct { s_vkey key; s_point p; int64_t q[3]; int cell; } s_ka_rec;
+static int ka_cmp_key(const void *a, const void *b)
+{
+    const s_ka_rec *x = a, *y = b;
+    int c = sv_vkey_cmp(x->key, y->key);
+    return c ? c : (x->cell > y->cell) - (x->cell < y->cell);
+}
+static int ka_cmp_q(const void *a, const void *b)
+{
+    const s_ka_rec *x = a, *y = b;
+    for (int k = 0; k < 3; k++) if (x->q[k] != y->q[k]) return x->q[k] < y->q[k] ? -1 : 1;
+    return ka_cmp_key(a, b);
+}
+/* Same kind and same CDT part (VV: none; EE: edge d,e; EF: face d,e,f): two such
+ * keys at one point can only differ in the seed cluster, i.e. a naming split. */
+static int ka_same_feature(s_vkey A, s_vkey B)
+{
+    if (A.tag != B.tag) return 0;
+    if (A.tag == VK_VV) return 1;
+    if (A.tag == VK_EE) return A.d == B.d && A.e == B.e;
+    if (A.tag == VK_EF) return A.d == B.d && A.e == B.e && A.f == B.f;
+    return 0;
+}
+/* Exact: do the seed sets of A and B (same feature) lie on one sphere (VV) or one
+ * circle (EE/EF), i.e. name the same point? */
+static int ka_same_cluster(s_vkey A, s_vkey B, const s_points *S, const double *w)
+{
+    const s_point *P = S->p;
+    if (A.tag == VK_VV) {
+        int32_t a[4] = { A.a, A.b, A.c, A.d }, b[4] = { B.a, B.b, B.c, B.d };
+        s_point sph[4] = { P[a[0]], P[a[1]], P[a[2]], P[a[3]] };
+        double ws[4] = { 0 };
+        if (w) for (int k = 0; k < 4; k++) ws[k] = w[a[k]];
+        for (int k = 0; k < 4; k++) {
+            int on = w ? test_orthosphere(4, sph, ws, P[b[k]], w[b[k]]) == 0
+                       : test_insphere(sph, P[b[k]]) == 0;
+            if (!on) return 0;
+        }
+        return 1;
+    }
+    int32_t b[3] = { B.a, B.b, B.c };
+    for (int k = 0; k < 3; k++) {
+        int u = b[k];
+        if (u == A.a || u == A.b || u == A.c) continue;
+        int on = w ? test_points_coorthocircular(P[A.a], w[A.a], P[A.b], w[A.b], P[A.c], w[A.c], P[u], w[u])
+                   : test_points_concyclic(P[A.a], P[A.b], P[A.c], P[u]);
+        if (!on) return 0;
+    }
+    return 1;
+}
+static void ncvx_key_audit(int N, const s_dynarray *surf, const s_points *seeds, const double *w)
+{
+    size_t n = 0;
+    for (int i = 0; i < N; i++) n += 3 * surf[i].N;
+    s_ka_rec *R = malloc((n ? n : 1) * sizeof(s_ka_rec));
+    if (!R) return;
+    double lo[3] = { DBL_MAX, DBL_MAX, DBL_MAX }, hi[3] = { -DBL_MAX, -DBL_MAX, -DBL_MAX };
+    size_t m = 0;
+    for (int i = 0; i < N; i++)
+        for (size_t t = 0; t < surf[i].N; t++) {
+            const s_surf_tri *tr = (const s_surf_tri *)dynarray_get_ptr_c(&surf[i], t);
+            for (int k = 0; k < 3; k++) {
+                R[m].key = tr->v[k].key; R[m].p = tr->v[k].p; R[m].cell = i;
+                const double *c = &tr->v[k].p.x;
+                for (int d = 0; d < 3; d++) { if (c[d] < lo[d]) lo[d] = c[d]; if (c[d] > hi[d]) hi[d] = c[d]; }
+                m++;
+            }
+        }
+    double L = fmax(hi[0] - lo[0], fmax(hi[1] - lo[1], hi[2] - lo[2]));
+    double eq = 1e-12 * L, h = 1e-9 * L;
+    /* (a) per key: all coordinates agree. Also dedups (cell, key) for (b). */
+    qsort(R, m, sizeof(s_ka_rec), ka_cmp_key);
+    long nkey = 0, far = 0;
+    size_t u = 0;
+    for (size_t a = 0; a < m; ) {
+        size_t b = a + 1;
+        while (b < m && !sv_vkey_cmp(R[b].key, R[a].key)) b++;
+        nkey++;
+        int bad = 0;
+        for (size_t x = a + 1; x < b; x++)
+            if (fabs(R[x].p.x - R[a].p.x) > eq || fabs(R[x].p.y - R[a].p.y) > eq ||
+                fabs(R[x].p.z - R[a].p.z) > eq) bad = 1;
+        far += bad;
+        for (size_t x = a; x < b; x++)
+            if (x == a || R[x].cell != R[x - 1].cell) R[u++] = R[x];
+        a = b;
+    }
+    m = u;
+    /* (b) per quantised point: one key across cells. */
+    for (size_t x = 0; x < m; x++) {
+        const double *c = &R[x].p.x;
+        for (int d = 0; d < 3; d++) R[x].q[d] = (int64_t)floor((c[d] - lo[d]) / h);
+    }
+    qsort(R, m, sizeof(s_ka_rec), ka_cmp_q);
+    long split = 0, shown = 0;
+    for (size_t a = 0; a < m; ) {
+        size_t b = a + 1;
+        while (b < m && !memcmp(R[b].q, R[a].q, sizeof(R[a].q))) b++;
+        int bad = 0;
+        for (size_t x = a; x < b && !bad; x++)
+            for (size_t y = x + 1; y < b && !bad; y++)
+                if (R[x].cell != R[y].cell && ka_same_feature(R[x].key, R[y].key) &&
+                    sv_vkey_cmp(R[x].key, R[y].key) &&
+                    ka_same_cluster(R[x].key, R[y].key, seeds, w)) bad = 1;
+        if (bad) {
+            split++;
+            if (shown++ < 4) {
+                fprintf(stderr, "keyaudit split at (%.17g %.17g %.17g):", R[a].p.x, R[a].p.y, R[a].p.z);
+                for (size_t x = a; x < b; x++)
+                    fprintf(stderr, " [c%d %d:%d,%d,%d,%d,%d,%d %a %a %a]", R[x].cell, R[x].key.tag, R[x].key.a,
+                            R[x].key.b, R[x].key.c, R[x].key.d, R[x].key.e, R[x].key.f, R[x].p.x, R[x].p.y, R[x].p.z);
+                fprintf(stderr, "\n");
+            }
+        }
+        a = b;
+    }
+    fprintf(stderr, "ncvx keyaudit: %ld keys, %ld with differing points, "
+                    "%ld points with several keys across cells\n", nkey, far, split);
+    free(R);
+}
+
 static int merge_orphans_pass(const s_points *real_seeds,
                               int N, s_dynarray *surf, s_dynarray *pcs,
                               s_dynarray *piece_tri_off, s_vcell *vcells)
@@ -2828,6 +3103,8 @@ static int clip_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
     int NVD = adj->vtx_off[N];                            /* total Voronoi-vertex duals */
     if (NVD > 0 && !(resolved = calloc((size_t)NVD, sizeof(int)))) goto err;
     if (!(cellkind = calloc((size_t)N, 1))) goto err;
+    cb.adj = adj;
+    if (!(cb.degen = seed_degenerate_flags(seed_dt, real_seeds, seed_weights, N))) goto err;
 
     /* Part II classification. A cell is BOUNDARY if it is unbounded (an unbounded
      * Voronoi edge -> apex == -1) or it can reach the domain surface; otherwise
@@ -3081,6 +3358,7 @@ static int clip_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
         }
     }
 
+    if (want_surface && getenv("NCVX_KEYAUDIT")) ncvx_key_audit(N, surf, real_seeds, seed_weights);
     if (merge_orphans) {
         /* Step 1: close each cell's piece_tri_off with the final offset (= end of
          * the last piece's triangles), now that all pieces are emitted. */

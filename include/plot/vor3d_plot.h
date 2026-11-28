@@ -344,6 +344,7 @@ static inline void r3d_add_mesh(r3d_scene *S, const s_point *p, int Np, const in
     for (int f = 0; f < Nf; f++) {
         s_point a = q[tri[3*f]], b = q[tri[3*f+1]], c = q[tri[3*f+2]];
         s_point n = r3d__unit(cross_prod(subtract_points(b, a), subtract_points(c, a)));
+        if (n.x == 0 && n.y == 0 && n.z == 0) continue;   /* zero area (collinear fan corner) */
         s_point fc = scale_point(sum_points(sum_points(a, b), c), 1.0/3.0);
         if (st.convex && dot_prod(n, subtract_points(fc, cm)) < 0) n = scale_point(n, -1.0);
         if (st.hide && st.hide(st.hide_ctx, fc, n)) continue;
