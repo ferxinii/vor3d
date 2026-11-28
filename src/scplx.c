@@ -306,7 +306,7 @@ void extract_vertices_face(const s_scplx *scplx, const s_ncell *ncell, int dim_f
         exit(1);
     }
 
-    int face_vertex_id[dim_face+1];
+    int face_vertex_id[4];
     extract_ids_face(ncell, dim_face, v_localid, face_vertex_id);
     for (int ii=0; ii<dim_face+1; ii++) {
         out[ii] = scplx->points.p[face_vertex_id[ii]];
@@ -327,7 +327,7 @@ void extract_weights_face(const s_scplx *scplx, const s_ncell *ncell, int dim_fa
         return;
     }
 
-    int ids[dim_face+1];
+    int ids[4];
     extract_ids_face(ncell, dim_face, v_localid, ids);
     for (int i=0; i<dim_face+1; i++)
         out[i] = scplx->weights ? scplx->weights[ids[i]] : 0.0;
@@ -343,7 +343,7 @@ void extract_vertices_and_weights_face(const s_scplx *scplx, const s_ncell *ncel
         exit(1);
     }
 
-    int ids[dim_face+1];
+    int ids[4];
     extract_ids_face(ncell, dim_face, v_localid, ids);
     for (int i = 0; i < dim_face+1; i++) {
         pts_out[i] = scplx->points.p[ids[i]];
@@ -361,7 +361,7 @@ void face_localid_of_adjacent_ncell(const s_ncell *ncell, int dim_face, const in
 
     s_ncell *adjacent = ncell->opposite[id_adjacent];
 
-    int vertex_id_face[dim_face+1];
+    int vertex_id_face[4];
     extract_ids_face(ncell, dim_face, v_localid, vertex_id_face);
 
     int kk = 0;
@@ -439,7 +439,7 @@ static int mark_ncells_incident_face_STEP(int mark_stamp, s_ncell *ncell, int di
             adjacent_ncell->mark_token2 = mark_stamp;
             if (!dynarray_push(out_ncell_ptrs, &adjacent_ncell)) return 0;
             
-            int new_v_localid[3-dim_face];
+            int new_v_localid[4];
             face_localid_of_adjacent_ncell(ncell, dim_face, v_localid, ii, new_v_localid);
 
             /* Recursion: */

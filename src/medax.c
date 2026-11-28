@@ -321,7 +321,7 @@ fail:
  * counts (tests/bench_inside.c). */
 /* grid: inside-classification cache over the winding number (exact agreement
  * by construction; surface-adjacent voxels fall back to the winding sum).
- * NULL = plain winding (build failure, or MEDAX_NOGRID=1 for A/B timing). */
+ * NULL = plain winding (grid build failure). */
 static int mesh_inside(const s_trimesh *mesh, const s_trimesh_inside_grid *grid,
                        s_point p)
 {
@@ -641,12 +641,10 @@ s_medax medax_from_trimesh(const s_trimesh *mesh, double r_sample,
      * surface itself (see mesh_inside), cached in a classification grid --
      * O(1) per query away from the surface, exact winding fallback in
      * surface-adjacent voxels.  No construction step that can fail: if the
-     * grid build fails (or MEDAX_NOGRID is set) every query just runs the
-     * plain winding sum. */
+     * grid build fails every query just runs the plain winding sum. */
     s_trimesh_inside_grid grid;
     const s_trimesh_inside_grid *gp = NULL;
-    if (!getenv("MEDAX_NOGRID") &&
-        trimesh_inside_grid_build(mesh, 128, &grid))
+    if (trimesh_inside_grid_build(mesh, 128, &grid))
         gp = &grid;
     MEDAX_TICK("grid");
 
