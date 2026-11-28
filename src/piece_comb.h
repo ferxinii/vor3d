@@ -147,6 +147,21 @@ static int pc_inc_cmp(const void *A, const void *B)
     return (a->cand > b->cand) - (a->cand < b->cand);
 }
 
+/* 1 iff the candidates span no full-dimensional piece: there are none, or all
+ * share a plane class (the PC_FLAT rule of pcomb_build, without the lattice). */
+static inline int pcomb_is_flat(const s_vlabel *labels, int n, const s_pc_geom *G)
+{
+    if (n == 0) return 1;
+    int acc[PC_MAXC], na = pc_classes(&labels[0], G, acc);
+    for (int i = 1; i < n && na; i++) {
+        int c[PC_MAXC], nc = pc_classes(&labels[i], G, c), m = 0;
+        for (int x = 0; x < na; x++)
+            for (int y = 0; y < nc; y++) if (acc[x] == c[y]) { acc[m++] = acc[x]; break; }
+        na = m;
+    }
+    return na > 0;
+}
+
 static inline int pc_popc(const uint64_t *x, int nw)
 {
     int c = 0;
