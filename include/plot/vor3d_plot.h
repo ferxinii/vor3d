@@ -21,9 +21,11 @@
  *     vor3d_plot_add_points(&S, pts, r, rgb)           a sphere of radius r per point
  *     vor3d_plot_add_tetmesh(&S, tm, shrink, style)    every tet, shrunk by shrink (e.g. 0.8)
  *     vor3d_plot_add_medax(&S, ma, r, rgb)             medial points (+ graph edges if built)
- *     vor3d_plot_add_alpha_complex(&S, ac, r, rgb)     outer tet faces, dangling faces/edges/vertices
+ *     vor3d_plot_add_alpha_complex(&S, ac, r, rgb4)    outer tet faces, dangling faces/edges/vertices,
+ *                                                      rgb4[dim] per dimension (NULL = defaults)
  *     r3d_png(&S, path, view, size)                    square PNG, size x size pixels
  *     r3d_spin_gif(&S, path, view, N_frames, size, fps)
+ *     r3d_gif(path, view, N_frames, size, fps, &ref, frame_fn, ctx)   animation, fixed camera
  *     r3d_scene_free(&S)
  *   Colours:
  *     vor3d_plot_color_vcells(vd)                      one colour per cell, neighbours never equal
@@ -501,6 +503,41 @@ static inline void r3d_spin_gif(const r3d_scene *S, const char *path, r3d_view v
     r3d__free(&F);
 }
 
+/* Fills the (empty) scene S of frame f, and optionally title (a C string drawn at the
+ * top; "\\n" breaks lines, no double quotes; leave it empty for none). */
+typedef void (*r3d_frame_fn)(int f, r3d_scene *S, char title[128], void *ctx);
+
+/* GIF of N_frames scenes built by frame(), seen from a fixed camera: the framing
+ * (ranges and zoom) comes from the scene ref, which should contain everything any
+ * frame draws (e.g. a transparent bounding surface). Needs ffmpeg. */
+static inline void r3d_gif(const char *path, r3d_view v, int N_frames, int size, int fps,
+                           const r3d_scene *ref, r3d_frame_fn frame, void *ctx)
+{
+    r3d__polys Fr = r3d__split_faces(ref);
+    s_point c;
+    double E = r3d__screen_extent(ref, &Fr, v.rot_x, v.rot_z, &c);
+    r3d__free(&Fr);
+    long cores = sysconf(_SC_NPROCESSORS_ONLN);
+    int workers = cores < 1 ? 1 : cores > N_frames ? N_frames : (int)cores;
+    s_gplot *g = gplot_start(GPLOT_GIF_3D, path, .size = {size, size}, .framerate = fps,
+                             .video_parallel_threads = workers);
+    r3d__config(g, c, E, r3d__range_halfwidth(ref, c, E), v);
+    for (int f = 0; f < N_frames; f++) {
+        r3d_scene S = {0};
+        char title[128] = "", cmd[256];
+        frame(f, &S, title, ctx);
+        snprintf(cmd, sizeof cmd, "set label 1 \"%s\" at screen 0.5,0.95 center front font ',%d'",
+                 title, size / 32);
+        if (f == 0) gplot_config(g, cmd);
+        else        gplot_next_frame(g, cmd);
+        r3d__polys F = r3d__split_faces(&S);
+        r3d__draw(g, &S, &F, v.rot_x, v.rot_z);
+        r3d__free(&F);
+        r3d_scene_free(&S);
+    }
+    gplot_end(g);
+}
+
 
 /* ------------------------------------------------------------------------
  * vor3d objects
@@ -603,10 +640,16 @@ static inline int vor3d_plot__find(const int *list, int N, int k, const int *key
     return -1;
 }
 
-/* The faces of K on the boundary of its tets, faces of no tet, edges of no face (tubes)
- * and vertices of no edge (spheres of radius r). Uses the sorted lists of s_alpha_complex. */
-static inline void vor3d_plot_add_alpha_complex(r3d_scene *S, const s_alpha_complex *ac, double r, unsigned rgb)
+/* The maximal simplices of K, coloured by dimension: rgb[3] the faces of K on the
+ * boundary of its tets, rgb[2] faces of no tet, rgb[1] edges of no face (tubes of
+ * radius r/3), rgb[0] vertices of no edge (spheres of radius r). rgb may be NULL
+ * (defaults: VOR3D_PLOT_ALPHA_RGB). Uses the sorted lists of s_alpha_complex. */
+#define VOR3D_PLOT_ALPHA_RGB ((const unsigned[4]){ 0x404040, 0x404040, 0xFDB462, 0x80B1D3 })
+
+static inline void vor3d_plot_add_alpha_complex(r3d_scene *S, const s_alpha_complex *ac, double r,
+                                                const unsigned rgb[4])
 {
+    if (!rgb) rgb = VOR3D_PLOT_ALPHA_RGB;
     int *n_tets = calloc(ac->N_faces + 1, sizeof(int));   /* tets per face */
     bool *e_used = calloc(ac->N_edges + 1, sizeof(bool));  /* edge of some face */
     bool *v_used = calloc(ac->points.N + 1, sizeof(bool)); /* vertex of some edge */
@@ -617,7 +660,8 @@ static inline void vor3d_plot_add_alpha_complex(r3d_scene *S, const s_alpha_comp
             int f = vor3d_plot__find(ac->faces, ac->N_faces, 3, key);
             if (f >= 0) n_tets[f]++;
         }
-    int *tri = malloc(sizeof(int) * 3 * (ac->N_faces + 1)), Nt = 0;
+    /* tri[0..Nb): boundary faces of the tets; tri from the end: faces of no tet. */
+    int *tri = malloc(sizeof(int) * 3 * (ac->N_faces + 1)), Nb = 0, Nd = 0;
     for (int f = 0; f < ac->N_faces; f++) {
         const int *v = &ac->faces[3*f];
         for (int a = 0; a < 3; a++)
@@ -625,16 +669,19 @@ static inline void vor3d_plot_add_alpha_complex(r3d_scene *S, const s_alpha_comp
                 int e = vor3d_plot__find(ac->edges, ac->N_edges, 2, (int[2]){ v[a], v[b] });
                 if (e >= 0) e_used[e] = true;
             }
-        if (n_tets[f] < 2) { memcpy(tri + 3*Nt, v, 3 * sizeof(int)); Nt++; }
+        if (n_tets[f] == 1)      { memcpy(tri + 3*Nb, v, 3 * sizeof(int)); Nb++; }
+        else if (n_tets[f] == 0) { Nd++; memcpy(tri + 3*(ac->N_faces - Nd), v, 3 * sizeof(int)); }
     }
-    r3d_add_mesh(S, ac->points.p, ac->points.N, tri, Nt, (r3d_style){ .rgb = rgb, .open = true });
+    r3d_add_mesh(S, ac->points.p, ac->points.N, tri, Nb, (r3d_style){ .rgb = rgb[3], .open = true });
+    r3d_add_mesh(S, ac->points.p, ac->points.N, tri + 3*(ac->N_faces - Nd), Nd,
+                 (r3d_style){ .rgb = rgb[2], .open = true });
     for (int e = 0; e < ac->N_edges; e++) {
         const int *v = &ac->edges[2*e];
         v_used[v[0]] = v_used[v[1]] = true;
-        if (!e_used[e]) r3d_add_tube(S, ac->points.p[v[0]], ac->points.p[v[1]], r / 3, rgb);
+        if (!e_used[e]) r3d_add_tube(S, ac->points.p[v[0]], ac->points.p[v[1]], r / 3, rgb[1]);
     }
     for (int i = 0; i < ac->points.N; i++)
-        if (!v_used[i]) r3d_add_sphere(S, ac->points.p[i], r, rgb);
+        if (!v_used[i]) r3d_add_sphere(S, ac->points.p[i], r, rgb[0]);
     free(tri); free(n_tets); free(e_used); free(v_used);
 }
 
