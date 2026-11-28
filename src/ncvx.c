@@ -374,17 +374,39 @@ static int lp_cmp_lambda(s_point A, s_point B, s_point s, s_point tj, s_point tk
 /* Surface extraction helpers (see SURFACE_EXTRACTION_PLAN.md)             */
 /* ---------------------------------------------------------------------- */
 
-/* Canonical identity of the Voronoi vertex dual to DT tet {s,j1,j2,j3} of cell
- * s, robust to cosphericity.  The equidistant cluster is found EXACTLY:
- *   E = {s,j1,j2,j3} + every neighbour of s on the circumsphere (insphere == 0).
- * The key names the smallest affinely independent 4-subset of E (ord_line
- * takes partner planes from it), so every construction of this point (any dual quad of
- * the cluster, or a Voronoi-edge/face crossing that lands on it) produces the
- * SAME key in every tet and piece of the cell.  bis gets ALL partners E\{s},
- * making bisector-plane membership complete. */
-static s_vlabel canonical_vv_label(int s, int j1, int j2, int j3,
-                                   const s_points *seeds, const double *seed_weights,
-                                   const int *nbr, int NB)
+/* Exact incidence of a candidate vertex of (cell s) ^ tet: s_vlabel.fmask (the tet
+ * faces it lies on) + s_vlabel.bis (EVERY neighbour bisector of s it lies on).
+ * Each category fills both completely from its exact evidence; inc_key then derives
+ * the key from the incidence alone (minimal CDT simplex x minimal Voronoi feature),
+ * so every construction of one point in every tet/piece of the cell gets one key. */
+struct inc_ctx {
+    int s;
+    const s_points *seeds; const double *w;
+    const int *nbr; int NB;
+    const int *tet_vids;          /* NULL: no tet (interior whole-cell hull) */
+    int coinc[4];                 /* partner whose bisector contains tet face f, -1 none */
+    long *ovf;                    /* per-call count of labels that overflowed bis[] */
+};
+
+/* Close the incidence under tet face f == bisector {s, coinc[f]}.  Weighted
+ * bisector == bisector coincidences (collinear seeds, matching weights) are not
+ * detected (unsupported). */
+static void inc_close(s_vlabel *lb, const struct inc_ctx *X)
+{
+    if (!X->tet_vids) return;
+    for (int f = 0; f < 4; f++) {
+        int t = X->coinc[f];
+        if (t < 0) continue;
+        if (lb->fmask & (1u << f)) vlabel_add_bis(lb, t);
+        else if (vlabel_has_bis(lb, t)) lb->fmask |= (uint8_t)(1u << f);
+    }
+}
+
+/* Partners of the Voronoi vertex dual to DT tet {s,j1,j2,j3}: j1,j2,j3 plus every
+ * neighbour of s on the same (ortho)sphere (exact), i.e. all bisectors through it. */
+static void vv_cluster_add(s_vlabel *lb, int s, int j1, int j2, int j3,
+                           const s_points *seeds, const double *seed_weights,
+                           const int *nbr, int NB)
 {
     s_point sph[4] = { seeds->p[s], seeds->p[j1], seeds->p[j2], seeds->p[j3] };
     double sph_w[4];
@@ -392,44 +414,94 @@ static s_vlabel canonical_vv_label(int s, int j1, int j2, int j3,
         sph_w[0] = seed_weights[s];  sph_w[1] = seed_weights[j1];
         sph_w[2] = seed_weights[j2]; sph_w[3] = seed_weights[j3];
     }
-    int32_t E[SV_NBIS + 1];
-    int ne = 0;
-    E[ne++] = s; E[ne++] = j1; E[ne++] = j2; E[ne++] = j3;
+    vlabel_add_bis(lb, j1); vlabel_add_bis(lb, j2); vlabel_add_bis(lb, j3);
     for (int k = 0; k < NB; k++) {
         int u = nbr[k];
         if (u == j1 || u == j2 || u == j3) continue;
         int on_sphere = seed_weights
             ? test_orthosphere(4, sph, sph_w, seeds->p[u], seed_weights[u]) == 0
             : test_insphere(sph, seeds->p[u]) == 0;
-        if (!on_sphere) continue;
-        if (ne <= SV_NBIS) E[ne++] = u;
-        else fprintf(stderr, "canonical_vv_label: cospherical cluster >%d (dropped %d)\n",
-                     SV_NBIS + 1, u);
+        if (on_sphere) vlabel_add_bis(lb, u);
     }
-    for (int i = 1; i < ne; i++) {                        /* sort E ascending */
+}
+
+/* Key + cdt[] from the incidence (fmask, bis) alone:
+ *   CDT simplex  = the tet vertices on every face in fmask (vertex/edge/face/none);
+ *   Voronoi feature = rank of the partner normals {t - s}: 3 vertex, 2 edge, 1 face.
+ *   CDT vertex          -> TV(v)
+ *   Voronoi vertex      -> VV(lexicographically smallest affinely independent 4-subset
+ *                             of {s} + bis; exact orient3d; need not contain s)
+ *   CDT edge x V. edge  -> EE(s, two smallest partners, edge)
+ *   CDT face x V. edge  -> EF(s, two smallest partners, face)
+ *   CDT edge x V. face  -> VB(edge, s, t)
+ * Any other combination is not a vertex (inconsistent incidence): returns 0 and
+ * leaves the key unchanged (the caller pre-sets its construction key). */
+static long g_inc_bad = 0;
+static int inc_key(s_vlabel *lb, const struct inc_ctx *X)
+{
+    int32_t E[SV_NBIS + 1];
+    int ne = 0;
+    E[ne++] = X->s;
+    for (int k = 0; k < SV_NBIS; k++) if (lb->bis[k] >= 0) E[ne++] = lb->bis[k];
+    for (int i = 1; i < ne; i++) {                        /* sort ascending */
         int32_t x = E[i]; int j = i - 1;
         while (j >= 0 && E[j] > x) { E[j+1] = E[j]; j--; }
         E[j+1] = x;
     }
-    /* Key = lexicographically smallest AFFINELY INDEPENDENT 4-subset of E (exact
-     * orient3d).  The 4 smallest ids may be coplanar (a grid square shared by two
-     * cube centres' clusters): such a set names a Voronoi edge, not this vertex.
-     * An independent set lies on exactly one (ortho)sphere, so the key is unique
-     * to the vertex; it need not contain s. */
-    int k4[4] = { 0, 1, 2, 3 }, found = 0;
-    for (int a = 0; a < ne && !found; a++)
-    for (int b = a+1; b < ne && !found; b++)
-    for (int c = b+1; c < ne && !found; c++)
-    for (int d = c+1; d < ne && !found; d++) {
-        s_point pa = seeds->p[E[a]], pb = seeds->p[E[b]], pc = seeds->p[E[c]], pd = seeds->p[E[d]];
-        if (orient3d(pa.x,pa.y,pa.z, pb.x,pb.y,pb.z, pc.x,pc.y,pc.z, pd.x,pd.y,pd.z) != 0) {
-            k4[0] = a; k4[1] = b; k4[2] = c; k4[3] = d; found = 1;
+    int32_t P[SV_NBIS]; int np = 0;                       /* partners, ascending */
+    for (int i = 0; i < ne; i++) if (E[i] != X->s) P[np++] = E[i];
+
+    uint8_t fm = X->tet_vids ? (uint8_t)(lb->fmask & 0xF) : 0;
+    int pc = __builtin_popcount(fm);
+    int32_t c[3] = { -1, -1, -1 }; int nc = 0;
+    if (pc) for (int j = 0; j < 4; j++) if (!(fm & (1u << j))) c[nc++] = X->tet_vids[j];
+    vk_sort3(&c[0], &c[1], &c[2]);                        /* -1s first ... */
+    int32_t cs[3] = { -1, -1, -1 };                       /* ... so compact them */
+    for (int i = 0, k = 0; i < 3; i++) if (c[i] >= 0) cs[k++] = c[i];
+
+    s_vkey key;
+    if (pc == 3) {
+        key = vkey_TV(cs[0]);
+    } else {
+        int vv = 0, k4[4] = { 0 };
+        for (int a = 0; a < ne && !vv; a++)
+        for (int b = a+1; b < ne && !vv; b++)
+        for (int cc = b+1; cc < ne && !vv; cc++)
+        for (int d = cc+1; d < ne && !vv; d++) {
+            s_point pa = X->seeds->p[E[a]], pb = X->seeds->p[E[b]];
+            s_point pq = X->seeds->p[E[cc]], pd = X->seeds->p[E[d]];
+            if (orient3d(pa.x,pa.y,pa.z, pb.x,pb.y,pb.z, pq.x,pq.y,pq.z, pd.x,pd.y,pd.z) != 0) {
+                k4[0] = E[a]; k4[1] = E[b]; k4[2] = E[cc]; k4[3] = E[d]; vv = 1;
+            }
         }
+        int rank = vv ? 3 : (np >= 2 ? 2 : np);
+        if      (rank == 3)              key = vkey_VV(k4[0], k4[1], k4[2], k4[3]);
+        else if (rank == 2 && pc == 2)   key = vkey_EE(X->s, P[0], P[1], cs[0], cs[1]);
+        else if (rank == 2 && pc == 1)   key = vkey_EF(X->s, P[0], P[1], cs[0], cs[1], cs[2]);
+        else if (rank == 1 && pc == 2)   key = vkey_VB(cs[0], cs[1], X->s, P[0]);
+        else { g_inc_bad++; return 0; }
     }
-    if (!found) fprintf(stderr, "canonical_vv_label: coplanar cluster of %d seeds\n", ne);
-    s_vlabel lb = vlabel_make3(vkey_VV(E[k4[0]], E[k4[1]], E[k4[2]], E[k4[3]]), 0, -1, -1, -1);
-    for (int i = 0; i < ne; i++) if (E[i] != s) vlabel_add_bis(&lb, E[i]);
-    return lb;
+    lb->key = key;
+    memcpy(lb->cdt, cs, sizeof(cs));
+    return 1;
+}
+
+/* Close + key in one call (every candidate goes through this). A label whose
+ * partner list overflowed is reported here, where the context is known: the first
+ * 10 per clip_domain call get a detail line, all are counted for the summary. */
+static void inc_finish(s_vlabel *lb, const struct inc_ctx *X, const char *what)
+{
+    inc_close(lb, X);
+    inc_key(lb, X);
+    if (!lb->ovf || !X->ovf) return;
+    if (++*X->ovf > 10) return;
+    if (X->tet_vids)
+        fprintf(stderr, "SV_NBIS overflow: seed %d tet %d %d %d %d %s: %d%s partners, kept %d\n",
+                X->s, X->tet_vids[0], X->tet_vids[1], X->tet_vids[2], X->tet_vids[3], what,
+                SV_NBIS + lb->ovf, lb->ovf == 255 ? "+" : "", SV_NBIS);
+    else
+        fprintf(stderr, "SV_NBIS overflow: seed %d interior cell %s: %d%s partners, kept %d\n",
+                X->s, what, SV_NBIS + lb->ovf, lb->ovf == 255 ? "+" : "", SV_NBIS);
 }
 
 /* Canonical cocircular cluster of the Voronoi edge dual to DT triangle
@@ -449,7 +521,7 @@ static s_vlabel canonical_vv_label(int s, int j1, int j2, int j3,
 static int canonical_edge_cluster(int cell_seed, int j1, int j2,
                                   const s_points *seeds, const double *seed_weights,
                                   const int *nbr, int NB,
-                                  int32_t out[SV_NBIS])
+                                  int32_t out[SV_NBIS], int *ndrop)
 {
     s_point a = seeds->p[cell_seed], b = seeds->p[j1], c = seeds->p[j2];
     int n = 0;
@@ -463,8 +535,7 @@ static int canonical_edge_cluster(int cell_seed, int j1, int j2,
             : test_points_concyclic(a, b, c, seeds->p[u]);
         if (!concyclic) continue;
         if (n < SV_NBIS) out[n++] = u;
-        else fprintf(stderr, "canonical_edge_cluster: cocircular cluster >%d (dropped %d)\n",
-                     SV_NBIS, u);
+        else (*ndrop)++;                    /* reported by the caller's inc_finish */
     }
     for (int i = 1; i < n; i++) {                         /* sort ascending */
         int32_t x = out[i]; int j = i - 1;
@@ -495,9 +566,74 @@ struct ncvx_cellbuf {
     s_dynarray cand;   /* s_vlabel: labels aligned with pts */
     s_dynarray pmap;   /* int: input -> hull vertex */
     s_dynarray set;    /* char: scatter_labels flags */
+    s_dynarray vsg;    /* int8: tet-vertex x bisector signs */
+    s_dynarray def;    /* s_cid3[3]: defining planes per candidate (NCVX_AUDIT only) */
+    long ovf;          /* labels whose partner list overflowed SV_NBIS (inc_finish) */
 };
 #define NCVX_CELLBUF_INIT { { .item_size = sizeof(s_point) }, { .item_size = sizeof(s_vlabel) }, \
-                            { .item_size = sizeof(int) }, { .item_size = 1 } }
+                            { .item_size = sizeof(int) }, { .item_size = 1 }, { .item_size = 1 }, \
+                            { .item_size = 3 * sizeof(s_cid3) }, 0 }
+#define NCVX_CELLBUF_FREE(cb) do { dynarray_free(&(cb).pts); dynarray_free(&(cb).cand);  \
+        dynarray_free(&(cb).pmap); dynarray_free(&(cb).set); dynarray_free(&(cb).vsg); \
+        dynarray_free(&(cb).def); } while (0)
+
+/* NCVX_AUDIT (debug, env): recompute every candidate's incidence by brute force --
+ * lp3_feasible(defining triple; plane) == 0 for each tet face and neighbour
+ * bisector -- and compare with its label (fmask, bis, key, cdt). */
+static long g_aud_n = 0, g_aud_bad = 0;
+static int ncvx_audit_on(void)
+{
+    static int on = -1;
+    if (on < 0) on = getenv("NCVX_AUDIT") != NULL;
+    return on;
+}
+static void ncvx_audit(const s_point tet[4], const int sigma_f[4], s_point s, double s_w,
+                       const struct inc_ctx *X, const s_dynarray *cand, const s_dynarray *def)
+{
+    for (size_t i = 0; i < cand->N; i++) {
+        const s_vlabel *L = (const s_vlabel *)dynarray_get_ptr_c(cand, i);
+        const s_cid3 *D = (const s_cid3 *)dynarray_get_ptr_c(def, i);
+        s_vlabel B = vlabel_make3(L->key, 0, -1, -1, -1);
+        for (int f = 0; f < 4; f++) {
+            s_cid3 q = { LP3_TET, f };
+            int on = 0;
+            for (int k = 0; k < 3; k++) on |= D[k].type == LP3_TET && D[k].idx == f;
+            if (!on) on = lp3_feasible(tet, sigma_f, s, X->seeds, X->w, s_w, D[0], D[1], D[2], q) == 0;
+            if (on) B.fmask |= (uint8_t)(1u << f);
+        }
+        for (int k = 0; k < X->NB; k++) {
+            s_cid3 q = { LP3_SEED, X->nbr[k] };
+            int on = 0;
+            for (int m = 0; m < 3; m++) on |= D[m].type == LP3_SEED && D[m].idx == q.idx;
+            if (!on) on = lp3_feasible(tet, sigma_f, s, X->seeds, X->w, s_w, D[0], D[1], D[2], q) == 0;
+            if (on) vlabel_add_bis(&B, q.idx);
+        }
+        long save = g_inc_bad;
+        int kok = inc_key(&B, X);
+        g_inc_bad = save;
+        int bis_ok = 1;
+        for (int k = 0; k < SV_NBIS; k++) {
+            if (B.bis[k] >= 0 && !vlabel_has_bis(L, B.bis[k])) bis_ok = 0;
+            if (L->bis[k] >= 0 && !vlabel_has_bis(&B, L->bis[k])) bis_ok = 0;
+        }
+        int ok = B.fmask == L->fmask && bis_ok && kok && sv_vkey_cmp(B.key, L->key) == 0
+                 && memcmp(B.cdt, L->cdt, sizeof(B.cdt)) == 0;
+        g_aud_n++;
+        if (ok) continue;
+        if (++g_aud_bad <= 40) {
+            fprintf(stderr, "AUDIT seed %d tet %d %d %d %d def (%d:%d %d:%d %d:%d) fmask %x/%x key %d:%d,%d,%d,%d,%d,%d / %s%d:%d,%d,%d,%d,%d,%d bis",
+                    X->s, X->tet_vids[0], X->tet_vids[1], X->tet_vids[2], X->tet_vids[3],
+                    D[0].type, D[0].idx, D[1].type, D[1].idx, D[2].type, D[2].idx,
+                    L->fmask, B.fmask, L->key.tag, L->key.a, L->key.b, L->key.c, L->key.d,
+                    L->key.e, L->key.f, kok ? "" : "BAD ", B.key.tag, B.key.a, B.key.b, B.key.c,
+                    B.key.d, B.key.e, B.key.f);
+            for (int k = 0; k < SV_NBIS && L->bis[k] >= 0; k++) fprintf(stderr, " %d", L->bis[k]);
+            fprintf(stderr, " /");
+            for (int k = 0; k < SV_NBIS && B.bis[k] >= 0; k++) fprintf(stderr, " %d", B.bis[k]);
+            fprintf(stderr, "\n");
+        }
+    }
+}
 
 static s_vlabel *scatter_labels(const s_dynarray *cand, const int *pmap,
                                 const s_points *in_pts, const s_points *out_pts,
@@ -713,32 +849,53 @@ static int clip_vcell_clip_tet_lp(int seed_id, const s_points *seeds,
 
     s_dynarray *pts  = &cb->pts;  pts->N  = 0;
     s_dynarray *cand = &cb->cand; cand->N = 0;   /* labels aligned with pts */
+    s_dynarray *def  = &cb->def;  def->N  = 0;   /* NCVX_AUDIT: defining plane triples */
+    int audit = ncvx_audit_on();
+#define PUSH_CAND(PT, LB, D0, D1, D2) do {                                         \
+        if (!dynarray_push(pts, &(PT)) || !dynarray_push(cand, &(LB))) goto err;  \
+        if (audit) { s_cid3 d3_[3] = { D0, D1, D2 };                              \
+                     if (!dynarray_push(def, d3_)) goto err; }                    \
+    } while (0)
+
+    /* Exact side of every tet vertex w.r.t. every bisector, shared by (b), (d) and
+     * the plane classes: vs[4k+j] = sign(|V-s|^2 - |V-t|^2) (power), V = tet[j],
+     * t = nbr[k]; > 0 outside, 0 on (the same predicate as lp3_feasible TTT vs S).
+     * coinc[f] = the partner whose bisector contains tet face f (all 3 vertices on). */
+    if (!dynarray_ensure_capacity(&cb->vsg, (size_t)(4 * (NB ? NB : 1)))) goto err;
+    int8_t *vs = cb->vsg.items;
+    struct inc_ctx X = { seed_id, seeds, seed_weights, nbr, NB, tet_vids, { -1, -1, -1, -1 }, &cb->ovf };
+    for (int k = 0; k < NB; k++) {
+        s_point t = seeds->p[nbr[k]];
+        double wt = seed_weights ? seed_weights[nbr[k]] : 0.0;
+        for (int j = 0; j < 4; j++) {
+            s_point V = tet[j];
+            vs[4*k+j] = (int8_t)-(seed_weights
+                ? power_lp2_feasible_T0_T1_S(V.x,V.y,V.z, s.x,s.y,s.z, t.x,t.y,t.z, s_w, wt)
+                : lp2_feasible_T0_T1_S(V.x,V.y,V.z, s.x,s.y,s.z, t.x,t.y,t.z));
+        }
+        for (int f = 0; f < 4; f++) {
+            int z = 1;
+            for (int j = 0; j < 4; j++) if (j != f && vs[4*k+j] != 0) z = 0;
+            if (z && X.coinc[f] < 0) X.coinc[f] = nbr[k];
+        }
+    }
 
     /* ---- (b) tet vertices inside the cell (2a: owner[] memo) ---- */
     for (int j = 0; j < 4; j++) {
         int V = tet_vids[j];
-        int keep;
-        s_vlabel lb = vlabel_make3(vkey_TV(tet_vids[j]), (uint8_t)(0xF ^ (1 << j)), -1, -1, -1);
-        if (!tie[V]) {
-            keep = (owner[V] == seed_id);   /* exact: V in cell iff its owner is s */
-        } else {                            /* boundary vertex -> exact per-bisector fallback */
-            keep = 1;
-            s_cid3 tri[3]; int n = 0;
-            for (int f = 0; f < 4; f++) if (f != j) tri[n++] = FC[f];  /* 3 faces meeting at j */
-            for (int k = 0; k < NB && keep; k++) {
-                s_cid3 q = { LP3_SEED, nbr[k] };
-                int r = lp3_feasible(tet, sigma_f, s, seeds, seed_weights, s_w, tri[0], tri[1], tri[2], q);
-                if (r < 0) keep = 0;
-                /* V exactly ON B(s,nbr[k]) (e.g. a CDT Steiner vertex hit dead-on
-                 * by the bisector): record the membership, or every facet face
-                 * touching V is skipped as "no common bisector" in
-                 * piece_to_surface and the cell surface opens at V. */
-                else if (r == 0) vlabel_add_bis(&lb, nbr[k]);
-            }
-        }
-        if (keep) {
-            if (!dynarray_push(pts, &tet[j]) || !dynarray_push(cand, &lb)) goto err;
-        }
+        int keep = 1;
+        s_cid3 tri[3]; int n = 0;
+        for (int f = 0; f < 4; f++) if (f != j) tri[n++] = FC[f];  /* 3 faces meeting at j */
+        if (!tie[V]) keep = (owner[V] == seed_id);   /* exact: V in cell iff its owner is s */
+        else for (int k = 0; k < NB && keep; k++)    /* boundary vertex: exact per bisector */
+            if (vs[4*k+j] > 0) keep = 0;
+        if (!keep) continue;
+        /* Bisectors through V (e.g. a CDT Steiner vertex hit dead-on): without them
+         * every facet face touching V is skipped as "no common bisector". */
+        s_vlabel lb = vlabel_make3(vkey_TV(V), (uint8_t)(0xF ^ (1 << j)), -1, -1, -1);
+        for (int k = 0; k < NB; k++) if (vs[4*k+j] == 0) vlabel_add_bis(&lb, nbr[k]);
+        inc_finish(&lb, &X, "(b) tet vertex");
+        PUSH_CAND(tet[j], lb, tri[0], tri[1], tri[2]);
     }
 
     /* ---- (d) tet edge ^ bisector: 1D LP on each of the 6 edges ----
@@ -751,23 +908,15 @@ static int clip_vcell_clip_tet_lp(int seed_id, const s_points *seeds,
         s_point A = tet[e[0]], B = tet[e[1]];
         int lo_k = -1, hi_k = -1, empty = 0;   /* binding LO/HI neighbour index (-1 = segment end) */
         /* Exact ties: other bisectors through the same LO/HI crossing, and
-         * bisectors containing the whole edge. They make the crossing a Voronoi
-         * edge (1 tie) or vertex (>= 2) ON the tet edge, keyed as such below. */
+         * bisectors containing the whole edge -- all go into the incidence. */
         int lo_tie[SV_NBIS], hi_tie[SV_NBIS], n_lo_tie = 0, n_hi_tie = 0;
         int on_k[SV_NBIS], n_on = 0;
+        int lo_drop = 0, hi_drop = 0, on_drop = 0;   /* ties beyond SV_NBIS (-> lb.ovf) */
         for (int k = 0; k < NB && !empty; k++) {
             s_point t = seeds->p[nbr[k]];
             double wt = seed_weights ? seed_weights[nbr[k]] : 0.0;
-            /* exact signs of gX = |X-s|^2 - |X-t|^2 (>0 == X outside this bisector) */
-            int sA, sB;
-            if (seed_weights) {
-                sA = -power_lp2_feasible_T0_T1_S(A.x,A.y,A.z, s.x,s.y,s.z, t.x,t.y,t.z, s_w, wt);
-                sB = -power_lp2_feasible_T0_T1_S(B.x,B.y,B.z, s.x,s.y,s.z, t.x,t.y,t.z, s_w, wt);
-            } else {
-                sA = -lp2_feasible_T0_T1_S(A.x,A.y,A.z, s.x,s.y,s.z, t.x,t.y,t.z);
-                sB = -lp2_feasible_T0_T1_S(B.x,B.y,B.z, s.x,s.y,s.z, t.x,t.y,t.z);
-            }
-            if (sA == 0 && sB == 0 && n_on < SV_NBIS) on_k[n_on++] = k;
+            int sA = vs[4*k+e[0]], sB = vs[4*k+e[1]];    /* > 0 == outside this bisector */
+            if (sA == 0 && sB == 0) { if (n_on < SV_NBIS) on_k[n_on++] = k; else on_drop++; }
             if (sA <= 0 && sB <= 0) continue;            /* edge inside (boundary counts as in) */
             if (sA >= 0 && sB >= 0) { empty = 1; continue; }  /* interior fully outside: also the
                  * endpoint-ON-bisector case (sX==0, other end out) -- the interior is infeasible,
@@ -778,13 +927,13 @@ static int clip_vcell_clip_tet_lp(int seed_id, const s_points *seeds,
             if (slope > 0) {
                 int cmp = lo_k < 0 ? 1 : lp_cmp_lambda(A,B,s, t, seeds->p[nbr[lo_k]],
                         s_w, wt, seed_weights ? seed_weights[nbr[lo_k]] : 0.0);
-                if (cmp > 0) { lo_k = k; n_lo_tie = 0; }
-                else if (cmp == 0 && n_lo_tie < SV_NBIS) lo_tie[n_lo_tie++] = k;
+                if (cmp > 0) { lo_k = k; n_lo_tie = 0; lo_drop = 0; }
+                else if (cmp == 0) { if (n_lo_tie < SV_NBIS) lo_tie[n_lo_tie++] = k; else lo_drop++; }
             } else if (slope < 0) {
                 int cmp = hi_k < 0 ? -1 : lp_cmp_lambda(A,B,s, t, seeds->p[nbr[hi_k]],
                         s_w, wt, seed_weights ? seed_weights[nbr[hi_k]] : 0.0);
-                if (cmp < 0) { hi_k = k; n_hi_tie = 0; }
-                else if (cmp == 0 && n_hi_tie < SV_NBIS) hi_tie[n_hi_tie++] = k;
+                if (cmp < 0) { hi_k = k; n_hi_tie = 0; hi_drop = 0; }
+                else if (cmp == 0) { if (n_hi_tie < SV_NBIS) hi_tie[n_hi_tie++] = k; else hi_drop++; }
             }
         }
         if (empty) continue;
@@ -802,44 +951,20 @@ static int clip_vcell_clip_tet_lp(int seed_id, const s_points *seeds,
             double gA = lp_bisval(A, s, t, s_w, wt), gB = lp_bisval(B, s, t, s_w, wt);
             double lam = gA / (gA - gB);
             s_point Pt = { .x = A.x + lam*(B.x-A.x), .y = A.y + lam*(B.y-A.y), .z = A.z + lam*(B.z-A.z) };
-            uint8_t fm = (uint8_t)((1 << f) | (1 << g));
-            int tie_k[3*SV_NBIS+1], n_tie = 0;
-            for (int i = 0; i < (side ? n_hi_tie : n_lo_tie); i++) tie_k[n_tie++] = side ? hi_tie[i] : lo_tie[i];
-            for (int i = 0; i < n_on; i++) tie_k[n_tie++] = on_k[i];
+            s_vlabel lb = vlabel_make3(vkey_VB(tet_vids[e[0]], tet_vids[e[1]], seed_id, nbr[kk]),
+                                       (uint8_t)((1 << f) | (1 << g)), nbr[kk], -1, -1);
+            for (int i = 0; i < (side ? n_hi_tie : n_lo_tie); i++)
+                vlabel_add_bis(&lb, nbr[side ? hi_tie[i] : lo_tie[i]]);
+            for (int i = 0; i < n_on; i++) vlabel_add_bis(&lb, nbr[on_k[i]]);
+            vlabel_add_ovf(&lb, (side ? hi_drop : lo_drop) + on_drop);
             if (lohi == 0) {                             /* LO == HI: the HI side ties too */
-                tie_k[n_tie++] = hi_k;
-                for (int i = 0; i < n_hi_tie; i++) tie_k[n_tie++] = hi_tie[i];
+                vlabel_add_bis(&lb, nbr[hi_k]);
+                for (int i = 0; i < n_hi_tie; i++) vlabel_add_bis(&lb, nbr[hi_tie[i]]);
+                vlabel_add_ovf(&lb, hi_drop);
             }
-            s_vlabel lb;
-            if (n_tie == 0) {                            /* generic: one bisector */
-                lb = vlabel_make3(vkey_VB(tet_vids[e[0]], tet_vids[e[1]], seed_id, nbr[kk]),
-                                  fm, nbr[kk], -1, -1);
-            } else {
-                /* The tied partners are all cocircular with s (a grid square is
-                 * the common case) -> Voronoi edge ^ tet edge, (c)'s EE key;
-                 * otherwise a Voronoi vertex ON the tet edge, keyed with a
-                 * partner off that circle. */
-                int32_t cl[SV_NBIS];
-                int ncl = canonical_edge_cluster(seed_id, nbr[kk], nbr[tie_k[0]], seeds,
-                                                 seed_weights, nbr, NB, cl);
-                int off = -1;
-                for (int i = 1; i < n_tie && off < 0; i++) {
-                    int in = 0;
-                    for (int c2 = 0; c2 < ncl; c2++) in |= cl[c2] == nbr[tie_k[i]];
-                    if (!in) off = nbr[tie_k[i]];
-                }
-                if (off < 0) {
-                    lb = vlabel_make3(vkey_EE(seed_id, cl[0], cl[1], tet_vids[e[0]], tet_vids[e[1]]),
-                                      fm, -1, -1, -1);
-                    for (int i = 0; i < ncl; i++) vlabel_add_bis(&lb, cl[i]);
-                } else {
-                    lb = canonical_vv_label(seed_id, nbr[kk], nbr[tie_k[0]], off,
-                                            seeds, seed_weights, nbr, NB);
-                    lb.fmask = fm;
-                }
-                for (int i = 0; i < n_tie; i++) vlabel_add_bis(&lb, nbr[tie_k[i]]);
-            }
-            if (!dynarray_push(pts, &Pt) || !dynarray_push(cand, &lb)) goto err;
+            inc_finish(&lb, &X, "(d) edge crossing");
+            s_cid3 q = { LP3_SEED, nbr[kk] };
+            PUSH_CAND(Pt, lb, FC[f], FC[g], q);
         }
     }
 
@@ -882,9 +1007,10 @@ static int clip_vcell_clip_tet_lp(int seed_id, const s_points *seeds,
                 tetc_w_ptr = tetc_w;
             }
             if (circumcentre_tetrahedron_w(tetc, tetc_w_ptr, &Pt)) {
-                s_vlabel lb = canonical_vv_label(seed_id, j1, j2, j3, seeds, seed_weights, nbr, NB);
-                lb.fmask |= on_f;   /* exactly on a tet face: needed to key faces on it */
-                if (!dynarray_push(pts, &Pt) || !dynarray_push(cand, &lb)) goto err;
+                s_vlabel lb = vlabel_make3(vkey_VV(seed_id, j1, j2, j3), on_f, -1, -1, -1);
+                vv_cluster_add(&lb, seed_id, j1, j2, j3, seeds, seed_weights, nbr, NB);
+                inc_finish(&lb, &X, "(a) Voronoi vertex");
+                PUSH_CAND(Pt, lb, a, b, c);
             }
         }
     }
@@ -947,55 +1073,41 @@ static int clip_vcell_clip_tet_lp(int seed_id, const s_points *seeds,
                  * so success is == 3 (all three pivots usable), not merely non-zero. */
                 if (solve_3x3_ppivot(M, rhs, x) == 3) {
                     s_point Pt = { .x = x[0], .y = x[1], .z = x[2] };
-                    /* Canonical re-keying of exactly-degenerate crossings, so
-                     * every construction of the same point in every tet/piece
-                     * welds under one key (see SURFACE_ROBUSTNESS_PLAN.md):
-                     *   zcap  == 0 -> the crossing IS the Voronoi vertex dual
-                     *                 to {s,j1,j2,zcap} (possibly cospherical);
-                     *   nzf >= 2   -> it sits ON the tet vertex common to f,
-                     *                 zf[0], zf[1] (same point as category b);
-                     *   nzf == 1   -> it sits ON the CDT edge shared by f and
-                     *                 zf[0] (face-based EF keys would differ
-                     *                 between the faces around that edge). */
-                    s_vlabel lb;
+                    /* Incidence: faces f + zf; bisectors = every partner through the
+                     * point, by where it sits on the Voronoi edge:
+                     *   zcap  == 0 -> ON the Voronoi vertex {s,j1,j2,zcap}: its
+                     *                 (cospherical) cluster;
+                     *   nzf >= 2   -> ON the tet vertex common to f, zf[0], zf[1]:
+                     *                 the bisectors through that vertex (as in b);
+                     *   otherwise  -> interior of the Voronoi edge: its cocircular
+                     *                 cluster. */
                     uint8_t fm = (uint8_t)(1 << f);
                     for (int zi = 0; zi < nzf; zi++) fm |= (uint8_t)(1 << zf[zi]);
+                    s_vlabel lb = vlabel_make3(vkey_EF(seed_id, j1, j2, tet_vids[fv[0]],
+                                                       tet_vids[fv[1]], tet_vids[fv[2]]),
+                                               fm, j1, j2, -1);
                     if (zcap >= 0) {
-                        lb = canonical_vv_label(seed_id, j1, j2, zcap, seeds, seed_weights, nbr, NB);
-                        lb.fmask = fm;
-                        /* keep the face form as an alternate so PK_FACE
-                         * membership of this face is still recognised */
-                        vlabel_add_alt(&lb, vkey_EF(seed_id, j1, j2,
-                                       tet_vids[fv[0]], tet_vids[fv[1]], tet_vids[fv[2]]));
+                        vv_cluster_add(&lb, seed_id, j1, j2, zcap, seeds, seed_weights, nbr, NB);
                     } else if (nzf >= 2) {
-                        int vloc = 6 - f - zf[0] - zf[1];   /* vertex on all 3 faces */
-                        lb = vlabel_make3(vkey_TV(tet_vids[vloc]),
-                                          (uint8_t)(0xF ^ (1 << vloc)), j1, j2, -1);
-                    } else if (nzf == 1) {
-                        /* on a CDT edge: EE, seed-triple canonicalised over the
-                         * cocircular cluster (collinear dual edges coincide). */
-                        int e2[2]; lp3_shared_edge(f, zf[0], e2);
-                        int32_t cl[SV_NBIS];
-                        int ncl = canonical_edge_cluster(seed_id, j1, j2, seeds, seed_weights, nbr, NB, cl);
-                        lb = vlabel_make3(vkey_EE(seed_id, cl[0], cl[1],
-                                                  tet_vids[e2[0]], tet_vids[e2[1]]),
-                                          fm, -1, -1, -1);
-                        for (int i = 0; i < ncl; i++) vlabel_add_bis(&lb, cl[i]);
+                        int vloc = 6 - f - zf[0] - zf[1];
+                        for (int k = 0; k < NB; k++)
+                            if (vs[4*k+vloc] == 0) vlabel_add_bis(&lb, nbr[k]);
                     } else {
-                        /* generic face crossing: EF, seed-triple canonicalised
-                         * over the cocircular cluster. */
                         int32_t cl[SV_NBIS];
-                        int ncl = canonical_edge_cluster(seed_id, j1, j2, seeds, seed_weights, nbr, NB, cl);
-                        lb = vlabel_make3(vkey_EF(seed_id, cl[0], cl[1],
-                                                  tet_vids[fv[0]], tet_vids[fv[1]], tet_vids[fv[2]]),
-                                          fm, -1, -1, -1);
+                        int ndrop = 0;
+                        int ncl = canonical_edge_cluster(seed_id, j1, j2, seeds, seed_weights, nbr, NB,
+                                                         cl, &ndrop);
                         for (int i = 0; i < ncl; i++) vlabel_add_bis(&lb, cl[i]);
+                        vlabel_add_ovf(&lb, ndrop);
                     }
-                    if (!dynarray_push(pts, &Pt) || !dynarray_push(cand, &lb)) goto err;
+                    inc_finish(&lb, &X, "(c) face crossing");
+                    PUSH_CAND(Pt, lb, a, b, c);
                 }
             }
         }
     }
+#undef PUSH_CAND
+    if (audit) ncvx_audit(tet, sigma_f, s, s_w, &X, cand, def);
 
     {
         s_points P = { (int)pts->N, (s_point *)pts->items };
@@ -1034,6 +1146,7 @@ static int emit_interior_cell(int seed_id, const s_points *seeds,
     s_dynarray *cand = &cb->cand; cand->N = 0;
     s_point s = seeds->p[seed_id];
     double s_w = seed_weights ? seed_weights[seed_id] : 0.0;
+    struct inc_ctx X = { seed_id, seeds, seed_weights, nbr, NB, NULL, { -1, -1, -1, -1 }, &cb->ovf };
     for (int vi = 0; vi < n_vtx; vi++) {
         int j1 = vor_vtx[3*vi+0], j2 = vor_vtx[3*vi+1], j3 = vor_vtx[3*vi+2];
         s_point tetc[4] = { s, seeds->p[j1], seeds->p[j2], seeds->p[j3] };
@@ -1049,7 +1162,9 @@ static int emit_interior_cell(int seed_id, const s_points *seeds,
         if (ok) {
             /* interior cell: all faces are Voronoi walls, so every vertex is a
              * VV point on the bisectors of its (possibly cospherical) cluster. */
-            s_vlabel lb = canonical_vv_label(seed_id, j1, j2, j3, seeds, seed_weights, nbr, NB);
+            s_vlabel lb = vlabel_make3(vkey_VV(seed_id, j1, j2, j3), 0, -1, -1, -1);
+            vv_cluster_add(&lb, seed_id, j1, j2, j3, seeds, seed_weights, nbr, NB);
+            inc_finish(&lb, &X, "Voronoi vertex");
             if (!dynarray_push(pts, &Pt) || !dynarray_push(cand, &lb)) return -1;
         }
     }
@@ -2900,9 +3015,15 @@ static int clip_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
         }
     }
     dynarray_free(&queue);
-    dynarray_free(&cb.pts); dynarray_free(&cb.cand); dynarray_free(&cb.pmap); dynarray_free(&cb.set);
+    NCVX_CELLBUF_FREE(cb);
     free(owner); free(tie); free(resolved); free(cellkind);
     free(pcs); free(surf); free(piece_tri_off); free(vol); free(stamp);
+    if (cb.ovf)
+        fprintf(stderr, "ncvx: %ld vertices exceeded SV_NBIS=%d partners (labels incomplete; "
+                "surfaces may open)\n", cb.ovf, SV_NBIS);
+    if (ncvx_audit_on())
+        fprintf(stderr, "NCVX_AUDIT: %ld candidates, %ld mismatches, %ld inconsistent incidences\n",
+                g_aud_n, g_aud_bad, g_inc_bad);
     return 1;
 
 err:
@@ -2916,7 +3037,7 @@ err:
     }
 err_early:
     dynarray_free(&queue);
-    dynarray_free(&cb.pts); dynarray_free(&cb.cand); dynarray_free(&cb.pmap); dynarray_free(&cb.set);
+    NCVX_CELLBUF_FREE(cb);
     free(owner); free(tie); free(resolved); free(cellkind);
     free(pcs); free(surf); free(piece_tri_off); free(vol); free(stamp);
     return 0;

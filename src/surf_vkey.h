@@ -59,7 +59,11 @@ typedef struct vlabel {
     s_vkey  key;                 /* canonical identity (min over merged keys) */
     uint8_t fmask;
     int8_t  nalt;
+    uint8_t ovf;                 /* partners dropped because bis[] was full (saturating);
+                                    > 0 => incidence incomplete, key may not weld */
     int32_t bis[SV_NBIS];
+    int32_t cdt[3];              /* minimal CDT simplex holding the vertex: sorted global
+                                    vertex ids (1 vertex, 2 edge, 3 face), -1 unused */
     s_vkey  alt[SV_NALT];        /* other merged constructions of this point */
 } s_vlabel;
 
@@ -193,20 +197,34 @@ static inline int sv_vkey_cmp(s_vkey A, s_vkey B)
 static inline s_vlabel vlabel_make3(s_vkey k, uint8_t fmask, int t1, int t2, int t3)
 {
     s_vlabel L;
-    L.key = k; L.fmask = fmask; L.nalt = 0;
+    L.key = k; L.fmask = fmask; L.nalt = 0; L.ovf = 0;
     L.bis[0] = t1; L.bis[1] = t2; L.bis[2] = t3;
     for (int i = 3; i < SV_NBIS; i++) L.bis[i] = -1;
+    L.cdt[0] = L.cdt[1] = L.cdt[2] = -1;
     memset(L.alt, 0, sizeof(L.alt));
     return L;
 }
 
+static inline void vlabel_add_ovf(s_vlabel *dst, int n)
+{
+    int v = dst->ovf + n;
+    dst->ovf = (uint8_t)(v > 255 ? 255 : v);
+}
+
+/* Full list: the partner is dropped and counted in ovf (the caller reports it,
+ * with context -- ncvx.c inc_finish). */
 static inline void vlabel_add_bis(s_vlabel *dst, int t)
 {
     if (t < 0) return;
     for (int k = 0; k < SV_NBIS; k++) if (dst->bis[k] == t) return;   /* already present */
     for (int k = 0; k < SV_NBIS; k++) if (dst->bis[k] < 0) { dst->bis[k] = t; return; }
-    fprintf(stderr, "vlabel_add_bis: >%d bisector partners at one vertex (dropped %d)\n",
-            SV_NBIS, t);
+    vlabel_add_ovf(dst, 1);
+}
+
+static inline int vlabel_has_bis(const s_vlabel *L, int t)
+{
+    for (int k = 0; k < SV_NBIS; k++) if (L->bis[k] == t) return 1;
+    return 0;
 }
 
 static inline void vlabel_add_alt(s_vlabel *dst, s_vkey k)
@@ -220,10 +238,19 @@ static inline void vlabel_add_alt(s_vlabel *dst, s_vkey k)
 /* Coincident candidates deduped to one hull vertex: union the plane evidence
  * and keep the smallest key as the canonical identity (order-independent, so
  * every piece containing the point picks the same one). */
+static long sv_merge_ovf_n = 0;     /* merges that overflowed bis[] (process-wide) */
 static inline void vlabel_merge(s_vlabel *dst, const s_vlabel *src)
 {
     dst->fmask |= src->fmask;
+    int ovf0 = dst->ovf;
     for (int k = 0; k < SV_NBIS; k++) vlabel_add_bis(dst, src->bis[k]);
+    if (dst->ovf > ovf0 && ++sv_merge_ovf_n <= 10)
+        fprintf(stderr, "SV_NBIS overflow: merging two constructions of vertex key %d:%d,%d,%d,%d,%d,%d"
+                " drops %d partners (labels incomplete; surfaces may open)\n",
+                dst->key.tag, dst->key.a, dst->key.b, dst->key.c, dst->key.d, dst->key.e,
+                dst->key.f, dst->ovf - ovf0);
+    if (src->ovf > dst->ovf) dst->ovf = src->ovf;
+    if (dst->cdt[0] < 0) memcpy(dst->cdt, src->cdt, sizeof(dst->cdt));
     if (sv_vkey_cmp(src->key, dst->key) < 0) {
         vlabel_add_alt(dst, dst->key);
         dst->key = src->key;
@@ -873,8 +900,8 @@ static inline int on_plane(s_vkey vk, s_pkey P)
 
 /* Complete plane membership for a (possibly degenerate, merged) vertex: the
  * canonical key alone under-reports for a coincident cluster, so also consult
- * the alternate merged keys and, for a bisector plane of this cell, the
- * unioned partner list. */
+ * the alternate merged keys, the partner list (bisectors of this cell) and the
+ * CDT simplex (boundary faces). */
 static inline int lb_on_plane(const s_vlabel *L, s_pkey P, int cell_seed)
 {
     if (on_plane(L->key, P)) return 1;
@@ -882,6 +909,11 @@ static inline int lb_on_plane(const s_vlabel *L, s_pkey P, int cell_seed)
     if (P.tag == PK_BIS && (P.a == cell_seed || P.b == cell_seed)) {
         int t = (P.a == cell_seed) ? P.b : P.a;
         for (int k = 0; k < SV_NBIS; k++) if (L->bis[k] == t) return 1;
+    }
+    if (P.tag == PK_FACE && L->cdt[0] >= 0) {     /* its CDT simplex is part of face P */
+        int in = 1;
+        for (int k = 0; k < 3 && L->cdt[k] >= 0; k++) in &= vk_in3(L->cdt[k], P.a, P.b, P.c);
+        if (in) return 1;
     }
     return 0;
 }
