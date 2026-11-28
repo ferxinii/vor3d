@@ -56,3 +56,10 @@ target_compile_options(vor3d
     PRIVATE
         -Wall -Werror -Wextra
 )
+
+# Regression tests (CTest): cmake -B build -DVOR3D_BUILD_TESTS=ON, then ctest --test-dir build
+option(VOR3D_BUILD_TESTS "Build the regression tests in tests/" OFF)
+if (VOR3D_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()

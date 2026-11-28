@@ -1,0 +1,44 @@
+# Regression tests, run with CTest. Enabled from the root CMakeLists.txt with
+#   cmake -B build -DVOR3D_BUILD_TESTS=ON && cmake --build build
+#   ctest --test-dir build -j8 --output-on-failure
+# Each test is a program that exits 0 on success. They use library internals
+# (src/, src/hlibs/, the predicate libraries), so they see the private headers.
+# They run from the repo root: meshes are read from example/meshes.
+
+set(GEOM ${PROJECT_SOURCE_DIR}/external/geometry)
+
+# name | source | arguments
+set(VOR3D_TESTS
+    "test_orient3d_dd|tests/test_orient3d_dd.c|"
+    "rt_validate|tests/rt_validate.c|"
+    "rt_sos_degenerate|tests/rt_sos_degenerate.c|"
+    "volume_conservation|tests/volume_conservation.c|"
+    "convex_vs_ncvx|tests/convex_vs_ncvx.c|"
+    "washer_annulus|tests/washer_annulus.c|"
+    "scale_invariance|tests/scale_invariance.c|"
+    "volsph_contrib|tests/volsph_contrib.c|"
+    "alpha_api|tests/alpha_api.c|"
+    "tetmesh_api|tests/tetmesh_api.c|"
+    # geometry's own tests (geometry has no test setup of its own)
+    "geom_winding|external/geometry/tests/test_winding.c|"
+    "geom_trimesh_convex|external/geometry/tests/test_trimesh_convex.c|"
+    "geom_trimesh_repair|external/geometry/tests/test_trimesh_repair.c|"
+    "geom_inside_grid|external/geometry/tests/test_inside_grid.c|example/meshes/trefoil.obj"
+)
+
+foreach(entry ${VOR3D_TESTS})
+    string(REPLACE "|" ";" fields "${entry}")
+    list(GET fields 0 name)
+    list(GET fields 1 src)
+    list(GET fields 2 args)
+    add_executable(${name} ${PROJECT_SOURCE_DIR}/${src})
+    target_include_directories(${name} PRIVATE
+        ${PROJECT_SOURCE_DIR}/src
+        ${PROJECT_SOURCE_DIR}/src/hlibs
+        ${GEOM}/external/robust_predicates)
+    target_compile_definitions(${name} PRIVATE
+        GEOMETRY_COMPILE_LP GEOMETRY_COMPILE_TESTS_IMPLICIT GEOMETRY_COMPILE_TESTS_POWER)
+    target_link_libraries(${name} PRIVATE vor3d m)   # brings the predicate libraries too
+    add_test(NAME ${name} COMMAND ${name} ${args}
+             WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
+endforeach()

@@ -1,7 +1,4 @@
-/* Generates the README figures (docs/img): build a domain, call vor3d, draw.
- *
- *   ./readme_figures [out_dir [figure]]   (default out_dir: readme_figures)
- *   figure: gallery | power | cdt | orphans | medax | ashape | volsph (default: all)
+/* Generates the README figures into FIG_DIR (docs/img): build a domain, call vor3d, draw.
  *
  * Non-convex domains are read from the .obj files in example/meshes; convex ones are built
  * from points. Drawing (shading, depth sorting, PNG/GIF) is in include/plot/vor3d_plot.h.
@@ -20,16 +17,17 @@
 #include "delaunay.h"
 #include "convh.h"
 #include "random.h"
-#include "dynarray.h"
 #include "plot/vor3d_plot.h"
 
 #ifndef MESH_DIR
 #define MESH_DIR "../meshes"
 #endif
+#ifndef FIG_DIR
+#define FIG_DIR "readme_figures"
+#endif
 
 static const double TOL     = 1e-12;
-static const char  *OUT     = "readme_figures";
-#define FIG_SIZE 2000   /* PNG side, pixels */
+#define FIG_SIZE 800    /* PNG side, pixels */
 
 static s_random_context RNG;
 static double rnd(void) { return random_uniform_double(&RNG); }
@@ -67,12 +65,6 @@ static s_vor3d_domain box_domain(s_point lo, s_point hi)
     return vor3d_domain_from_points(&(s_points){ 8, c });
 }
 
-/* Icosphere vertices on the sphere (c, r): a convex point set. */
-static s_points sphere_points(s_point c, double r, int sub)
-{
-    return r3d_icosphere(c, r, sub, NULL, NULL);
-}
-
 static s_points random_seeds_in(const s_vor3d_domain *dom, int N)
 {
     s_point lo = dom->bbox_min, hi = dom->bbox_max;
@@ -102,7 +94,7 @@ static s_vdiagram diagram(const s_points *seeds, const double *w, const s_vor3d_
 static void save_png(const r3d_scene *S, const char *name, r3d_view v)
 {
     char path[512];
-    snprintf(path, sizeof path, "%s/%s.png", OUT, name);
+    snprintf(path, sizeof path, "%s/%s.png", FIG_DIR, name);
     r3d_png(S, path, v, FIG_SIZE);
     printf("  wrote %s\n", path);
 }
@@ -124,7 +116,7 @@ static void fig_diagram(const char *name, s_vor3d_domain dom, int N_seeds, r3d_v
     save_png(&S, name, v);
     if (gif) {
         char path[512];
-        snprintf(path, sizeof path, "%s/%s.gif", OUT, name);
+        snprintf(path, sizeof path, "%s/%s.gif", FIG_DIR, name);
         r3d_spin_gif(&S, path, v, 60, 480, 20);
         printf("  wrote %s\n", path);
     }
@@ -140,7 +132,7 @@ static void fig_gallery(void)
     r3d_view v = { 62, 32, 0.86 };
     fig_diagram("torus", load_domain("torus"), 110, (r3d_view){ 58, 30, 0.86 }, true);
     fig_diagram("cube", box_domain(P3(0, 0, 0), P3(1, 1, 1)), 70, v, false);
-    s_points sp = sphere_points(P3(0, 0, 0), 1.0, 3);
+    s_points sp = r3d_icosphere(P3(0, 0, 0), 1.0, 3, NULL, NULL);   /* convex point set */
     fig_diagram("sphere", vor3d_domain_from_points(&sp), 70, v, false);
     free_points(&sp);
     fig_diagram("cross", load_domain("cross"), 90, v, false);
@@ -148,8 +140,8 @@ static void fig_gallery(void)
     fig_diagram("hollow_sphere", load_domain("bowl"), 80, (r3d_view){ 50, 30, 0.86 }, false);
 }
 
-/* Same seeds, unweighted vs power: thin slab seen from above, each seed drawn
- * with its circle of radius sqrt(w) (ignored by the unweighted diagram). A seed
+/* Same seeds, unweighted vs power: thin slab seen from above. Seeds are dots; the
+ * power panel also draws each seed's circle of radius sqrt(w). A seed
  * keeps its colour in both panels; cells adjacent in either never share one. */
 static void fig_power(void)
 {
@@ -199,7 +191,7 @@ static void fig_power(void)
         for (int i = 0; i < N; i++) {
             double r = sqrt(w[i]);
             s_point c = P3(seeds.p[i].x, seeds.p[i].y, H + 0.03);
-            if (r > 0.04) r3d_add_ring(&S, c, r - 0.011, r + 0.011, 0x262626);
+            if (pass && r > 0.04) r3d_add_ring(&S, c, r - 0.011, r + 0.011, 0x262626);
             r3d_add_ring(&S, c, 0.0, 0.035, 0x262626);
         }
         save_png(&S, pass ? "power_b_laguerre" : "power_a_voronoi", (r3d_view){ 32, 20, 0.86 });
@@ -244,22 +236,32 @@ static bool hide_tet_face(const void *ctx, s_point fc, s_point n)
     return false;
 }
 
-/* CDT of a coarse torus: the interior tets of one half, the other half's boundary as a ghost. */
+/* CDT of a coarse torus: the interior tets of one half, the other half's boundary as a ghost.
+ * Drawn tets are coloured greedily so that face-adjacent ones never share a colour. */
 static void fig_cdt(void)
 {
     printf("cdt\n");
     s_trimesh T = load_mesh("torus_coarse");
     s_tetmesh M = tetrahedralize_trimesh(&T, &(s_vor3d_opts){ .tol_dup = TOL });
     r3d_scene S = {0};
-    int N_drawn = 0;
+    int N_drawn = 0, *col = malloc(sizeof(int) * M.N_tets), used[VOR3D_PLOT_N_PALETTE] = {0};
     for (int t = 0; t < M.N_tets; t++) {
         if (!tet_drawn(&M, t)) continue;
+        bool taken[VOR3D_PLOT_N_PALETTE] = {0};
+        for (int k = 0; k < 4; k++) {
+            int u = M.neighbors[4*t+k];
+            if (u >= 0 && u < t && tet_drawn(&M, u)) taken[col[u]] = true;
+        }
+        col[t] = -1;
+        for (int c = 0; c < VOR3D_PLOT_N_PALETTE; c++)
+            if (!taken[c] && (col[t] < 0 || used[c] < used[col[t]])) col[t] = c;
+        used[col[t]]++;
         s_point v[4];
         for (int k = 0; k < 4; k++) v[k] = M.points.p[M.tets[4*t+k]];
         static const int F[12] = { 0,1,2,  0,1,3,  0,2,3,  1,2,3 };
         s_hide_tet H = { &M, t };
         /* open: no back-face culling (near-flat tets can have unreliable normals). */
-        r3d_add_mesh(&S, v, 4, F, 4, (r3d_style){ .rgb = vor3d_plot_palette(((t+1) * 5) % VOR3D_PLOT_N_PALETTE),
+        r3d_add_mesh(&S, v, 4, F, 4, (r3d_style){ .rgb = vor3d_plot_palette(col[t]),
                      .convex = true, .open = true, .hide = hide_tet_face, .hide_ctx = &H });
         N_drawn++;
     }
@@ -275,6 +277,7 @@ static void fig_cdt(void)
     save_png(&S, "cdt_torus", (r3d_view){ 58, 200, 0.86 });
     r3d_scene_free(&S);
     free(ghost);
+    free(col);
     free_trimesh(&T);
     free_tetmesh(&M);
 }
@@ -410,27 +413,36 @@ static void fig_ashape(void)
     free_vor3d_domain(&d);
 }
 
+/* N random balls (centres c, radii rad, weights w = rad^2); each ball after the
+ * first overlaps an earlier one, so none is isolated. */
+static void random_balls(int N, s_points *c, double **rad, double **w)
+{
+    *c = (s_points){ N, malloc(sizeof(s_point) * N) };
+    *rad = malloc(sizeof(double) * N);
+    *w = malloc(sizeof(double) * N);
+    for (int i = 0; i < N; i++) {
+        (*rad)[i] = 0.35 + 0.35*rnd();
+        (*w)[i] = (*rad)[i]*(*rad)[i];
+        bool overlaps;
+        do {
+            s_point p;
+            do p = P3(2*rnd()-1, 2*rnd()-1, 2*rnd()-1); while (norm(p) > 1);
+            c->p[i] = scale_point(p, 1.3);
+            overlaps = i == 0;
+            for (int j = 0; j < i && !overlaps; j++)
+                overlaps = distance(c->p[i], c->p[j]) < (*rad)[i] + (*rad)[j];
+        } while (!overlaps);
+    }
+}
+
 /* Union of balls split into per-ball contributions (ball INTERSECT power cell). */
 static void fig_volsph(void)
 {
     printf("volsph\n");
     const int N = 28;
-    s_points c = { N, malloc(sizeof(s_point) * N) };
-    double *rad = malloc(sizeof(double) * N), *w = malloc(sizeof(double) * N);
-    /* Each ball after the first overlaps an earlier one, so none is isolated. */
-    for (int i = 0; i < N; i++) {
-        rad[i] = 0.35 + 0.35*rnd();
-        w[i] = rad[i]*rad[i];
-        bool overlaps;
-        do {
-            s_point p;
-            do p = P3(2*rnd()-1, 2*rnd()-1, 2*rnd()-1); while (norm(p) > 1);
-            c.p[i] = scale_point(p, 1.3);
-            overlaps = i == 0;
-            for (int j = 0; j < i && !overlaps; j++)
-                overlaps = distance(c.p[i], c.p[j]) < rad[i] + rad[j];
-        } while (!overlaps);
-    }
+    s_points c;
+    double *rad, *w;
+    random_balls(N, &c, &rad, &w);
     s_vor3d_domain d = box_domain(P3(-2.5, -2.5, -2.5), P3(2.5, 2.5, 2.5));
     int *kept = malloc(sizeof(int) * N);
     s_vdiagram vd = diagram(&c, w, &d, kept, false);
@@ -444,7 +456,7 @@ static void fig_volsph(void)
     double Vpieces = 0;
     for (int i = 0; i < N; i++) {
         if (kept[i] < 0 || vd.vcells[kept[i]].N_pieces == 0) continue;
-        s_points bp = sphere_points(c.p[i], rad[i], 3);
+        s_points bp = r3d_icosphere(c.p[i], rad[i], 3, NULL, NULL);
         s_convh ball;
         if (convhull_from_points(&bp, &ball) != 1) { free_points(&bp); continue; }
         int ret = intersection_convhulls(&ball, &vd.vcells[kept[i]].pieces[0], TOL, &piece[i]);
@@ -484,19 +496,130 @@ static void fig_volsph(void)
     free_points(&c);
 }
 
+/* Degenerate input: seeds on an exact grid (h = 1/8, coordinates (i+1/2) h are exact in
+ * binary), so every 8 neighbouring seeds are exactly cospherical. Inside, every cell must
+ * be the cube of side h around its seed. The half y < 0 is drawn: the cut is the plane
+ * y = 0, which is made of cell faces. */
+typedef struct { const s_vor3d_domain *dom; double eps; } s_hide_half;
 
-int main(int argc, char **argv)
+static bool hide_half_face(const void *ctx, s_point fc, s_point n)
+{   /* Hidden iff another drawn cell (inside the domain, y < 0) lies across the face. */
+    const s_hide_half *h = ctx;
+    s_point q = sum_points(fc, scale_point(n, h->eps));
+    return q.y < 0 && vor3d_domain_contains(h->dom, q, 1e-12);
+}
+
+static void fig_grid(void)
 {
-    if (argc > 1) OUT = argv[1];
-    mkdir(OUT, 0755);
-    const char *only = argc > 2 ? argv[2] : NULL;
-#define RUN(name, fn) do { if (!only || !strcmp(only, name)) { RNG = random_initialize(2026); fn(); } } while (0)
-    RUN("gallery", fig_gallery);
-    RUN("power",   fig_power);
-    RUN("cdt",     fig_cdt);
-    RUN("orphans", fig_orphans);
-    RUN("medax",   fig_medax);
-    RUN("ashape",  fig_ashape);
-    RUN("volsph",  fig_volsph);
+    printf("grid\n");
+    s_vor3d_domain d = load_domain("torus");
+    const double h = 0.125, R = 1.0, r = 0.42;
+    s_points seeds = { 0, malloc(sizeof(s_point) * 24*24*8) };
+    static bool in[24][24][8];   /* grid point (i,j,k) is a seed */
+    for (int i = 0; i < 24; i++)
+        for (int j = 0; j < 24; j++)
+            for (int k = 0; k < 8; k++) {
+                s_point p = P3((i - 11.5) * h, (j - 11.5) * h, (k - 3.5) * h);
+                in[i][j][k] = vor3d_domain_contains(&d, p, 0);
+                if (in[i][j][k]) seeds.p[seeds.N++] = p;
+            }
+    s_vdiagram vd = diagram(&seeds, NULL, &d, NULL, false);
+    /* A cell is a full cube iff its 26 grid neighbours are seeds and the cube is inside the
+     * torus: the mesh is a polygonal torus, at most ~0.003 inside the analytic one. */
+    int N_in = 0;
+    double worst = 0.0;
+    for (int c = 0; c < vd.seeds.N; c++) {
+        s_point q = vd.seeds.p[c];
+        int i0 = (int)lround(q.x / h + 11.5), j0 = (int)lround(q.y / h + 11.5), k0 = (int)lround(q.z / h + 3.5);
+        bool full = true;
+        for (int m = 0; m < 27 && full; m++) {
+            int i = i0 + m % 3 - 1, j = j0 + m / 3 % 3 - 1, k = k0 + m / 9 - 1;
+            full = i >= 0 && i < 24 && j >= 0 && j < 24 && k >= 0 && k < 8 && in[i][j][k];
+        }
+        for (int m = 0; m < 8 && full; m++) {
+            s_point v = sum_points(q, P3(m & 1 ? h/2 : -h/2, m & 2 ? h/2 : -h/2, m & 4 ? h/2 : -h/2));
+            double rho = sqrt(v.x*v.x + v.y*v.y) - R;
+            full = sqrt(rho*rho + v.z*v.z) < r - 0.01;
+        }
+        if (!full) continue;
+        N_in++;
+        worst = fmax(worst, fabs(vd.vcells[c].volume / (h*h*h) - 1.0));
+    }
+    printf("  %d seeds, %d interior cells, max |volume / h^3 - 1| = %.1e\n", vd.seeds.N, N_in, worst);
+    unsigned *rgb = vor3d_plot_color_vcells(&vd);
+    s_hide_half H = { &d, 1e-4 * distance(d.bbox_min, d.bbox_max) };
+    r3d_scene S = {0};
+    for (int c = 0; c < vd.seeds.N; c++)
+        if (vd.seeds.p[c].y < 0)
+            vor3d_plot_add_vcell(&S, &vd, c, (r3d_style){ .rgb = rgb[c], .hide = hide_half_face, .hide_ctx = &H });
+    int *ghost = malloc(sizeof(int) * 3 * d.surface.Nf), Ng = 0;
+    for (int f = 0; f < d.surface.Nf; f++) {
+        const int *t = d.surface.faces + 3*f;
+        if (d.surface.points.p[t[0]].y + d.surface.points.p[t[1]].y + d.surface.points.p[t[2]].y <= 0.0) continue;
+        memcpy(ghost + 3*Ng++, t, 3 * sizeof(int));
+    }
+    r3d_add_mesh(&S, d.surface.points.p, d.surface.points.N, ghost, Ng,
+                 (r3d_style){ .rgb = VOR3D_PLOT_GHOST_RGB, .ghost = true });
+    save_png(&S, "grid_torus", (r3d_view){ 58, 200, 0.86 });
+    r3d_scene_free(&S);
+    free(ghost);
+    free(rgb);
+    free_vdiagram(&vd);
+    free_points(&seeds);
+    free_vor3d_domain(&d);
+}
+
+/* Alpha filtration as a GIF: the same random points in the torus while alpha
+ * grows; the radius sqrt(alpha) sweeps geometrically from 0.15 h to 4 h
+ * (h = mean point spacing), until the hole closes, then the last frame is held. */
+typedef struct { const s_points *pts; const s_vor3d_domain *dom; double h, r_max; int N_sweep; } s_sweep;
+
+static void filtration_frame(int f, r3d_scene *S, char title[128], void *ctx)
+{
+    const s_sweep *sw = ctx;
+    int k = f < sw->N_sweep ? f : sw->N_sweep - 1;
+    double r = sw->h * 0.15 * pow(sw->r_max / 0.15, (double)k / (sw->N_sweep - 1)), alpha = r*r;
+    s_alpha_complex ac = alpha_complex_3d(sw->pts, NULL, alpha, &(s_vor3d_opts){ .tol_dup = TOL }, NULL);
+    if (!alpha_complex_is_valid(&ac)) { fprintf(stderr, "alpha complex failed\n"); exit(1); }
+    if (f == k && k % 30 == 0)
+        printf("  alpha %.4g: %d vertices, %d edges, %d faces, %d tets\n",
+               ac.alpha, ac.points.N, ac.N_edges, ac.N_faces, ac.N_tets);
+    vor3d_plot_add_trimesh(S, &sw->dom->surface, (r3d_style){ .rgb = VOR3D_PLOT_GHOST_RGB, .ghost = true });
+    vor3d_plot_add_points(S, sw->pts, 0.025, VOR3D_PLOT_ALPHA_RGB[0]);
+    vor3d_plot_add_alpha_complex(S, &ac, 0.025, NULL);
+    snprintf(title, 128, "alpha = %.4f\\n%d edges, %d triangles, %d tets",
+             alpha, ac.N_edges, ac.N_faces, ac.N_tets);
+    free_alpha_complex(&ac);
+}
+
+static void fig_filtration(void)
+{
+    printf("filtration\n");
+    s_vor3d_domain d = load_domain("torus");
+    const int N = 400;
+    s_points pts = random_seeds_in(&d, N);
+    s_sweep sw = { &pts, &d, cbrt(d.volume / N), 4.0, 160 };
+    r3d_scene ref = {0};   /* framing: the torus surface bounds every frame */
+    vor3d_plot_add_trimesh(&ref, &d.surface, (r3d_style){ .rgb = VOR3D_PLOT_GHOST_RGB, .ghost = true });
+    char path[512];
+    snprintf(path, sizeof path, "%s/alpha_filtration.gif", FIG_DIR);
+    r3d_gif(path, (r3d_view){ 58, 30, 0.86 }, sw.N_sweep + 30, 600, 20, &ref, filtration_frame, &sw);
+    printf("  wrote %s\n", path);
+    r3d_scene_free(&ref);
+    free_points(&pts);
+    free_vor3d_domain(&d);
+}
+
+
+int main(void)
+{
+    mkdir(FIG_DIR, 0755);
+    /* Each figure restarts the RNG, so it does not depend on the others. */
+    void (*figs[])(void) = { fig_gallery, fig_power, fig_cdt, fig_orphans,
+                             fig_medax, fig_ashape, fig_volsph, fig_filtration, fig_grid };
+    for (int i = 0; i < (int)(sizeof figs / sizeof figs[0]); i++) {
+        RNG = random_initialize(2026);
+        figs[i]();
+    }
     return 0;
 }
