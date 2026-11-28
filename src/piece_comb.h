@@ -101,17 +101,6 @@ static inline int pc_ndet(const s_pc_geom *G, int a, int b, int c)
     }
 }
 
-/* Float outward normal of a class (debug cross-check of pc_ndet only). */
-static inline s_point pc_fnormal(const s_pc_geom *G, int c)
-{
-    if (c >= 0) return subtract_points(G->seeds->p[c], G->s);
-    int f = -1 - c, fv[3]; lp3_face_idx(f, fv);
-    s_point A = G->tet[fv[0]];
-    s_point n = cross_prod(subtract_points(G->tet[fv[1]], A), subtract_points(G->tet[fv[2]], A));
-    if (dot_prod(n, subtract_points(G->tet[f], A)) > 0) n = scale_point(n, -1.0);
-    return n;
-}
-
 /* Plane class code of local tet face f. */
 static inline int pc_face_code(const s_pc_geom *G, int f)
 {
@@ -170,10 +159,9 @@ static inline int pc_popc(const uint64_t *x, int nw)
 }
 
 /* Build the lattice of the piece whose candidates are pts[0..n) / labels[0..n).
- * ndet_bad (nullable) counts pc_ndet signs contradicting a clearly non-zero float
- * determinant (debug check of the sign formulas). Returns P->status. */
+ * Returns P->status. */
 static int pcomb_build(const s_point *pts, const s_vlabel *labels, int n,
-                       const s_pc_geom *G, s_pcomb *P, long *ndet_bad)
+                       const s_pc_geom *G, s_pcomb *P)
 {
     memset(P, 0, sizeof(*P));
     s_pc_inc *inc = NULL; int *pl = NULL, *gstart = NULL, *mem = NULL, *deg = NULL;
@@ -306,12 +294,11 @@ static int pcomb_build(const s_point *pts, const s_vlabel *labels, int n,
     }
     for (int f = 0; f < nf; f++) if (flip[f] < 0) PC_FAIL(PC_BAD, "facet graph disconnected");
 
-    /* the exact sign: edge u->v (oriented) of facet f; det(N_a, N_c, N_c') < 0 iff outward.
-     * ndet_bad != NULL: check EVERY facet edge (all must agree) + float cross-check. */
+    /* the exact sign: edge u->v (oriented) of facet f; det(N_a, N_c, N_c') < 0 iff outward */
     int global = -1;
-    for (int f = 0; f < nf && (global < 0 || ndet_bad); f++) {
+    for (int f = 0; f < nf && global < 0; f++) {
         int o = P->foff[f], k = P->foff[f+1] - o;
-        for (int i = 0; i < k && (global < 0 || ndet_bad); i++) {
+        for (int i = 0; i < k && global < 0; i++) {
             int u = P->fv[o+i], v = P->fv[o+(i+1)%k];
             if (flip[f]) { int t = u; u = v; v = t; }
             int c = P->fplane[f], c2 = 0x7fffffff, a = 0x7fffffff;
@@ -323,15 +310,7 @@ static int pcomb_build(const s_point *pts, const s_vlabel *labels, int n,
             if (c2 == 0x7fffffff || a == 0x7fffffff) PC_FAIL(PC_BAD, "edge without c'/a");
             int d = pc_ndet(G, a, c, c2);
             if (!d) PC_FAIL(PC_BAD, "zero normal determinant");
-            int want = d < 0 ? 0 : 1;              /* 1: whole orientation must flip */
-            if (global < 0) global = want;
-            else if (global != want) PC_FAIL(PC_BAD, "orientation signs disagree");
-            if (ndet_bad) {
-                s_point na = pc_fnormal(G, a), nc = pc_fnormal(G, c), nc2 = pc_fnormal(G, c2);
-                double det = dot_prod(na, cross_prod(nc, nc2));
-                double sc = sqrt(norm_squared(na) * norm_squared(nc) * norm_squared(nc2));
-                if (fabs(det) > 1e-6 * sc && (det > 0 ? 1 : -1) != d) (*ndet_bad)++;
-            }
+            global = d < 0 ? 0 : 1;                /* 1: whole orientation must flip */
         }
     }
     for (int f = 0; f < nf; f++) {                 /* apply: reverse, keep min key first */

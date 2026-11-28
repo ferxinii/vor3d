@@ -39,30 +39,18 @@ typedef struct vkey {
     int32_t a, b, c, d, e, f;
 } s_vkey;
 
-/* Per-hull-vertex label: identity key + plane membership (for face classify).
+/* Per-candidate label: identity key + exact plane incidence (piece_comb.h).
  * fmask bit i set => vertex lies on local tet face i (0..3).
- * bis[k] = partner seed id of a bisector {s, bis[k]} the vertex lies on (-1 unused).
- *
- * Degenerate (cospherical) seed sets make several candidate constructions land
- * on the SAME point (e.g. a grid-cube corner is the circumcentre of every tet
- * triangulating the cube: up to ~6 VV duals, possibly plus EF/VB crossings).
- * When the hull dedupes them into one vertex the label must not lose plane
- * evidence, so it keeps the UNION of bisector partners (SV_NBIS slots) and all
- * distinct merged keys: `key` is the canonical (lexicographically smallest)
- * one -- deterministic, so every piece welds the vertex identically -- and
- * alt[0..nalt) are the others, consulted for complete plane membership. */
+ * bis[k] = partner seed id of a bisector {s, bis[k]} the vertex lies on (-1 unused). */
 #define SV_NBIS 12
-#define SV_NALT 8
 typedef struct vlabel {
-    s_vkey  key;                 /* canonical identity (min over merged keys) */
+    s_vkey  key;                 /* canonical identity (inc_key in ncvx.c) */
     uint8_t fmask;
-    int8_t  nalt;
     uint8_t ovf;                 /* partners dropped because bis[] was full (saturating);
                                     > 0 => incidence incomplete, key may not weld */
     int32_t bis[SV_NBIS];
     int32_t cdt[3];              /* minimal CDT simplex holding the vertex: sorted global
                                     vertex ids (1 vertex, 2 edge, 3 face), -1 unused */
-    s_vkey  alt[SV_NALT];        /* other merged constructions of this point */
 } s_vlabel;
 
 /* One triangle corner emitted to a cell's surface accumulator. */
@@ -172,12 +160,7 @@ static inline bool vkey_equals(const void *a, const void *b)
 }
 
 
-/* ---- label merge (two candidates deduped to one hull vertex) ----------- */
-
-/* Total order on vkeys (lexicographic on the canonical index fields): picks the
- * canonical key of a merged (degenerate) vertex, and is the symbolic tiebreak
- * for the exact edge ordering.  Identical everywhere, so every piece/facet
- * makes the same choice. */
+/* Total order on vkeys (lexicographic on the canonical index fields). */
 static inline int sv_vkey_cmp(s_vkey A, s_vkey B)
 {
     if (A.tag != B.tag) return A.tag < B.tag ? -1 : 1;
@@ -195,11 +178,10 @@ static inline int sv_vkey_cmp(s_vkey A, s_vkey B)
 static inline s_vlabel vlabel_make3(s_vkey k, uint8_t fmask, int t1, int t2, int t3)
 {
     s_vlabel L;
-    L.key = k; L.fmask = fmask; L.nalt = 0; L.ovf = 0;
+    L.key = k; L.fmask = fmask; L.ovf = 0;
     L.bis[0] = t1; L.bis[1] = t2; L.bis[2] = t3;
     for (int i = 3; i < SV_NBIS; i++) L.bis[i] = -1;
     L.cdt[0] = L.cdt[1] = L.cdt[2] = -1;
-    memset(L.alt, 0, sizeof(L.alt));
     return L;
 }
 
@@ -225,38 +207,6 @@ static inline int vlabel_has_bis(const s_vlabel *L, int t)
     return 0;
 }
 
-static inline void vlabel_add_alt(s_vlabel *dst, s_vkey k)
-{
-    if (sv_vkey_cmp(k, dst->key) == 0) return;
-    for (int i = 0; i < dst->nalt; i++) if (sv_vkey_cmp(k, dst->alt[i]) == 0) return;
-    if (dst->nalt < SV_NALT) { dst->alt[dst->nalt++] = k; return; }
-    fprintf(stderr, "vlabel_add_alt: >%d coincident constructions at one vertex\n", SV_NALT);
-}
-
-/* Coincident candidates deduped to one hull vertex: union the plane evidence
- * and keep the smallest key as the canonical identity (order-independent, so
- * every piece containing the point picks the same one). */
-static long sv_merge_ovf_n = 0;     /* merges that overflowed bis[] (process-wide) */
-static inline void vlabel_merge(s_vlabel *dst, const s_vlabel *src)
-{
-    dst->fmask |= src->fmask;
-    int ovf0 = dst->ovf;
-    for (int k = 0; k < SV_NBIS; k++) vlabel_add_bis(dst, src->bis[k]);
-    if (dst->ovf > ovf0 && ++sv_merge_ovf_n <= 10)
-        fprintf(stderr, "SV_NBIS overflow: merging two constructions of vertex key %d:%d,%d,%d,%d,%d,%d"
-                " drops %d partners (labels incomplete; surfaces may open)\n",
-                dst->key.tag, dst->key.a, dst->key.b, dst->key.c, dst->key.d, dst->key.e,
-                dst->key.f, dst->ovf - ovf0);
-    if (src->ovf > dst->ovf) dst->ovf = src->ovf;
-    if (dst->cdt[0] < 0) memcpy(dst->cdt, src->cdt, sizeof(dst->cdt));
-    if (sv_vkey_cmp(src->key, dst->key) < 0) {
-        vlabel_add_alt(dst, dst->key);
-        dst->key = src->key;
-    } else {
-        vlabel_add_alt(dst, src->key);
-    }
-    for (int i = 0; i < src->nalt; i++) vlabel_add_alt(dst, src->alt[i]);
-}
 
 
 

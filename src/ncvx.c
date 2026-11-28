@@ -543,7 +543,6 @@ static int inc_cluster_canon(int32_t ref[4], int rank, const int32_t *E, int ne,
  * the neighbours of s), so the same point gets the same key in every cell.
  * Any other combination is not a vertex (inconsistent incidence): returns 0 and
  * leaves the key unchanged (the caller pre-sets its construction key). */
-static long g_inc_bad = 0;
 static int inc_key(s_vlabel *lb, const struct inc_ctx *X)
 {
     int32_t E[SV_NBIS + 1];
@@ -588,7 +587,7 @@ static int inc_key(s_vlabel *lb, const struct inc_ctx *X)
         else if (rank == 2 && pc == 2)   key = vkey_EE(c3[0], c3[1], c3[2], cs[0], cs[1]);
         else if (rank == 2 && pc == 1)   key = vkey_EF(c3[0], c3[1], c3[2], cs[0], cs[1], cs[2]);
         else if (rank == 1 && pc == 2)   key = vkey_VB(cs[0], cs[1], X->s, P[0]);
-        else { g_inc_bad++; return 0; }
+        else return 0;
     }
     lb->key = key;
     memcpy(lb->cdt, cs, sizeof(cs));
@@ -654,41 +653,22 @@ static int canonical_edge_cluster(int cell_seed, int j1, int j2,
     return n;
 }
 
-/* Scatter per-candidate labels (aligned index-for-index with the hull's input
- * point array) onto the hull's output vertices via pmap.  pmap marks EVERY
- * unused input -1, including a duplicate of a kept hull vertex (degenerate
- * seed sets produce many coincident candidates: e.g. a grid-cube corner is the
- * circumcentre of every dual tet of the cospherical cluster).  Their plane
- * evidence must not be lost, so a dropped input is merged into the label of
- * the hull vertex the hull collapsed it onto: its nearest output vertex, if
- * that lies within the hull's own working tolerance (bit-identical duplicates
- * match at distance 0; sub-EPS micro-features -- a Voronoi vertex a few ulps
- * off a CDT face plus its incident crossings -- match at ~1e-14).  A dropped
- * strictly-interior point sits far (>= EPS) from every hull vertex and is
- * left alone.  This only recovers merges the hull already made; it introduces
- * no new geometric decision.  Returns malloc'd array of length out_N (caller
- * frees), or NULL on allocation failure. */
 /* Per-cell scratch of the non-convex clip, created once per clip_domain call
  * and emptied by each cell (avoids 4 mallocs per cell/tet). */
 struct ncvx_cellbuf {
     s_dynarray pts;    /* s_point: candidate vertices */
     s_dynarray cand;   /* s_vlabel: labels aligned with pts */
-    s_dynarray pmap;   /* int: input -> hull vertex */
-    s_dynarray set;    /* char: scatter_labels flags */
     s_dynarray vsg;    /* int8: tet-vertex x bisector signs */
-    s_dynarray def;    /* s_cid3[3]: defining planes per candidate (NCVX_AUDIT only) */
     long ovf;          /* labels whose partner list overflowed SV_NBIS (inc_finish) */
     const struct ncvx_cell_adjacency *adj;
     uint8_t *degen;    /* [N] (owned): seed_degenerate_flags */
     struct inc_memo memo;
 };
 #define NCVX_CELLBUF_INIT { { .item_size = sizeof(s_point) }, { .item_size = sizeof(s_vlabel) }, \
-                            { .item_size = sizeof(int) }, { .item_size = 1 }, { .item_size = 1 }, \
-                            { .item_size = 3 * sizeof(s_cid3) }, 0, NULL, NULL, \
+                            { .item_size = 1 }, 0, NULL, NULL, \
                             { -1, { .item_size = 9 * sizeof(int32_t) } } }
 #define NCVX_CELLBUF_FREE(cb) do { dynarray_free(&(cb).pts); dynarray_free(&(cb).cand);  \
-        dynarray_free(&(cb).pmap); dynarray_free(&(cb).set); dynarray_free(&(cb).vsg); \
-        dynarray_free(&(cb).def); free((cb).degen); (cb).degen = NULL; \
+        dynarray_free(&(cb).vsg); free((cb).degen); (cb).degen = NULL; \
         dynarray_free(&(cb).memo.e); } while (0)
 
 /* degen[v] = 1 iff real seed v is a vertex of a Delaunay cell with >= 5 cospherical
@@ -725,296 +705,6 @@ static uint8_t *seed_degenerate_flags(const s_scplx *dt, const s_points *seeds,
         }
     }
     return degen;
-}
-
-/* NCVX_AUDIT (debug, env): recompute every candidate's incidence by brute force --
- * lp3_feasible(defining triple; plane) == 0 for each tet face and neighbour
- * bisector -- and compare with its label (fmask, bis, key, cdt). */
-static long g_aud_n = 0, g_aud_bad = 0;
-static int ncvx_audit_on(void)
-{
-    static int on = -1;
-    if (on < 0) on = getenv("NCVX_AUDIT") != NULL;
-    return on;
-}
-static void ncvx_audit(const s_point tet[4], const int sigma_f[4], s_point s, double s_w,
-                       const struct inc_ctx *X, const s_dynarray *cand, const s_dynarray *def)
-{
-    for (size_t i = 0; i < cand->N; i++) {
-        const s_vlabel *L = (const s_vlabel *)dynarray_get_ptr_c(cand, i);
-        const s_cid3 *D = (const s_cid3 *)dynarray_get_ptr_c(def, i);
-        s_vlabel B = vlabel_make3(L->key, 0, -1, -1, -1);
-        for (int f = 0; f < 4; f++) {
-            s_cid3 q = { LP3_TET, f };
-            int on = 0;
-            for (int k = 0; k < 3; k++) on |= D[k].type == LP3_TET && D[k].idx == f;
-            if (!on) on = lp3_feasible(tet, sigma_f, s, X->seeds, X->w, s_w, D[0], D[1], D[2], q) == 0;
-            if (on) B.fmask |= (uint8_t)(1u << f);
-        }
-        for (int k = 0; k < X->NB; k++) {
-            s_cid3 q = { LP3_SEED, X->nbr[k] };
-            int on = 0;
-            for (int m = 0; m < 3; m++) on |= D[m].type == LP3_SEED && D[m].idx == q.idx;
-            if (!on) on = lp3_feasible(tet, sigma_f, s, X->seeds, X->w, s_w, D[0], D[1], D[2], q) == 0;
-            if (on) vlabel_add_bis(&B, q.idx);
-        }
-        long save = g_inc_bad;
-        int kok = inc_key(&B, X);
-        g_inc_bad = save;
-        int bis_ok = 1;
-        for (int k = 0; k < SV_NBIS; k++) {
-            if (B.bis[k] >= 0 && !vlabel_has_bis(L, B.bis[k])) bis_ok = 0;
-            if (L->bis[k] >= 0 && !vlabel_has_bis(&B, L->bis[k])) bis_ok = 0;
-        }
-        int ok = B.fmask == L->fmask && bis_ok && kok && sv_vkey_cmp(B.key, L->key) == 0
-                 && memcmp(B.cdt, L->cdt, sizeof(B.cdt)) == 0;
-        g_aud_n++;
-        if (ok) continue;
-        if (++g_aud_bad <= 40) {
-            fprintf(stderr, "AUDIT seed %d tet %d %d %d %d def (%d:%d %d:%d %d:%d) fmask %x/%x key %d:%d,%d,%d,%d,%d,%d / %s%d:%d,%d,%d,%d,%d,%d bis",
-                    X->s, X->tet_vids[0], X->tet_vids[1], X->tet_vids[2], X->tet_vids[3],
-                    D[0].type, D[0].idx, D[1].type, D[1].idx, D[2].type, D[2].idx,
-                    L->fmask, B.fmask, L->key.tag, L->key.a, L->key.b, L->key.c, L->key.d,
-                    L->key.e, L->key.f, kok ? "" : "BAD ", B.key.tag, B.key.a, B.key.b, B.key.c,
-                    B.key.d, B.key.e, B.key.f);
-            for (int k = 0; k < SV_NBIS && L->bis[k] >= 0; k++) fprintf(stderr, " %d", L->bis[k]);
-            fprintf(stderr, " /");
-            for (int k = 0; k < SV_NBIS && B.bis[k] >= 0; k++) fprintf(stderr, " %d", B.bis[k]);
-            fprintf(stderr, "\n");
-        }
-    }
-}
-
-/* NCVX_PCOMB (debug, env): shadow mode of the exact piece lattice (piece_comb.h).
- * Every clip piece is also built from incidence and compared with its quickhull:
- * vertex key sets, hull triangles vs exact facets, triangle count, volume. A
- * mismatching piece is classified by its clearance = min float distance (relative
- * to the tet bbox) of a vertex to an exact facet plane it is NOT on: tiny
- * clearance = sub-ulp feature the float hull cannot see. */
-static struct {
-    long pieces, empty, match, dupmatch, mism_sub, mism_far, flat, flat_hullok, incomplete, keymis, bad,
-         ndet_bad, hullfail_ok, hull_nonpos;
-    double max_vrel, max_far_clear, min_far_clear, max_dupd, max_flatv, max_hfv, max_subv;
-    int nprint;
-} g_pc = { .min_far_clear = INFINITY };
-static int ncvx_pcomb_on(void)
-{
-    static int on = -1;
-    if (on < 0) on = getenv("NCVX_PCOMB") != NULL;
-    return on;
-}
-static int pc_vkey_qcmp(const void *A, const void *B)
-{
-    return sv_vkey_cmp(*(const s_vkey *)A, *(const s_vkey *)B);
-}
-/* Float plane n.x = off of a class (outward n). */
-static void pc_fplane(const s_pc_geom *G, int c, const double *w, double s_w, s_point *n, double *off)
-{
-    *n = pc_fnormal(G, c);
-    if (c >= 0) {
-        s_point t = G->seeds->p[c];
-        double wt = w ? w[c] : 0.0;
-        *off = 0.5*(dot_prod(t,t) - dot_prod(G->s,G->s)) + 0.5*(s_w - wt);
-    } else {
-        int fv[3]; lp3_face_idx(-1 - c, fv);
-        *off = dot_prod(*n, G->tet[fv[0]]);
-    }
-}
-static void ncvx_pcomb_shadow(int hull_r, const s_convh *hull, const s_vlabel *hlab,
-                              const s_dynarray *pts, const s_dynarray *cand,
-                              const s_pc_geom *G, const double *w, double s_w,
-                              int seed_id, const int *tet_vids)
-{
-    int n = (int)pts->N;
-    const s_point *P = (const s_point *)pts->items;
-    const s_vlabel *L = (const s_vlabel *)cand->items;
-    s_pcomb C;
-    int st = pcomb_build(P, L, n, G, &C, &g_pc.ndet_bad);
-    g_pc.pieces++;
-    if (n == 0) { g_pc.empty++; pcomb_free(&C); return; }
-    s_point tv4[4] = { G->tet[0], G->tet[1], G->tet[2], G->tet[3] };
-    double tvol = fabs(signed_volume_tetra(tv4));
-    const char *cls = NULL;
-    double clear = INFINITY;
-    if (st == PC_INCOMPLETE) { g_pc.incomplete++; goto done; }
-    if (st == PC_KEYMISMATCH) { g_pc.keymis++; cls = "KEYMISMATCH"; goto report; }
-    if (st == PC_BAD || st == PC_NOMEM) { g_pc.bad++; cls = "BAD"; goto report; }
-    if (st == PC_FLAT) {
-        g_pc.flat++;
-        if (hull_r == 1 && volume_convhull(hull) > 0) {      /* relative to the tet volume */
-            g_pc.flat_hullok++;
-            double rv = volume_convhull(hull) / tvol;
-            if (rv > g_pc.max_flatv) g_pc.max_flatv = rv;
-            if (rv > 1e-12) { cls = "FLAT-but-hull-volume"; goto report; }
-        }
-        goto done;
-    }
-    if (hull_r != 1) {
-        g_pc.hullfail_ok++; cls = "hull failed, exact full-dim";
-        g_pc.max_hfv = fmax(g_pc.max_hfv, fabs(C.volume) / tvol);
-        goto clearance;
-    }
-    {
-        int hn = hull->points.N, nv = C.nv;
-        s_vkey *ek = malloc((size_t)nv * sizeof(s_vkey)), *hk = malloc((size_t)(hn ? hn : 1) * sizeof(s_vkey));
-        if (!ek || !hk) { free(ek); free(hk); g_pc.bad++; goto done; }
-        for (int v = 0; v < nv; v++) ek[v] = L[C.vrep[v]].key;
-        for (int v = 0; v < hn; v++) hk[v] = hlab[v].key;
-        qsort(ek, (size_t)nv, sizeof(s_vkey), pc_vkey_qcmp);
-        qsort(hk, (size_t)hn, sizeof(s_vkey), pc_vkey_qcmp);
-        int dup = 0, miss = 0, extra = 0, badtri = 0, ndeg = 0;
-        for (int v = 1; v < hn; v++) dup += !sv_vkey_cmp(hk[v], hk[v-1]);
-        double dupd = 0.0;                         /* max distance of same-key hull vertices */
-        if (dup) for (int a = 0; a < hn; a++) for (int b = a + 1; b < hn; b++)
-            if (!sv_vkey_cmp(hlab[a].key, hlab[b].key))
-                dupd = fmax(dupd, sqrt(norm_squared(subtract_points(hull->points.p[a], hull->points.p[b]))));
-        for (int v = 0; v < nv; v++) miss += !bsearch(&ek[v], hk, (size_t)hn, sizeof(s_vkey), pc_vkey_qcmp);
-        for (int v = 0; v < hn; v++) extra += !bsearch(&hk[v], ek, (size_t)nv, sizeof(s_vkey), pc_vkey_qcmp);
-        /* hull triangle -> facet: corners' exact class sets must meet in exactly one facet plane */
-        for (int t = 0; t < hull->Nf && !extra; t++) {
-            int cl[3][PC_MAXC], nc[3];
-            const s_vkey *k0 = &hlab[hull->faces[3*t]].key, *k1 = &hlab[hull->faces[3*t+1]].key,
-                         *k2 = &hlab[hull->faces[3*t+2]].key;
-            if (!sv_vkey_cmp(*k0, *k1) || !sv_vkey_cmp(*k1, *k2) || !sv_vkey_cmp(*k0, *k2)) {
-                ndeg++; continue;                  /* collapses when same-key vertices merge */
-            }
-            for (int k = 0; k < 3; k++) nc[k] = pc_classes(&hlab[hull->faces[3*t+k]], G, cl[k]);
-            int common = 0, cc = 0;
-            for (int i = 0; i < nc[0]; i++) {
-                int x = cl[0][i], in1 = 0, in2 = 0;
-                for (int j = 0; j < nc[1]; j++) in1 |= cl[1][j] == x;
-                for (int j = 0; j < nc[2]; j++) in2 |= cl[2][j] == x;
-                if (in1 && in2) { common++; cc = x; }
-            }
-            int isf = 0;
-            for (int f = 0; f < C.nf; f++) isf |= C.fplane[f] == cc;
-            if (common != 1 || !isf) badtri++;
-        }
-        free(ek); free(hk);
-        double hv = volume_convhull(hull);
-        if (hv <= 0.0) g_pc.hull_nonpos++;         /* exact full-dim, dropped by pv <= 0 today */
-        double vrel = fabs(C.volume - hv) / tvol;     /* of the tet */
-        if (!miss && !extra && !badtri && C.ntri == hull->Nf - ndeg) {
-            if (!dup) {                            /* fan over the HULL's coordinates */
-                g_pc.match++;
-                double fv = 0.0;
-                s_point r0 = hull->points.p[0];
-                for (int f = 0; f < C.nf; f++) {
-                    int o = C.foff[f], k = C.foff[f+1] - o, hid[3];
-                    for (int i = 1; i + 1 < k; i++) {
-                        int vv[3] = { C.fv[o], C.fv[o+i], C.fv[o+i+1] };
-                        for (int q = 0; q < 3; q++) {
-                            hid[q] = -1;
-                            for (int h = 0; h < hn && hid[q] < 0; h++)
-                                if (!sv_vkey_cmp(hlab[h].key, L[C.vrep[vv[q]]].key)) hid[q] = h;
-                        }
-                        s_point a = subtract_points(hull->points.p[hid[0]], r0);
-                        s_point b = subtract_points(hull->points.p[hid[1]], r0);
-                        s_point c = subtract_points(hull->points.p[hid[2]], r0);
-                        fv += dot_prod(a, cross_prod(b, c));
-                    }
-                }
-                s_point lo = hull->points.p[0], hi = lo;      /* relative to piece bbox^3 */
-                for (int h = 1; h < hn; h++) {
-                    s_point q = hull->points.p[h];
-                    lo.x = fmin(lo.x, q.x); lo.y = fmin(lo.y, q.y); lo.z = fmin(lo.z, q.z);
-                    hi.x = fmax(hi.x, q.x); hi.y = fmax(hi.y, q.y); hi.z = fmax(hi.z, q.z);
-                }
-                double dg = norm_squared(subtract_points(hi, lo));
-                double M = fmax(fmax(fmax(fabs(lo.x), fabs(hi.x)), fmax(fabs(lo.y), fabs(hi.y))),
-                                fmax(fabs(lo.z), fabs(hi.z)));
-                double vr = fabs(fv / 6.0 - hv) / (dg * M * DBL_EPSILON);   /* bbox^2 x ulp */
-                if (vr > g_pc.max_vrel) g_pc.max_vrel = vr;
-                goto done;
-            }
-            s_point lo = G->tet[0], hi = G->tet[0];
-            for (int k = 1; k < 4; k++) {
-                lo.x = fmin(lo.x, G->tet[k].x); lo.y = fmin(lo.y, G->tet[k].y); lo.z = fmin(lo.z, G->tet[k].z);
-                hi.x = fmax(hi.x, G->tet[k].x); hi.y = fmax(hi.y, G->tet[k].y); hi.z = fmax(hi.z, G->tet[k].z);
-            }
-            double rd = dupd / sqrt(norm_squared(subtract_points(hi, lo)));
-            g_pc.dupmatch++;
-            if (rd > g_pc.max_dupd) g_pc.max_dupd = rd;
-            if (rd < 1e-12) goto done;
-            static char dbuf[96];
-            snprintf(dbuf, sizeof dbuf, "dup-match with LARGE dup distance %.2e", rd);
-            cls = dbuf; goto report;
-        }
-        static char buf[160];
-        snprintf(buf, sizeof buf, "mismatch nv %d/%d dup %d miss %d extra %d badtri %d tri %d/%d-%d vrel %.2e",
-                 nv, hn, dup, miss, extra, badtri, C.ntri, hull->Nf, ndeg, vrel);
-        cls = buf;
-    }
-clearance:
-    {
-        s_point lo = G->tet[0], hi = G->tet[0];
-        for (int k = 1; k < 4; k++) {
-            lo.x = fmin(lo.x, G->tet[k].x); lo.y = fmin(lo.y, G->tet[k].y); lo.z = fmin(lo.z, G->tet[k].z);
-            hi.x = fmax(hi.x, G->tet[k].x); hi.y = fmax(hi.y, G->tet[k].y); hi.z = fmax(hi.z, G->tet[k].z);
-        }
-        double diag = sqrt(norm_squared(subtract_points(hi, lo)));
-        for (int f = 0; f < C.nf; f++) {
-            s_point nn; double off;
-            pc_fplane(G, C.fplane[f], w, s_w, &nn, &off);
-            double ln = sqrt(norm_squared(nn));
-            for (int v = 0; v < C.nv; v++) {
-                int cl[PC_MAXC], nc = pc_classes(&L[C.vrep[v]], G, cl), on = 0;
-                for (int i = 0; i < nc; i++) on |= cl[i] == C.fplane[f];
-                if (on) continue;
-                double d = fabs(dot_prod(nn, P[C.vrep[v]]) - off) / ln / diag;
-                if (d < clear) clear = d;
-            }
-        }
-        if (clear < 1e-12) {
-            g_pc.mism_sub++;
-            if (hull_r == 1) g_pc.max_subv = fmax(g_pc.max_subv, fabs(C.volume - volume_convhull(hull)) / tvol);
-        }
-        else {
-            g_pc.mism_far++;
-            if (clear > g_pc.max_far_clear) g_pc.max_far_clear = clear;
-            if (clear < g_pc.min_far_clear) g_pc.min_far_clear = clear;
-        }
-    }
-report:
-    if (g_pc.nprint++ < 30 || (cls && clear >= 1e-12 && g_pc.nprint < 200))
-        fprintf(stderr, "PCOMB seed %d tet %d %d %d %d: %s (%s) clearance %.2e\n", seed_id,
-                tet_vids[0], tet_vids[1], tet_vids[2], tet_vids[3], cls ? cls : "?",
-                C.why ? C.why : "-", clear);
-done:
-    pcomb_free(&C);
-}
-
-static s_vlabel *scatter_labels(const s_dynarray *cand, const int *pmap,
-                                const s_points *in_pts, const s_points *out_pts,
-                                int in_N, int out_N, s_dynarray *setbuf)
-{
-    size_t nn = (size_t)(out_N > 0 ? out_N : 1);
-    s_vlabel *labels = calloc(nn, sizeof(s_vlabel));
-    if (!labels || !dynarray_ensure_capacity(setbuf, nn)) { free(labels); return NULL; }
-    char *set = setbuf->items;
-    memset(set, 0, nn);
-    for (int ii = 0; ii < in_N; ii++) {
-        int v = pmap[ii];
-        if (v < 0) continue;
-        const s_vlabel *src = (const s_vlabel *)dynarray_get_ptr_c(cand, (size_t)ii);
-        if (!set[v]) { labels[v] = *src; set[v] = 1; }
-        else vlabel_merge(&labels[v], src);
-    }
-    for (int ii = 0; ii < in_N; ii++) {                  /* dropped duplicates */
-        if (pmap[ii] >= 0) continue;
-        s_point q = in_pts->p[ii];
-        int best = -1; double bestd = INFINITY;
-        for (int v = 0; v < out_N; v++) {
-            if (!vec_is_degenerate(q, out_pts->p[v])) continue;
-            double d = norm_squared(subtract_points(q, out_pts->p[v]));
-            if (d < bestd) { bestd = d; best = v; }
-        }
-        if (best < 0) continue;
-        const s_vlabel *src = (const s_vlabel *)dynarray_get_ptr_c(cand, (size_t)ii);
-        if (!set[best]) { labels[best] = *src; set[best] = 1; }
-        else vlabel_merge(&labels[best], src);
-    }
-    return labels;
 }
 
 /* Emit the outward facet fans of an exact piece lattice (pts/L = the candidates
@@ -1102,12 +792,8 @@ static int clip_vcell_clip_tet_lp(int seed_id, const s_points *seeds,
 
     s_dynarray *pts  = &cb->pts;  pts->N  = 0;
     s_dynarray *cand = &cb->cand; cand->N = 0;   /* labels aligned with pts */
-    s_dynarray *def  = &cb->def;  def->N  = 0;   /* NCVX_AUDIT: defining plane triples */
-    int audit = ncvx_audit_on();
-#define PUSH_CAND(PT, LB, D0, D1, D2) do {                                         \
+#define PUSH_CAND(PT, LB) do {                                                     \
         if (!dynarray_push(pts, &(PT)) || !dynarray_push(cand, &(LB))) goto err;  \
-        if (audit) { s_cid3 d3_[3] = { D0, D1, D2 };                              \
-                     if (!dynarray_push(def, d3_)) goto err; }                    \
     } while (0)
 
     /* Exact side of every tet vertex w.r.t. every bisector, shared by (b), (d) and
@@ -1138,8 +824,6 @@ static int clip_vcell_clip_tet_lp(int seed_id, const s_points *seeds,
     for (int j = 0; j < 4; j++) {
         int V = tet_vids[j];
         int keep = 1;
-        s_cid3 tri[3]; int n = 0;
-        for (int f = 0; f < 4; f++) if (f != j) tri[n++] = FC[f];  /* 3 faces meeting at j */
         if (!tie[V]) keep = (owner[V] == seed_id);   /* exact: V in cell iff its owner is s */
         else for (int k = 0; k < NB && keep; k++)    /* boundary vertex: exact per bisector */
             if (vs[4*k+j] > 0) keep = 0;
@@ -1149,7 +833,7 @@ static int clip_vcell_clip_tet_lp(int seed_id, const s_points *seeds,
         s_vlabel lb = vlabel_make3(vkey_TV(V), (uint8_t)(0xF ^ (1 << j)), -1, -1, -1);
         for (int k = 0; k < NB; k++) if (vs[4*k+j] == 0) vlabel_add_bis(&lb, nbr[k]);
         inc_finish(&lb, &X, "(b) tet vertex");
-        PUSH_CAND(tet[j], lb, tri[0], tri[1], tri[2]);
+        PUSH_CAND(tet[j], lb);
     }
 
     /* ---- (d) tet edge ^ bisector: 1D LP on each of the 6 edges ----
@@ -1217,8 +901,7 @@ static int clip_vcell_clip_tet_lp(int seed_id, const s_points *seeds,
                 vlabel_add_ovf(&lb, hi_drop);
             }
             inc_finish(&lb, &X, "(d) edge crossing");
-            s_cid3 q = { LP3_SEED, nbr[kk] };
-            PUSH_CAND(Pt, lb, FC[f], FC[g], q);
+            PUSH_CAND(Pt, lb);
         }
     }
 
@@ -1264,7 +947,7 @@ static int clip_vcell_clip_tet_lp(int seed_id, const s_points *seeds,
                 s_vlabel lb = vlabel_make3(vkey_VV(seed_id, j1, j2, j3), on_f, -1, -1, -1);
                 vv_cluster_add(&lb, seed_id, j1, j2, j3, seeds, seed_weights, nbr, NB);
                 inc_finish(&lb, &X, "(a) Voronoi vertex");
-                PUSH_CAND(Pt, lb, a, b, c);
+                PUSH_CAND(Pt, lb);
             }
         }
     }
@@ -1355,32 +1038,20 @@ static int clip_vcell_clip_tet_lp(int seed_id, const s_points *seeds,
                         vlabel_add_ovf(&lb, ndrop);
                     }
                     inc_finish(&lb, &X, "(c) face crossing");
-                    PUSH_CAND(Pt, lb, a, b, c);
+                    PUSH_CAND(Pt, lb);
                 }
             }
         }
     }
 #undef PUSH_CAND
-    if (audit) ncvx_audit(tet, sigma_f, s, s_w, &X, cand, def);
 
     {
         s_points P = { (int)pts->N, (s_point *)pts->items };
-        int shadow = pc_out && ncvx_pcomb_on();
-        if (shadow && !dynarray_ensure_capacity(&cb->pmap, pts->N)) goto err;
-        int *pmap = shadow ? cb->pmap.items : NULL;
-        int r = convhull_from_points_mapped(&P, out, pmap);
+        int r = convhull_from_points(&P, out);
         s_pc_geom G = { tet, s, seeds, { X.coinc[0], X.coinc[1], X.coinc[2], X.coinc[3] } };
-        if (pc_out && pcomb_build(P.p, (const s_vlabel *)cand->items, P.N, &G, pc_out, NULL) == PC_NOMEM) {
+        if (pc_out && pcomb_build(P.p, (const s_vlabel *)cand->items, P.N, &G, pc_out) == PC_NOMEM) {
             if (r == 1) free_convhull(out);
             goto err;
-        }
-        if (shadow && r >= 0) {                   /* debug: hull vs exact lattice */
-            s_vlabel *labels = NULL;
-            if (r == 1 && !(labels = scatter_labels(cand, pmap, &P, &out->points, P.N, out->points.N, &cb->set))) {
-                free_convhull(out); goto err;
-            }
-            ncvx_pcomb_shadow(r, out, labels, pts, cand, &G, seed_weights, s_w, seed_id, tet_vids);
-            free(labels);
         }
         /* Exactly flat (zero-volume) piece: dropped, whatever the float hull says. */
         int flat = pc_out ? pc_out->status == PC_FLAT
@@ -1437,10 +1108,10 @@ static int emit_interior_cell(int seed_id, const s_points *seeds,
         }
     }
     s_points P = { (int)pts->N, (s_point *)pts->items };
-    int r = convhull_from_points_mapped(&P, out, NULL);
+    int r = convhull_from_points(&P, out);
     if (pc_out) {
         s_pc_geom G = { NULL, s, seeds, { -1, -1, -1, -1 } };   /* no tet: bisectors only */
-        if (pcomb_build(P.p, (const s_vlabel *)cand->items, P.N, &G, pc_out, NULL) == PC_NOMEM) {
+        if (pcomb_build(P.p, (const s_vlabel *)cand->items, P.N, &G, pc_out) == PC_NOMEM) {
             if (r == 1) free_convhull(out);
             *out = convhull_NAN;
             return -1;
@@ -2624,133 +2295,6 @@ static s_mo_heap mo_heap_pop(s_mo_heap *h, int *n)
     return top;
 }
 
-/* NCVX_KEYAUDIT (debug, env): the same point gets the same key in every cell.
- * Over all surface corners of all cells: (a) one key -> one point (coordinates
- * within 1e-12 of the bbox); (b) corners of DIFFERENT cells that coincide (same
- * 1e-9 * bbox quantisation cell) and name the same feature (ka_same_feature) carry
- * one seed cluster (a split = both seed sets on one circle/sphere, exact). Debug only: tolerances here never
- * feed back into the output. */
-typedef struct { s_vkey key; s_point p; int64_t q[3]; int cell; } s_ka_rec;
-static int ka_cmp_key(const void *a, const void *b)
-{
-    const s_ka_rec *x = a, *y = b;
-    int c = sv_vkey_cmp(x->key, y->key);
-    return c ? c : (x->cell > y->cell) - (x->cell < y->cell);
-}
-static int ka_cmp_q(const void *a, const void *b)
-{
-    const s_ka_rec *x = a, *y = b;
-    for (int k = 0; k < 3; k++) if (x->q[k] != y->q[k]) return x->q[k] < y->q[k] ? -1 : 1;
-    return ka_cmp_key(a, b);
-}
-/* Same kind and same CDT part (VV: none; EE: edge d,e; EF: face d,e,f): two such
- * keys at one point can only differ in the seed cluster, i.e. a naming split. */
-static int ka_same_feature(s_vkey A, s_vkey B)
-{
-    if (A.tag != B.tag) return 0;
-    if (A.tag == VK_VV) return 1;
-    if (A.tag == VK_EE) return A.d == B.d && A.e == B.e;
-    if (A.tag == VK_EF) return A.d == B.d && A.e == B.e && A.f == B.f;
-    return 0;
-}
-/* Exact: do the seed sets of A and B (same feature) lie on one sphere (VV) or one
- * circle (EE/EF), i.e. name the same point? */
-static int ka_same_cluster(s_vkey A, s_vkey B, const s_points *S, const double *w)
-{
-    const s_point *P = S->p;
-    if (A.tag == VK_VV) {
-        int32_t a[4] = { A.a, A.b, A.c, A.d }, b[4] = { B.a, B.b, B.c, B.d };
-        s_point sph[4] = { P[a[0]], P[a[1]], P[a[2]], P[a[3]] };
-        double ws[4] = { 0 };
-        if (w) for (int k = 0; k < 4; k++) ws[k] = w[a[k]];
-        for (int k = 0; k < 4; k++) {
-            int on = w ? test_orthosphere(4, sph, ws, P[b[k]], w[b[k]]) == 0
-                       : test_insphere(sph, P[b[k]]) == 0;
-            if (!on) return 0;
-        }
-        return 1;
-    }
-    int32_t b[3] = { B.a, B.b, B.c };
-    for (int k = 0; k < 3; k++) {
-        int u = b[k];
-        if (u == A.a || u == A.b || u == A.c) continue;
-        int on = w ? test_points_coorthocircular(P[A.a], w[A.a], P[A.b], w[A.b], P[A.c], w[A.c], P[u], w[u])
-                   : test_points_concyclic(P[A.a], P[A.b], P[A.c], P[u]);
-        if (!on) return 0;
-    }
-    return 1;
-}
-static void ncvx_key_audit(int N, const s_dynarray *surf, const s_points *seeds, const double *w)
-{
-    size_t n = 0;
-    for (int i = 0; i < N; i++) n += 3 * surf[i].N;
-    s_ka_rec *R = malloc((n ? n : 1) * sizeof(s_ka_rec));
-    if (!R) return;
-    double lo[3] = { DBL_MAX, DBL_MAX, DBL_MAX }, hi[3] = { -DBL_MAX, -DBL_MAX, -DBL_MAX };
-    size_t m = 0;
-    for (int i = 0; i < N; i++)
-        for (size_t t = 0; t < surf[i].N; t++) {
-            const s_surf_tri *tr = (const s_surf_tri *)dynarray_get_ptr_c(&surf[i], t);
-            for (int k = 0; k < 3; k++) {
-                R[m].key = tr->v[k].key; R[m].p = tr->v[k].p; R[m].cell = i;
-                const double *c = &tr->v[k].p.x;
-                for (int d = 0; d < 3; d++) { if (c[d] < lo[d]) lo[d] = c[d]; if (c[d] > hi[d]) hi[d] = c[d]; }
-                m++;
-            }
-        }
-    double L = fmax(hi[0] - lo[0], fmax(hi[1] - lo[1], hi[2] - lo[2]));
-    double eq = 1e-12 * L, h = 1e-9 * L;
-    /* (a) per key: all coordinates agree. Also dedups (cell, key) for (b). */
-    qsort(R, m, sizeof(s_ka_rec), ka_cmp_key);
-    long nkey = 0, far = 0;
-    size_t u = 0;
-    for (size_t a = 0; a < m; ) {
-        size_t b = a + 1;
-        while (b < m && !sv_vkey_cmp(R[b].key, R[a].key)) b++;
-        nkey++;
-        int bad = 0;
-        for (size_t x = a + 1; x < b; x++)
-            if (fabs(R[x].p.x - R[a].p.x) > eq || fabs(R[x].p.y - R[a].p.y) > eq ||
-                fabs(R[x].p.z - R[a].p.z) > eq) bad = 1;
-        far += bad;
-        for (size_t x = a; x < b; x++)
-            if (x == a || R[x].cell != R[x - 1].cell) R[u++] = R[x];
-        a = b;
-    }
-    m = u;
-    /* (b) per quantised point: one key across cells. */
-    for (size_t x = 0; x < m; x++) {
-        const double *c = &R[x].p.x;
-        for (int d = 0; d < 3; d++) R[x].q[d] = (int64_t)floor((c[d] - lo[d]) / h);
-    }
-    qsort(R, m, sizeof(s_ka_rec), ka_cmp_q);
-    long split = 0, shown = 0;
-    for (size_t a = 0; a < m; ) {
-        size_t b = a + 1;
-        while (b < m && !memcmp(R[b].q, R[a].q, sizeof(R[a].q))) b++;
-        int bad = 0;
-        for (size_t x = a; x < b && !bad; x++)
-            for (size_t y = x + 1; y < b && !bad; y++)
-                if (R[x].cell != R[y].cell && ka_same_feature(R[x].key, R[y].key) &&
-                    sv_vkey_cmp(R[x].key, R[y].key) &&
-                    ka_same_cluster(R[x].key, R[y].key, seeds, w)) bad = 1;
-        if (bad) {
-            split++;
-            if (shown++ < 4) {
-                fprintf(stderr, "keyaudit split at (%.17g %.17g %.17g):", R[a].p.x, R[a].p.y, R[a].p.z);
-                for (size_t x = a; x < b; x++)
-                    fprintf(stderr, " [c%d %d:%d,%d,%d,%d,%d,%d %a %a %a]", R[x].cell, R[x].key.tag, R[x].key.a,
-                            R[x].key.b, R[x].key.c, R[x].key.d, R[x].key.e, R[x].key.f, R[x].p.x, R[x].p.y, R[x].p.z);
-                fprintf(stderr, "\n");
-            }
-        }
-        a = b;
-    }
-    fprintf(stderr, "ncvx keyaudit: %ld keys, %ld with differing points, "
-                    "%ld points with several keys across cells\n", nkey, far, split);
-    free(R);
-}
-
 static int merge_orphans_pass(const s_points *real_seeds,
                               int N, s_dynarray *surf, s_dynarray *pcs,
                               s_dynarray *piece_tri_off, s_vcell *vcells)
@@ -3157,11 +2701,6 @@ static int clip_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
         }
     }
 
-    /* Debug (NCVX_ALL_BOUNDARY=1): disable the interior-cell shortcut; every
-     * cell takes the clipped path, so vol_sum must equal the tet-volume sum. */
-    if (getenv("NCVX_ALL_BOUNDARY"))
-        for (int i = 0; i < N; i++) cellkind[i] = 1;
-
     int tet_stamp = 0;
 
     /* Phase A: flood each boundary tet (one with a surface face) and flag every
@@ -3207,19 +2746,11 @@ static int clip_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
         }
     }
 
-    /* Debug (NCVX_TETCHECK=1, combine with NCVX_ALL_BOUNDARY=1): per-tet audit,
-     * the pieces carved out of one tet must sum to the tet volume. */
-    int tetcheck = getenv("NCVX_TETCHECK") ? 1 : 0;
-    double tetcheck_excess = 0.0;
-    int    tetcheck_idx = -1;
-
     /* Phase B: main clip. Interior cells are skipped (emitted whole below) but
      * still expanded through, so the flood stays connected. */
     for (s_ncell *nc = domain->cdt->head; nc; nc = nc->next) {
         if (!nc->interior) continue;              /* skip exterior pockets (flagged CDT) */
         tet_stamp++;
-        tetcheck_idx++;
-        double tet_acc = 0.0;
         s_point tv[4];
         extract_vertices_ncell(domain->cdt, nc, tv);
 
@@ -3283,7 +2814,6 @@ static int clip_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
                 if (want_surface) pcomb_free(&pc);
                 if (hull_keep) {
                     vol[i] += pv;
-                    tet_acc += pv;
                     if (!dynarray_push(&pcs[i], &piece)) { free_convhull(&piece); goto err; }
                 }
                 do_expand = hull_keep || surf_keep;
@@ -3297,26 +2827,7 @@ static int clip_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
                     }
                 }
         }
-
-        if (tetcheck) {
-            double vt = fabs(signed_volume_tetra(tv));
-            if (fabs(tet_acc - vt) > 1e-7) {
-                int sg[4]; lp3_tet_face_orient(tv, sg);
-                fprintf(stderr, "[ncvx] tet %d: pieces=%.9f tet=%.15e diff=%.9f "
-                        "verts=(%d,%d,%d,%d) sigma=(%d,%d,%d,%d)\n",
-                        tetcheck_idx, tet_acc, vt, tet_acc - vt,
-                        nc->vertex_id[0], nc->vertex_id[1],
-                        nc->vertex_id[2], nc->vertex_id[3],
-                        sg[0], sg[1], sg[2], sg[3]);
-                for (int j = 0; j < 4; j++)
-                    fprintf(stderr, "[ncvx]   v%d = (%.17g, %.17g, %.17g)\n",
-                            j, tv[j].x, tv[j].y, tv[j].z);
-                tetcheck_excess += tet_acc - vt;
-            }
-        }
     }
-    if (tetcheck)
-        fprintf(stderr, "[ncvx] total per-tet excess: %.9f\n", tetcheck_excess);
 
     /* Interior cells: build the single whole-cell hull into their accumulator, so
      * the transfer loop below handles interior and boundary cells uniformly. */
@@ -3358,7 +2869,6 @@ static int clip_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
         }
     }
 
-    if (want_surface && getenv("NCVX_KEYAUDIT")) ncvx_key_audit(N, surf, real_seeds, seed_weights);
     if (merge_orphans) {
         /* Step 1: close each cell's piece_tri_off with the final offset (= end of
          * the last piece's triangles), now that all pieces are emitted. */
@@ -3416,19 +2926,6 @@ static int clip_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
     NCVX_CELLBUF_FREE(cb);
     free(owner); free(tie); free(resolved); free(cellkind);
     free(pcs); free(surf); free(piece_tri_off); free(vol); free(stamp);
-    if (ncvx_pcomb_on())
-        fprintf(stderr, "NCVX_PCOMB: %ld pieces (%ld empty): %ld match (same coords: max |vol diff| %.2e x bbox^2 ulp), %ld match "
-                "after same-key merge (max dup dist %.2e), mismatch %ld sub-ulp (max |vol diff| %.2e of tet) + %ld "
-                "FAR (clearance %.2e..%.2e), %ld flat (%ld with hull volume > 0, max %.2e of tet), %ld hull-failed "
-                "full-dim (max fan vol %.2e of tet), %ld full-dim with hull volume <= 0, %ld incomplete, %ld key mismatch, %ld BAD, %ld ndet float "
-                "disagreements\n",
-                g_pc.pieces, g_pc.empty, g_pc.match, g_pc.max_vrel, g_pc.dupmatch, g_pc.max_dupd, g_pc.mism_sub,
-                g_pc.max_subv, g_pc.mism_far, g_pc.min_far_clear, g_pc.max_far_clear, g_pc.flat, g_pc.flat_hullok,
-                g_pc.max_flatv, g_pc.hullfail_ok, g_pc.max_hfv, g_pc.hull_nonpos,
-                g_pc.incomplete, g_pc.keymis, g_pc.bad, g_pc.ndet_bad);
-    if (ncvx_audit_on())
-        fprintf(stderr, "NCVX_AUDIT: %ld candidates, %ld mismatches, %ld inconsistent incidences\n",
-                g_aud_n, g_aud_bad, g_inc_bad);
     return 1;
 
 err:
