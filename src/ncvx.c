@@ -525,6 +525,8 @@ static s_vlabel *scatter_labels(const s_dynarray *cand, const int *pmap,
  * per-plane edge XOR of build_cell_surface. `nc` is the tet the piece was carved
  * from (NULL for an interior whole-cell hull; all its faces are bisectors).
  * Returns 1 OK, 0 allocation error. */
+static const s_point *g_dbg_tv; static const s_points *g_dbg_seeds; static double g_dbg_pv; /* DEBUG */
+static double dbg_pdist(s_point a, s_point n, double off, s_point p) { return fabs(n.x*p.x+n.y*p.y+n.z*p.z-off)/sqrt(n.x*n.x+n.y*n.y+n.z*n.z); (void)a; }
 static int piece_to_surface(const s_convh *piece, const s_vlabel *labels,
                             const s_ncell *nc, int seed_id, s_dynarray *acc)
 {
@@ -543,9 +545,112 @@ static int piece_to_surface(const s_convh *piece, const s_vlabel *labels,
                               nc->vertex_id[fv[2]]);
         } else {                                          /* Voronoi bisector wall */
             int t = vlabel_common_bis(L0, L1, L2);
-            if (t < 0) continue;                          /* degenerate face: skip */
+            if (t < 0 && nc && g_dbg_tv && getenv("NCVX_GEOFACE")) {  /* EXPERIMENT (temporary) */
+                s_point P[3] = { piece->points.p[v0], piece->points.p[v1], piece->points.p[v2] };
+                s_point lo = g_dbg_tv[0], hi = g_dbg_tv[0];
+                for (int k = 1; k < 4; k++) {
+                    lo.x = fmin(lo.x, g_dbg_tv[k].x); lo.y = fmin(lo.y, g_dbg_tv[k].y); lo.z = fmin(lo.z, g_dbg_tv[k].z);
+                    hi.x = fmax(hi.x, g_dbg_tv[k].x); hi.y = fmax(hi.y, g_dbg_tv[k].y); hi.z = fmax(hi.z, g_dbg_tv[k].z);
+                }
+                double tau = 1e-9 * sqrt(norm_squared(subtract_points(hi, lo)));
+                int bf = -1; double bd = tau;
+                for (int f = 0; f < 4; f++) {
+                    int fv[3]; lp3_face_idx(f, fv);
+                    s_point n = cross_prod(subtract_points(g_dbg_tv[fv[1]], g_dbg_tv[fv[0]]),
+                                           subtract_points(g_dbg_tv[fv[2]], g_dbg_tv[fv[0]]));
+                    double off = n.x*g_dbg_tv[fv[0]].x+n.y*g_dbg_tv[fv[0]].y+n.z*g_dbg_tv[fv[0]].z;
+                    double m = 0; for (int k = 0; k < 3; k++) { double d = dbg_pdist(P[0], n, off, P[k]); if (d > m) m = d; }
+                    if (m < bd) { bd = m; bf = f; }
+                }
+                int bb = -1;
+                for (int k0 = 0; k0 < 3; k0++) {
+                    const s_vlabel *L = &labels[piece->faces[3*fc+k0]];
+                    for (int q = 0; q < SV_NBIS && L->bis[q] >= 0; q++) {
+                        s_point a = g_dbg_seeds->p[seed_id], b = g_dbg_seeds->p[L->bis[q]];
+                        s_point n = subtract_points(b, a);
+                        double off = 0.5*(norm_squared(b) - norm_squared(a));
+                        double m = 0; for (int k = 0; k < 3; k++) { double d = dbg_pdist(a, n, off, P[k]); if (d > m) m = d; }
+                        if (m < bd) { bd = m; bb = L->bis[q]; bf = -1; }
+                    }
+                }
+                if (bb >= 0) { plane = pkey_bis(seed_id, bb); goto have_plane; }
+                if (bf >= 0) {
+                    int fv[3]; lp3_face_idx(bf, fv);
+                    plane = pkey_face(nc->vertex_id[fv[0]], nc->vertex_id[fv[1]], nc->vertex_id[fv[2]]);
+                    goto have_plane;
+                }
+            }
+            if (t < 0) {                                  /* degenerate face: skip */
+                if (getenv("SV_DUMP_COMP")) {             /* DEBUG (temporary) */
+                    fprintf(stderr, "DROPFACE seed %d tet %d %d %d %d fmask %x %x %x", seed_id,
+                            nc ? nc->vertex_id[0] : -1, nc ? nc->vertex_id[1] : -1,
+                            nc ? nc->vertex_id[2] : -1, nc ? nc->vertex_id[3] : -1,
+                            L0->fmask, L1->fmask, L2->fmask);
+                    for (int k = 0; k < 3; k++) {
+                        int vv = piece->faces[3*fc+k];
+                        fprintf(stderr, " (%.6f %.6f %.6f key %d:%d,%d,%d)", piece->points.p[vv].x,
+                                piece->points.p[vv].y, piece->points.p[vv].z, labels[vv].key.tag,
+                                labels[vv].key.a, labels[vv].key.b, labels[vv].key.c);
+                        fprintf(stderr, "[d%d e%d f%d nalt %d bis", labels[vv].key.d, labels[vv].key.e,
+                                labels[vv].key.f, labels[vv].nalt);
+                        for (int q = 0; q < SV_NBIS && labels[vv].bis[q] >= 0; q++)
+                            fprintf(stderr, " %d", labels[vv].bis[q]);
+                        fprintf(stderr, "]");
+                    }
+                    if (g_dbg_tv && g_dbg_seeds) {               /* DEBUG geometry class */
+                        s_point P[3] = { piece->points.p[v0], piece->points.p[v1], piece->points.p[v2] };
+                        s_point e1 = subtract_points(P[1], P[0]), e2 = subtract_points(P[2], P[0]);
+                        s_point cr = cross_prod(e1, e2);
+                        double area = 0.5*sqrt(norm_squared(cr));
+                        double best_f = INFINITY; int bf = -1;
+                        for (int f = 0; f < 4; f++) {
+                            int fv[3]; lp3_face_idx(f, fv);
+                            s_point n = cross_prod(subtract_points(g_dbg_tv[fv[1]], g_dbg_tv[fv[0]]),
+                                                   subtract_points(g_dbg_tv[fv[2]], g_dbg_tv[fv[0]]));
+                            double off = n.x*g_dbg_tv[fv[0]].x+n.y*g_dbg_tv[fv[0]].y+n.z*g_dbg_tv[fv[0]].z;
+                            double m = 0; for (int k = 0; k < 3; k++) { double d = dbg_pdist(P[0], n, off, P[k]); if (d > m) m = d; }
+                            if (m < best_f) { best_f = m; bf = f; }
+                        }
+                        double best_b = INFINITY; int bb = -1;
+                        for (int k0 = 0; k0 < 3; k0++) for (int q = 0; q < SV_NBIS && labels[piece->faces[3*fc+k0]].bis[q] >= 0; q++) {
+                            int t2 = labels[piece->faces[3*fc+k0]].bis[q];
+                            s_point a = g_dbg_seeds->p[seed_id], b = g_dbg_seeds->p[t2];
+                            s_point n = subtract_points(b, a);
+                            double off = 0.5*(norm_squared(b) - norm_squared(a));
+                            double m = 0; for (int k = 0; k < 3; k++) { double d = dbg_pdist(a, n, off, P[k]); if (d > m) m = d; }
+                            if (m < best_b) { best_b = m; bb = t2; }
+                        }
+                        int exz = 0, exsame = 0;
+                        { int fv[3]; lp3_face_idx(bf, fv);
+                          s_point F[3] = { g_dbg_tv[fv[0]], g_dbg_tv[fv[1]], g_dbg_tv[fv[2]] };
+                          for (int k = 0; k < 3; k++) exz += test_orientation(F, P[k]) == 0;
+                          for (int k = 0; k < 3; k++) for (int a = 0; a < 4; a++)
+                              exsame += P[k].x == g_dbg_tv[a].x && P[k].y == g_dbg_tv[a].y && P[k].z == g_dbg_tv[a].z; }
+                        fprintf(stderr, "DROPGEO seed %d area %.3e pv %.3e bestface %d %.3e bestbis %d %.3e EXACTON %d BITEQVERT %d",
+                                seed_id, area, g_dbg_pv, bf, best_f, bb, best_b, exz, exsame);
+                        for (int k = 0; k < 3; k++) {             /* corners missing bit bf */
+                            const s_vlabel *L = &labels[piece->faces[3*fc+k]];
+                            if (L->fmask & (1u << bf)) continue;
+                            double dv = INFINITY, de = INFINITY;
+                            for (int a = 0; a < 4; a++) {
+                                double d = sqrt(norm_squared(subtract_points(P[k], g_dbg_tv[a]))); if (d < dv) dv = d;
+                                for (int b = a+1; b < 4; b++) {
+                                    s_point u = subtract_points(g_dbg_tv[b], g_dbg_tv[a]);
+                                    s_point w = cross_prod(u, subtract_points(P[k], g_dbg_tv[a]));
+                                    double dd = sqrt(norm_squared(w)/norm_squared(u)); if (dd < de) de = dd;
+                                }
+                            }
+                            fprintf(stderr, " MISS kind %d fmask %x nalt %d dvert %.3e dedge %.3e", L->key.tag, L->fmask, L->nalt, dv, de);
+                        }
+                        fprintf(stderr, "\n");
+                    }
+                    fprintf(stderr, "\n");
+                }
+                continue;
+            }
             plane = pkey_bis(seed_id, t);
         }
+have_plane: ;
         s_surf_tri tri = { plane, {
             { *L0, piece->points.p[v0] },
             { *L1, piece->points.p[v1] },
@@ -629,6 +734,11 @@ static int clip_vcell_clip_tet_lp(int seed_id, const s_points *seeds,
         int e[2]; lp3_shared_edge(f, g, e);
         s_point A = tet[e[0]], B = tet[e[1]];
         int lo_k = -1, hi_k = -1, empty = 0;   /* binding LO/HI neighbour index (-1 = segment end) */
+        /* Exact ties: other bisectors through the same LO/HI crossing, and
+         * bisectors containing the whole edge. They make the crossing a Voronoi
+         * edge (1 tie) or vertex (>= 2) ON the tet edge, keyed as such below. */
+        int lo_tie[SV_NBIS], hi_tie[SV_NBIS], n_lo_tie = 0, n_hi_tie = 0;
+        int on_k[SV_NBIS], n_on = 0;
         for (int k = 0; k < NB && !empty; k++) {
             s_point t = seeds->p[nbr[k]];
             double wt = seed_weights ? seed_weights[nbr[k]] : 0.0;
@@ -641,6 +751,7 @@ static int clip_vcell_clip_tet_lp(int seed_id, const s_points *seeds,
                 sA = -lp2_feasible_T0_T1_S(A.x,A.y,A.z, s.x,s.y,s.z, t.x,t.y,t.z);
                 sB = -lp2_feasible_T0_T1_S(B.x,B.y,B.z, s.x,s.y,s.z, t.x,t.y,t.z);
             }
+            if (sA == 0 && sB == 0 && n_on < SV_NBIS) on_k[n_on++] = k;
             if (sA <= 0 && sB <= 0) continue;            /* edge inside (boundary counts as in) */
             if (sA >= 0 && sB >= 0) { empty = 1; continue; }  /* interior fully outside: also the
                  * endpoint-ON-bisector case (sX==0, other end out) -- the interior is infeasible,
@@ -649,28 +760,69 @@ static int clip_vcell_clip_tet_lp(int seed_id, const s_points *seeds,
              * slope (lp3_slope_TTS) is weight-invariant, stays unweighted. */
             int slope = lp3_slope_TTS(A.x,A.y,A.z, B.x,B.y,B.z, s.x,s.y,s.z, t.x,t.y,t.z);
             if (slope > 0) {
-                if (lo_k < 0 || lp_cmp_lambda(A,B,s, t, seeds->p[nbr[lo_k]],
-                        s_w, wt, seed_weights ? seed_weights[nbr[lo_k]] : 0.0) > 0) lo_k = k;
+                int cmp = lo_k < 0 ? 1 : lp_cmp_lambda(A,B,s, t, seeds->p[nbr[lo_k]],
+                        s_w, wt, seed_weights ? seed_weights[nbr[lo_k]] : 0.0);
+                if (cmp > 0) { lo_k = k; n_lo_tie = 0; }
+                else if (cmp == 0 && n_lo_tie < SV_NBIS) lo_tie[n_lo_tie++] = k;
             } else if (slope < 0) {
-                if (hi_k < 0 || lp_cmp_lambda(A,B,s, t, seeds->p[nbr[hi_k]],
-                        s_w, wt, seed_weights ? seed_weights[nbr[hi_k]] : 0.0) < 0) hi_k = k;
+                int cmp = hi_k < 0 ? -1 : lp_cmp_lambda(A,B,s, t, seeds->p[nbr[hi_k]],
+                        s_w, wt, seed_weights ? seed_weights[nbr[hi_k]] : 0.0);
+                if (cmp < 0) { hi_k = k; n_hi_tie = 0; }
+                else if (cmp == 0 && n_hi_tie < SV_NBIS) hi_tie[n_hi_tie++] = k;
             }
         }
         if (empty) continue;
-        if (lo_k >= 0 && hi_k >= 0 &&
+        int lohi = lo_k >= 0 && hi_k >= 0 ?
             lp_cmp_lambda(A,B,s, seeds->p[nbr[lo_k]], seeds->p[nbr[hi_k]], s_w,
                 seed_weights ? seed_weights[nbr[lo_k]] : 0.0,
-                seed_weights ? seed_weights[nbr[hi_k]] : 0.0) > 0) continue; /* empty interval */
+                seed_weights ? seed_weights[nbr[hi_k]] : 0.0) : -1;
+        if (lohi > 0) continue;                          /* empty interval */
         for (int side = 0; side < 2; side++) {
             int kk = side ? hi_k : lo_k;
             if (kk < 0) continue;                        /* this end is a tet vertex (category b) */
+            if (lohi == 0 && side) continue;             /* point interval: emitted once */
             s_point t = seeds->p[nbr[kk]];
             double wt = seed_weights ? seed_weights[nbr[kk]] : 0.0;
             double gA = lp_bisval(A, s, t, s_w, wt), gB = lp_bisval(B, s, t, s_w, wt);
             double lam = gA / (gA - gB);
             s_point Pt = { .x = A.x + lam*(B.x-A.x), .y = A.y + lam*(B.y-A.y), .z = A.z + lam*(B.z-A.z) };
-            s_vlabel lb = vlabel_make3(vkey_VB(tet_vids[e[0]], tet_vids[e[1]], seed_id, nbr[kk]),
-                                       (uint8_t)((1 << f) | (1 << g)), nbr[kk], -1, -1);
+            uint8_t fm = (uint8_t)((1 << f) | (1 << g));
+            int tie_k[3*SV_NBIS+1], n_tie = 0;
+            for (int i = 0; i < (side ? n_hi_tie : n_lo_tie); i++) tie_k[n_tie++] = side ? hi_tie[i] : lo_tie[i];
+            for (int i = 0; i < n_on; i++) tie_k[n_tie++] = on_k[i];
+            if (lohi == 0) {                             /* LO == HI: the HI side ties too */
+                tie_k[n_tie++] = hi_k;
+                for (int i = 0; i < n_hi_tie; i++) tie_k[n_tie++] = hi_tie[i];
+            }
+            s_vlabel lb;
+            if (n_tie == 0) {                            /* generic: one bisector */
+                lb = vlabel_make3(vkey_VB(tet_vids[e[0]], tet_vids[e[1]], seed_id, nbr[kk]),
+                                  fm, nbr[kk], -1, -1);
+            } else {
+                /* The tied partners are all cocircular with s (a grid square is
+                 * the common case) -> Voronoi edge ^ tet edge, (c)'s EE key;
+                 * otherwise a Voronoi vertex ON the tet edge, keyed with a
+                 * partner off that circle. */
+                int32_t cl[SV_NBIS];
+                int ncl = canonical_edge_cluster(seed_id, nbr[kk], nbr[tie_k[0]], seeds,
+                                                 seed_weights, nbr, NB, cl);
+                int off = -1;
+                for (int i = 1; i < n_tie && off < 0; i++) {
+                    int in = 0;
+                    for (int c2 = 0; c2 < ncl; c2++) in |= cl[c2] == nbr[tie_k[i]];
+                    if (!in) off = nbr[tie_k[i]];
+                }
+                if (off < 0) {
+                    lb = vlabel_make3(vkey_EE(seed_id, cl[0], cl[1], tet_vids[e[0]], tet_vids[e[1]]),
+                                      fm, -1, -1, -1);
+                    for (int i = 0; i < ncl; i++) vlabel_add_bis(&lb, cl[i]);
+                } else {
+                    lb = canonical_vv_label(seed_id, nbr[kk], nbr[tie_k[0]], off,
+                                            seeds, seed_weights, nbr, NB);
+                    lb.fmask = fm;
+                }
+                for (int i = 0; i < n_tie; i++) vlabel_add_bis(&lb, nbr[tie_k[i]]);
+            }
             if (!dynarray_push(pts, &Pt) || !dynarray_push(cand, &lb)) goto err;
         }
     }
@@ -693,12 +845,13 @@ static int clip_vcell_clip_tet_lp(int seed_id, const s_points *seeds,
         int R = resolved_vtx[vi];
         if (R && R != tet_id) continue;                 /* strictly inside another tet */
         int keep = 1;
+        uint8_t on_f = 0;                               /* faces the vertex lies exactly ON */
         if (R != tet_id) {                              /* R == 0: unresolved -> test */
             int strict = 1;
             for (int f = 0; f < 4 && keep; f++) {
                 int fe = lp3_feasible(tet, sigma_f, s, seeds, seed_weights, s_w, a, b, c, FC[f]);
                 if (fe < 0) keep = 0;
-                else if (fe == 0) strict = 0;
+                else if (fe == 0) { strict = 0; on_f |= (uint8_t)(1 << f); }
             }
             if (keep && strict) resolved_vtx[vi] = tet_id;
         }
@@ -714,6 +867,7 @@ static int clip_vcell_clip_tet_lp(int seed_id, const s_points *seeds,
             }
             if (circumcentre_tetrahedron_w(tetc, tetc_w_ptr, &Pt)) {
                 s_vlabel lb = canonical_vv_label(seed_id, j1, j2, j3, seeds, seed_weights, nbr, NB);
+                lb.fmask |= on_f;   /* exactly on a tet face: needed to key faces on it */
                 if (!dynarray_push(pts, &Pt) || !dynarray_push(cand, &lb)) goto err;
             }
         }
@@ -2550,7 +2704,17 @@ static int clip_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
                 if (tv[k].z < lo.z) lo.z = tv[k].z;  if (tv[k].z > hi.z) hi.z = tv[k].z;
             }
             double d2 = norm_squared(subtract_points(hi, lo));
-            if (fabs(signed_volume_tetra(tv)) < 1e-12 * d2 * sqrt(d2)) continue;
+            if (fabs(signed_volume_tetra(tv)) < 1e-12 * d2 * sqrt(d2)) {
+                if (getenv("SV_DUMP_COMP")) {             /* DEBUG (temporary) */
+                    int nb = 0;
+                    for (int k = 0; k < 4; k++) nb += !nc->opposite[k] || !nc->opposite[k]->interior;
+                    fprintf(stderr, "SKIP sliver tet %d %d %d %d surface_faces %d", nc->vertex_id[0],
+                            nc->vertex_id[1], nc->vertex_id[2], nc->vertex_id[3], nb);
+                    for (int k = 0; k < 4; k++) fprintf(stderr, " %.17g %.17g %.17g", tv[k].x, tv[k].y, tv[k].z);
+                    fprintf(stderr, "\n");
+                }
+                if (!getenv("NCVX_NOSKIP")) continue;     /* DEBUG (temporary) */
+            }
         }
 
         s_point c = { .x = (tv[0].x+tv[1].x+tv[2].x+tv[3].x)*0.25,
@@ -2589,6 +2753,8 @@ static int clip_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
                      * kept neighbours, leaving the hole's boundary as a spurious
                      * closed component (see the merge-orphans investigation). */
                     if (pv <= 0.0) {
+                        if (getenv("SV_DUMP_COMP")) fprintf(stderr, "PIECEDROP pv<=0 seed %d tet %d %d %d %d\n", i,
+                            nc->vertex_id[0], nc->vertex_id[1], nc->vertex_id[2], nc->vertex_id[3]);   /* DEBUG */
                         free_convhull(&piece); free(labels);
                     }
                     else {
@@ -2600,6 +2766,7 @@ static int clip_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
                                 free(labels); free_convhull(&piece); goto err;
                             }
                         }
+                        g_dbg_tv = tv; g_dbg_seeds = real_seeds; g_dbg_pv = pv;   /* DEBUG */
                         if (want_surface && !piece_to_surface(&piece, labels, nc, i, &surf[i])) {
                             free(labels); free_convhull(&piece); goto err;
                         }
@@ -2608,6 +2775,8 @@ static int clip_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
                         do_expand = 1;
                     }
                 } else {
+                    if (getenv("SV_DUMP_COMP") && r != 0) fprintf(stderr, "PIECEDROP r=%d seed %d tet %d %d %d %d\n", r, i,
+                        nc->vertex_id[0], nc->vertex_id[1], nc->vertex_id[2], nc->vertex_id[3]);   /* DEBUG */
                     free(labels);  /* NULL on r != 1, but be explicit */
                 }
             }

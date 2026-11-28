@@ -1095,6 +1095,61 @@ static inline int ord_line(s_vkey a, s_vkey b, s_point ca, s_point cb,
     return r ? r : sv_vkey_cmp(a, b);
 }
 
+/* surf_proj2d, optionally mirrored (x<->y) to flip the projected orientation. */
+static inline s_point2d sv_proj2d_m(s_point p, int drop, int mir)
+{
+    s_point2d q = surf_proj2d(p, drop);
+    return mir ? (s_point2d){{{ q.y, q.x }}} : q;
+}
+
+/* DEBUG (temporary, SV_DUMP_COMP=1): one line per surface component of a cell,
+ * edge use counts within the component, full triangles if small. */
+static inline void sv_dump_component(int cell, int c, int ncomp, int Nf_cell,
+                                     const s_point *cc, int nv, const int *cf, int nf,
+                                     const s_pkey *fpl)
+{
+    if (getenv("SV_DUMP_TRIS")) {                     /* all triangles, for plotting */
+        FILE *fo = fopen(getenv("SV_DUMP_TRIS"), "a");
+        if (fo) {
+            for (int t = 0; t < nf; t++) {
+                fprintf(fo, "%d %d %d %d %d %d %d", cell, c, nf, fpl[t].tag, fpl[t].a, fpl[t].b, fpl[t].c);
+                for (int k = 0; k < 3; k++)
+                    fprintf(fo, " %.17g %.17g %.17g", cc[cf[3*t+k]].x, cc[cf[3*t+k]].y, cc[cf[3*t+k]].z);
+                fprintf(fo, "\n");
+            }
+            fclose(fo);
+        }
+    }
+    int nb = 0, nnm = 0;
+    for (int t = 0; t < nf; t++) for (int k = 0; k < 3; k++) {
+        int a = cf[3*t+k], b = cf[3*t+(k+1)%3], cnt = 0;
+        for (int s = 0; s < nf; s++) for (int j = 0; j < 3; j++) {
+            int x = cf[3*s+j], y = cf[3*s+(j+1)%3];
+            if ((x == a && y == b) || (x == b && y == a)) cnt++;
+        }
+        if (cnt == 1) nb++; else if (cnt > 2) nnm++;
+    }
+    s_point lo = cc[0], hi = cc[0];
+    for (int i = 1; i < nv; i++) {
+        if (cc[i].x < lo.x) lo.x = cc[i].x;  if (cc[i].x > hi.x) hi.x = cc[i].x;
+        if (cc[i].y < lo.y) lo.y = cc[i].y;  if (cc[i].y > hi.y) hi.y = cc[i].y;
+        if (cc[i].z < lo.z) lo.z = cc[i].z;  if (cc[i].z > hi.z) hi.z = cc[i].z;
+    }
+    double area = 0;
+    for (int t = 0; t < nf; t++)
+        area += 0.5 * norm(cross_prod(subtract_points(cc[cf[3*t+1]], cc[cf[3*t]]),
+                                      subtract_points(cc[cf[3*t+2]], cc[cf[3*t]])));
+    fprintf(stderr, "DUMP cell %d comp %d/%d (cell Nf %d): nf %d nv %d area %.3e "
+            "extent (%.3e %.3e %.3e) boundary_halfedges %d nonmanifold_halfedges %d\n",
+            cell, c, ncomp, Nf_cell, nf, nv, area, hi.x-lo.x, hi.y-lo.y, hi.z-lo.z, nb, nnm);
+    if (nf <= 24) for (int t = 0; t < nf; t++)
+        fprintf(stderr, "DUMP   tri %d: plane %s(%d %d %d) [%d] (%.17g %.17g %.17g) [%d] (%.17g %.17g %.17g) [%d] (%.17g %.17g %.17g)\n", t,
+                fpl[t].tag == PK_BIS ? "BIS" : "FACE", fpl[t].a, fpl[t].b, fpl[t].c,
+                cf[3*t],   cc[cf[3*t]].x,   cc[cf[3*t]].y,   cc[cf[3*t]].z,
+                cf[3*t+1], cc[cf[3*t+1]].x, cc[cf[3*t+1]].y, cc[cf[3*t+1]].z,
+                cf[3*t+2], cc[cf[3*t+2]].x, cc[cf[3*t+2]].y, cc[cf[3*t+2]].z);
+}
+
 /* `tris` holds one s_surf_tri per piece face of the cell. Assembles the boundary
  * surface and splits it into connected components (a pinched cell yields >1).
  * On success fills *out_meshes (malloc'd array, caller frees each + the array)
@@ -1344,6 +1399,8 @@ weld_done: ;
     }
     int nloops = 0, zero = 0;
     if (!dynarray_push(&loff_da, &zero)) err = 1;
+    int dump_comp = getenv("SV_DUMP_COMP") != NULL;           /* DEBUG */
+    s_dynarray lpl_da = dynarray_initialize(sizeof(s_pkey), 64); /* DEBUG: plane per loop */
     size_t md = 0;
     for (size_t b = 0; b < nsurv && !err; ) {
         size_t e = b + 1;
@@ -1359,6 +1416,15 @@ weld_done: ;
         }
         s_point nrm = sv_plane_nrm(edges[b].plane, seeds, cverts);
         int drop = coord_with_largest_component_3D(nrm);
+        /* The clockwise sweep (sv_cw_before) splits pinched facets correctly only
+         * for a CCW projection: mirror x<->y when the facet's directed edges
+         * have negative net area, so the rule is orientation-independent. */
+        double A2 = 0;
+        for (size_t q = m0; q < md; q++) {
+            s_point2d p = surf_proj2d(coords[deu[q]], drop), r = surf_proj2d(coords[dev[q]], drop);
+            A2 += p.x*r.y - r.x*p.y;
+        }
+        int mir = A2 < 0;
         dynarray_clear(&plb_da); dynarray_clear(&plo_da);
         int pl_n = 0;
         if (!dynarray_push(&plo_da, &zero)) err = 1;
@@ -1371,15 +1437,15 @@ weld_done: ;
                 dused[cur] = 1;
                 tmp[len++] = deu[cur];
                 int v = dev[cur];
-                s_point2d V = surf_proj2d(coords[v], drop);
-                s_point2d U = surf_proj2d(coords[deu[cur]], drop);
+                s_point2d V = sv_proj2d_m(coords[v], drop, mir);
+                s_point2d U = sv_proj2d_m(coords[deu[cur]], drop, mir);
                 size_t best = SIZE_MAX;
                 for (size_t q = m0; q < md; q++) {
                     if (deu[q] != v) continue;
                     if (dused[q] && q != st) continue;    /* st re-eligible = closure */
                     if (best == SIZE_MAX) { best = q; continue; }
-                    s_point2d A = surf_proj2d(coords[dev[q]], drop);
-                    s_point2d B = surf_proj2d(coords[dev[best]], drop);
+                    s_point2d A = sv_proj2d_m(coords[dev[q]], drop, mir);
+                    s_point2d B = sv_proj2d_m(coords[dev[best]], drop, mir);
                     if (sv_cw_before(V, U, A, B)) best = q;
                 }
                 if (best == SIZE_MAX) {                   /* in/out imbalance: impossible */
@@ -1395,12 +1461,30 @@ weld_done: ;
             if (!err && !dynarray_push(&plo_da, &off)) err = 1;
             if (!err) pl_n++;
         }
+        if (dump_comp && getenv("SV_DUMP_LOOPS") && edges[b].plane.tag == PK_BIS) {   /* DEBUG */
+            int nl0 = nloops;
+            const int *pb = (const int *)plb_da.items, *po = (const int *)plo_da.items;
+            for (int L = 0; L < pl_n; L++) {
+                double A2 = 0;
+                for (int j = po[L]; j < po[L+1]; j++) {
+                    s_point2d p = surf_proj2d(coords[pb[j]], drop);
+                    s_point2d q = surf_proj2d(coords[pb[j+1 < po[L+1] ? j+1 : po[L]]], drop);
+                    A2 += p.x*q.y - q.x*p.y;
+                }
+                fprintf(stderr, "LOOP cell %d BIS(%d,%d) raw %d/%d len %d area %.4e :", cell_seed,
+                        edges[b].plane.a, edges[b].plane.b, L, pl_n, po[L+1]-po[L], 0.5*A2);
+                for (int j = po[L]; j < po[L+1]; j++) fprintf(stderr, " %d", pb[j]);
+                fprintf(stderr, "\n");
+            }
+            (void)nl0;
+        }
         /* Nested loops (a facet with holes) become keyhole-merged rings here;
          * the single-loop common case passes through untouched. */
         if (!err && pl_n > 0 &&
             sv_emit_plane_loops(coords, drop, (const int *)plb_da.items,
                                 (const int *)plo_da.items, pl_n,
                                 &lbuf_da, &loff_da, &nloops, cell_seed) < 0) err = 1;
+        while (dump_comp && !err && (int)lpl_da.N < nloops) dynarray_push(&lpl_da, &edges[b].plane);
         b = e;
     }
     free(deu); free(dev); free(dused); free(tmp); free(edges);
@@ -1412,12 +1496,16 @@ weld_done: ;
 
     /* 4. Triangulate each loop by exact ear-clipping. */
     s_dynarray faces = dynarray_initialize(sizeof(int) * 3, 64);
+    s_dynarray fpl_da = dynarray_initialize(sizeof(s_pkey), 64);   /* DEBUG: plane per face */
     if (!faces.items) { dynarray_free(&lbuf_da); dynarray_free(&loff_da); free(coords); return -1; }
     for (int L = 0; L < nloops; L++) {
         if (surf_earclip(coords, lbuf + loff[L], loff[L+1] - loff[L], &faces) < 0) {
             dynarray_free(&faces); dynarray_free(&lbuf_da); dynarray_free(&loff_da); free(coords); return -1;
         }
+        while (dump_comp && fpl_da.N < faces.N)
+            dynarray_push(&fpl_da, dynarray_get_ptr_c(&lpl_da, L));
     }
+    dynarray_free(&lpl_da);
     dynarray_free(&lbuf_da); dynarray_free(&loff_da);
 
     int Nf = (int)faces.N;
@@ -1490,6 +1578,14 @@ weld_done: ;
             }
             nf++;
         }
+        if (dump_comp) {
+            s_pkey *fpl = (s_pkey *)malloc(sizeof(s_pkey) * (nf ? nf : 1));
+            int q = 0;
+            for (int t = 0; t < Nf; t++) if (labels[t] == c)
+                fpl[q++] = *(const s_pkey *)dynarray_get_ptr_c(&fpl_da, t);
+            sv_dump_component(cell_seed, c, ncomp, Nf, cc, nv, cf, nf, fpl);
+            free(fpl);
+        }
         s_trimesh m = trimesh_from_arrays(cc, nv, cf, nf);
         int valid = trimesh_is_valid(&m);
         double cvol = valid ? volume_trimesh(&m) : 0.0;
@@ -1514,7 +1610,7 @@ weld_done: ;
             for (int k = 0; k < 3; k++) l2[F[3*t+k]] = -1;
     }
     free(cc); free(cf); free(l2); free(labels);
-    dynarray_free(&faces); free(coords);
+    dynarray_free(&faces); dynarray_free(&fpl_da); free(coords);
 
     if (nmesh == 0) { free(meshes); return 0; }
     *out_meshes = meshes;
