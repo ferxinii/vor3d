@@ -914,8 +914,9 @@ static inline int sv_other_face(int e0, int e1, s_pkey notF, const s_pkey *fac, 
     }
     return -1;
 }
-/* partner seeds of X other than the cell seed cs (into out[]); returns count. */
-static inline int sv_partners(s_vkey X, int cs, int out[3])
+/* partner seeds of X other than the cell seed cs (into out[]); returns count.
+ * A VV key need not contain cs (canonical_vv_label), hence up to 4. */
+static inline int sv_partners(s_vkey X, int cs, int out[4])
 {
     int n = 0, sd[4], k = 0;
     if (X.tag == VK_VV)      { sd[0]=X.a; sd[1]=X.b; sd[2]=X.c; sd[3]=X.d; k=4; }
@@ -923,6 +924,20 @@ static inline int sv_partners(s_vkey X, int cs, int out[3])
     else if (X.tag == VK_VB) { sd[0]=X.c; sd[1]=X.d; k=2; }
     for (int i = 0; i < k; i++) if (sd[i] != cs) out[n++] = sd[i];
     return n;
+}
+
+/* A seed u of VV key X with {cs,t1,t2,u} affinely independent (exact orient3d),
+ * so the vertex is THE (ortho)sphere centre of cs,t1,t2,u; -1 if none. */
+static inline int sv_vv_third(s_vkey X, int cs, int t1, int t2, const s_points *sd)
+{
+    int k[4] = { X.a, X.b, X.c, X.d };
+    s_point s = sd->p[cs], a = sd->p[t1], b = sd->p[t2];
+    for (int i = 0; i < 4; i++) {
+        if (k[i] == cs || k[i] == t1 || k[i] == t2) continue;
+        s_point u = sd->p[k[i]];
+        if (orient3d(s.x,s.y,s.z, a.x,a.y,a.z, b.x,b.y,b.z, u.x,u.y,u.z) != 0) return k[i];
+    }
+    return -1;
 }
 
 /* Exact position sign along the line P^Q; MAY return 0 (coincident on the line).
@@ -944,15 +959,13 @@ static inline int ord_line_raw(s_vkey a, s_vkey b, s_point ca, s_point cb,
         double wt1 = seed_weights ? seed_weights[t1] : 0.0;
         double wt2 = seed_weights ? seed_weights[t2] : 0.0;
         if (b.tag == VK_VV) {                    /* R_b = bisector B(cs,t3b) */
-            int pb[3], nb = sv_partners(b, cs, pb), t3b = -1;
-            for (int i=0;i<nb;i++) if (pb[i]!=t1 && pb[i]!=t2) t3b = pb[i];
+            int t3b = sv_vv_third(b, cs, t1, t2, sd);
             if (t3b < 0) goto fallback;
             db = sv_det3s(subtract_points(sd->p[t3b], s), nP, nQ);
             s_point u = sd->p[t3b];
             double wu = seed_weights ? seed_weights[t3b] : 0.0;
             if (a.tag == VK_VV) {                /* SSS vs S = insphere */
-                int pa[3], na = sv_partners(a, cs, pa), t3a = -1;
-                for (int i=0;i<na;i++) if (pa[i]!=t1 && pa[i]!=t2) t3a = pa[i];
+                int t3a = sv_vv_third(a, cs, t1, t2, sd);
                 if (t3a < 0) goto fallback;
                 s_point sph[4] = { s, T1, T2, sd->p[t3a] };
                 if (seed_weights) {
@@ -975,8 +988,7 @@ static inline int ord_line_raw(s_vkey a, s_vkey b, s_point ca, s_point cb,
             s_point A2=cv->p[b.d], Q2=cv->p[b.e], R2=cv->p[b.f];
             db = sv_det3s(cross_prod(subtract_points(Q2,A2),subtract_points(R2,A2)), nP, nQ);
             if (a.tag == VK_VV) {                /* SSS vs T */
-                int pa[3], na = sv_partners(a, cs, pa), t3a = -1;
-                for (int i=0;i<na;i++) if (pa[i]!=t1 && pa[i]!=t2) t3a = pa[i];
+                int t3a = sv_vv_third(a, cs, t1, t2, sd);
                 if (t3a < 0) goto fallback;
                 s_point U = sd->p[t3a];
                 feas = seed_weights
@@ -1004,14 +1016,14 @@ static inline int ord_line_raw(s_vkey a, s_vkey b, s_point ca, s_point cb,
         s_point T = sd->p[t];
         double wt = seed_weights ? seed_weights[t] : 0.0;
         if (b.tag == VK_EF) {                    /* R_b = other bisector B(cs,t') */
-            int pb[3], nb = sv_partners(b, cs, pb), tp = -1;
+            int pb[4], nb = sv_partners(b, cs, pb), tp = -1;
             for (int i=0;i<nb;i++) if (pb[i]!=t) tp = pb[i];
             if (tp < 0) goto fallback;
             db = sv_det3s(subtract_points(sd->p[tp], s), nP, nQ);
             s_point u = sd->p[tp];
             double wu = seed_weights ? seed_weights[tp] : 0.0;
             if (a.tag == VK_EF) {                /* TSS vs S */
-                int pa[3]; sv_partners(a, cs, pa); int ta = (pa[0]!=t)?pa[0]:pa[1];
+                int pa[4]; sv_partners(a, cs, pa); int ta = (pa[0]!=t)?pa[0]:pa[1];
                 s_point A=cv->p[a.d],Qf=cv->p[a.e],R=cv->p[a.f], Ta=sd->p[ta];
                 double wta = seed_weights ? seed_weights[ta] : 0.0;
                 feas = seed_weights
@@ -1035,7 +1047,7 @@ static inline int ord_line_raw(s_vkey a, s_vkey b, s_point ca, s_point cb,
             s_point A2=cv->p[F2.a],Q2=cv->p[F2.b],R2=cv->p[F2.c];
             db = sv_det3s(cross_prod(subtract_points(Q2,A2),subtract_points(R2,A2)), nP, nQ);
             if (a.tag == VK_EF) {                /* TSS vs T (gen) */
-                int pa[3]; sv_partners(a, cs, pa); int ta = (pa[0]!=t)?pa[0]:pa[1];
+                int pa[4]; sv_partners(a, cs, pa); int ta = (pa[0]!=t)?pa[0]:pa[1];
                 s_point A1=cv->p[a.d],Q1=cv->p[a.e],R1=cv->p[a.f], Ta=sd->p[ta];
                 double wta = seed_weights ? seed_weights[ta] : 0.0;
                 feas = seed_weights
@@ -1059,8 +1071,8 @@ static inline int ord_line_raw(s_vkey a, s_vkey b, s_point ca, s_point cb,
     }
     else {                                       /* L3: tet edge (2 faces); verts VB */
         if (b.tag == VK_VB && a.tag == VK_VB) {  /* R_b = bisector B(cs,tb); TTS vs S */
-            int pb[3]; sv_partners(b, cs, pb); int tb = pb[0];
-            int pa[3]; sv_partners(a, cs, pa); int ta = pa[0];
+            int pb[4]; sv_partners(b, cs, pb); int tb = pb[0];
+            int pa[4]; sv_partners(a, cs, pa); int ta = pa[0];
             db = sv_det3s(subtract_points(sd->p[tb], s), nP, nQ);
             s_point A=cv->p[a.a], B=cv->p[a.b], Ta=sd->p[ta], u=sd->p[tb];
             double wta = seed_weights ? seed_weights[ta] : 0.0;

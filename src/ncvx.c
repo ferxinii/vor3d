@@ -377,8 +377,8 @@ static int lp_cmp_lambda(s_point A, s_point B, s_point s, s_point tj, s_point tk
 /* Canonical identity of the Voronoi vertex dual to DT tet {s,j1,j2,j3} of cell
  * s, robust to cosphericity.  The equidistant cluster is found EXACTLY:
  *   E = {s,j1,j2,j3} + every neighbour of s on the circumsphere (insphere == 0).
- * The key names the 4 smallest members of E -- a pure name, never used to
- * re-derive geometry -- so every construction of this point (any dual quad of
+ * The key names the smallest affinely independent 4-subset of E (ord_line
+ * takes partner planes from it), so every construction of this point (any dual quad of
  * the cluster, or a Voronoi-edge/face crossing that lands on it) produces the
  * SAME key in every tet and piece of the cell.  bis gets ALL partners E\{s},
  * making bisector-plane membership complete. */
@@ -411,7 +411,23 @@ static s_vlabel canonical_vv_label(int s, int j1, int j2, int j3,
         while (j >= 0 && E[j] > x) { E[j+1] = E[j]; j--; }
         E[j+1] = x;
     }
-    s_vlabel lb = vlabel_make3(vkey_VV(E[0], E[1], E[2], E[3]), 0, -1, -1, -1);
+    /* Key = lexicographically smallest AFFINELY INDEPENDENT 4-subset of E (exact
+     * orient3d).  The 4 smallest ids may be coplanar (a grid square shared by two
+     * cube centres' clusters): such a set names a Voronoi edge, not this vertex.
+     * An independent set lies on exactly one (ortho)sphere, so the key is unique
+     * to the vertex; it need not contain s. */
+    int k4[4] = { 0, 1, 2, 3 }, found = 0;
+    for (int a = 0; a < ne && !found; a++)
+    for (int b = a+1; b < ne && !found; b++)
+    for (int c = b+1; c < ne && !found; c++)
+    for (int d = c+1; d < ne && !found; d++) {
+        s_point pa = seeds->p[E[a]], pb = seeds->p[E[b]], pc = seeds->p[E[c]], pd = seeds->p[E[d]];
+        if (orient3d(pa.x,pa.y,pa.z, pb.x,pb.y,pb.z, pc.x,pc.y,pc.z, pd.x,pd.y,pd.z) != 0) {
+            k4[0] = a; k4[1] = b; k4[2] = c; k4[3] = d; found = 1;
+        }
+    }
+    if (!found) fprintf(stderr, "canonical_vv_label: coplanar cluster of %d seeds\n", ne);
+    s_vlabel lb = vlabel_make3(vkey_VV(E[k4[0]], E[k4[1]], E[k4[2]], E[k4[3]]), 0, -1, -1, -1);
     for (int i = 0; i < ne; i++) if (E[i] != s) vlabel_add_bis(&lb, E[i]);
     return lb;
 }
