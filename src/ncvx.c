@@ -10,11 +10,13 @@
 #include "predicates_basic.h"      /* orient3d */
 #include "hlibs/linalg.h"      /* solve_3x3_ppivot */
 #include "surf_vkey.h"   /* combinatorial vertex keys + per-cell surface assembly */
+#include "piece_comb.h"  /* exact piece face lattice from incidence */
 
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 #include <math.h>
+#include <float.h>
 
 
 
@@ -635,6 +637,205 @@ static void ncvx_audit(const s_point tet[4], const int sigma_f[4], s_point s, do
     }
 }
 
+/* NCVX_PCOMB (debug, env): shadow mode of the exact piece lattice (piece_comb.h).
+ * Every clip piece is also built from incidence and compared with its quickhull:
+ * vertex key sets, hull triangles vs exact facets, triangle count, volume. A
+ * mismatching piece is classified by its clearance = min float distance (relative
+ * to the tet bbox) of a vertex to an exact facet plane it is NOT on: tiny
+ * clearance = sub-ulp feature the float hull cannot see. */
+static struct {
+    long pieces, empty, match, dupmatch, mism_sub, mism_far, flat, flat_hullok, incomplete, keymis, bad,
+         ndet_bad, hullfail_ok, hull_nonpos;
+    double max_vrel, max_far_clear, min_far_clear, max_dupd, max_flatv, max_hfv, max_subv;
+    int nprint;
+} g_pc = { .min_far_clear = INFINITY };
+static int ncvx_pcomb_on(void)
+{
+    static int on = -1;
+    if (on < 0) on = getenv("NCVX_PCOMB") != NULL;
+    return on;
+}
+static int pc_vkey_qcmp(const void *A, const void *B)
+{
+    return sv_vkey_cmp(*(const s_vkey *)A, *(const s_vkey *)B);
+}
+/* Float plane n.x = off of a class (outward n). */
+static void pc_fplane(const s_pc_geom *G, int c, const double *w, double s_w, s_point *n, double *off)
+{
+    *n = pc_fnormal(G, c);
+    if (c >= 0) {
+        s_point t = G->seeds->p[c];
+        double wt = w ? w[c] : 0.0;
+        *off = 0.5*(dot_prod(t,t) - dot_prod(G->s,G->s)) + 0.5*(s_w - wt);
+    } else {
+        int fv[3]; lp3_face_idx(-1 - c, fv);
+        *off = dot_prod(*n, G->tet[fv[0]]);
+    }
+}
+static void ncvx_pcomb_shadow(int hull_r, const s_convh *hull, const s_vlabel *hlab,
+                              const s_dynarray *pts, const s_dynarray *cand,
+                              const s_pc_geom *G, const double *w, double s_w,
+                              int seed_id, const int *tet_vids)
+{
+    int n = (int)pts->N;
+    const s_point *P = (const s_point *)pts->items;
+    const s_vlabel *L = (const s_vlabel *)cand->items;
+    s_pcomb C;
+    int st = pcomb_build(P, L, n, G, &C, &g_pc.ndet_bad);
+    g_pc.pieces++;
+    if (n == 0) { g_pc.empty++; pcomb_free(&C); return; }
+    s_point tv4[4] = { G->tet[0], G->tet[1], G->tet[2], G->tet[3] };
+    double tvol = fabs(signed_volume_tetra(tv4));
+    const char *cls = NULL;
+    double clear = INFINITY;
+    if (st == PC_INCOMPLETE) { g_pc.incomplete++; goto done; }
+    if (st == PC_KEYMISMATCH) { g_pc.keymis++; cls = "KEYMISMATCH"; goto report; }
+    if (st == PC_BAD || st == PC_NOMEM) { g_pc.bad++; cls = "BAD"; goto report; }
+    if (st == PC_FLAT) {
+        g_pc.flat++;
+        if (hull_r == 1 && volume_convhull(hull) > 0) {      /* relative to the tet volume */
+            g_pc.flat_hullok++;
+            double rv = volume_convhull(hull) / tvol;
+            if (rv > g_pc.max_flatv) g_pc.max_flatv = rv;
+            if (rv > 1e-12) { cls = "FLAT-but-hull-volume"; goto report; }
+        }
+        goto done;
+    }
+    if (hull_r != 1) {
+        g_pc.hullfail_ok++; cls = "hull failed, exact full-dim";
+        g_pc.max_hfv = fmax(g_pc.max_hfv, fabs(C.volume) / tvol);
+        goto clearance;
+    }
+    {
+        int hn = hull->points.N, nv = C.nv;
+        s_vkey *ek = malloc((size_t)nv * sizeof(s_vkey)), *hk = malloc((size_t)(hn ? hn : 1) * sizeof(s_vkey));
+        if (!ek || !hk) { free(ek); free(hk); g_pc.bad++; goto done; }
+        for (int v = 0; v < nv; v++) ek[v] = L[C.vrep[v]].key;
+        for (int v = 0; v < hn; v++) hk[v] = hlab[v].key;
+        qsort(ek, (size_t)nv, sizeof(s_vkey), pc_vkey_qcmp);
+        qsort(hk, (size_t)hn, sizeof(s_vkey), pc_vkey_qcmp);
+        int dup = 0, miss = 0, extra = 0, badtri = 0, ndeg = 0;
+        for (int v = 1; v < hn; v++) dup += !sv_vkey_cmp(hk[v], hk[v-1]);
+        double dupd = 0.0;                         /* max distance of same-key hull vertices */
+        if (dup) for (int a = 0; a < hn; a++) for (int b = a + 1; b < hn; b++)
+            if (!sv_vkey_cmp(hlab[a].key, hlab[b].key))
+                dupd = fmax(dupd, sqrt(norm_squared(subtract_points(hull->points.p[a], hull->points.p[b]))));
+        for (int v = 0; v < nv; v++) miss += !bsearch(&ek[v], hk, (size_t)hn, sizeof(s_vkey), pc_vkey_qcmp);
+        for (int v = 0; v < hn; v++) extra += !bsearch(&hk[v], ek, (size_t)nv, sizeof(s_vkey), pc_vkey_qcmp);
+        /* hull triangle -> facet: corners' exact class sets must meet in exactly one facet plane */
+        for (int t = 0; t < hull->Nf && !extra; t++) {
+            int cl[3][PC_MAXC], nc[3];
+            const s_vkey *k0 = &hlab[hull->faces[3*t]].key, *k1 = &hlab[hull->faces[3*t+1]].key,
+                         *k2 = &hlab[hull->faces[3*t+2]].key;
+            if (!sv_vkey_cmp(*k0, *k1) || !sv_vkey_cmp(*k1, *k2) || !sv_vkey_cmp(*k0, *k2)) {
+                ndeg++; continue;                  /* collapses when same-key vertices merge */
+            }
+            for (int k = 0; k < 3; k++) nc[k] = pc_classes(&hlab[hull->faces[3*t+k]], G, cl[k]);
+            int common = 0, cc = 0;
+            for (int i = 0; i < nc[0]; i++) {
+                int x = cl[0][i], in1 = 0, in2 = 0;
+                for (int j = 0; j < nc[1]; j++) in1 |= cl[1][j] == x;
+                for (int j = 0; j < nc[2]; j++) in2 |= cl[2][j] == x;
+                if (in1 && in2) { common++; cc = x; }
+            }
+            int isf = 0;
+            for (int f = 0; f < C.nf; f++) isf |= C.fplane[f] == cc;
+            if (common != 1 || !isf) badtri++;
+        }
+        free(ek); free(hk);
+        double hv = volume_convhull(hull);
+        if (hv <= 0.0) g_pc.hull_nonpos++;         /* exact full-dim, dropped by pv <= 0 today */
+        double vrel = fabs(C.volume - hv) / tvol;     /* of the tet */
+        if (!miss && !extra && !badtri && C.ntri == hull->Nf - ndeg) {
+            if (!dup) {                            /* fan over the HULL's coordinates */
+                g_pc.match++;
+                double fv = 0.0;
+                s_point r0 = hull->points.p[0];
+                for (int f = 0; f < C.nf; f++) {
+                    int o = C.foff[f], k = C.foff[f+1] - o, hid[3];
+                    for (int i = 1; i + 1 < k; i++) {
+                        int vv[3] = { C.fv[o], C.fv[o+i], C.fv[o+i+1] };
+                        for (int q = 0; q < 3; q++) {
+                            hid[q] = -1;
+                            for (int h = 0; h < hn && hid[q] < 0; h++)
+                                if (!sv_vkey_cmp(hlab[h].key, L[C.vrep[vv[q]]].key)) hid[q] = h;
+                        }
+                        s_point a = subtract_points(hull->points.p[hid[0]], r0);
+                        s_point b = subtract_points(hull->points.p[hid[1]], r0);
+                        s_point c = subtract_points(hull->points.p[hid[2]], r0);
+                        fv += dot_prod(a, cross_prod(b, c));
+                    }
+                }
+                s_point lo = hull->points.p[0], hi = lo;      /* relative to piece bbox^3 */
+                for (int h = 1; h < hn; h++) {
+                    s_point q = hull->points.p[h];
+                    lo.x = fmin(lo.x, q.x); lo.y = fmin(lo.y, q.y); lo.z = fmin(lo.z, q.z);
+                    hi.x = fmax(hi.x, q.x); hi.y = fmax(hi.y, q.y); hi.z = fmax(hi.z, q.z);
+                }
+                double dg = norm_squared(subtract_points(hi, lo));
+                double M = fmax(fmax(fmax(fabs(lo.x), fabs(hi.x)), fmax(fabs(lo.y), fabs(hi.y))),
+                                fmax(fabs(lo.z), fabs(hi.z)));
+                double vr = fabs(fv / 6.0 - hv) / (dg * M * DBL_EPSILON);   /* bbox^2 x ulp */
+                if (vr > g_pc.max_vrel) g_pc.max_vrel = vr;
+                goto done;
+            }
+            s_point lo = G->tet[0], hi = G->tet[0];
+            for (int k = 1; k < 4; k++) {
+                lo.x = fmin(lo.x, G->tet[k].x); lo.y = fmin(lo.y, G->tet[k].y); lo.z = fmin(lo.z, G->tet[k].z);
+                hi.x = fmax(hi.x, G->tet[k].x); hi.y = fmax(hi.y, G->tet[k].y); hi.z = fmax(hi.z, G->tet[k].z);
+            }
+            double rd = dupd / sqrt(norm_squared(subtract_points(hi, lo)));
+            g_pc.dupmatch++;
+            if (rd > g_pc.max_dupd) g_pc.max_dupd = rd;
+            if (rd < 1e-12) goto done;
+            static char dbuf[96];
+            snprintf(dbuf, sizeof dbuf, "dup-match with LARGE dup distance %.2e", rd);
+            cls = dbuf; goto report;
+        }
+        static char buf[160];
+        snprintf(buf, sizeof buf, "mismatch nv %d/%d dup %d miss %d extra %d badtri %d tri %d/%d-%d vrel %.2e",
+                 nv, hn, dup, miss, extra, badtri, C.ntri, hull->Nf, ndeg, vrel);
+        cls = buf;
+    }
+clearance:
+    {
+        s_point lo = G->tet[0], hi = G->tet[0];
+        for (int k = 1; k < 4; k++) {
+            lo.x = fmin(lo.x, G->tet[k].x); lo.y = fmin(lo.y, G->tet[k].y); lo.z = fmin(lo.z, G->tet[k].z);
+            hi.x = fmax(hi.x, G->tet[k].x); hi.y = fmax(hi.y, G->tet[k].y); hi.z = fmax(hi.z, G->tet[k].z);
+        }
+        double diag = sqrt(norm_squared(subtract_points(hi, lo)));
+        for (int f = 0; f < C.nf; f++) {
+            s_point nn; double off;
+            pc_fplane(G, C.fplane[f], w, s_w, &nn, &off);
+            double ln = sqrt(norm_squared(nn));
+            for (int v = 0; v < C.nv; v++) {
+                int cl[PC_MAXC], nc = pc_classes(&L[C.vrep[v]], G, cl), on = 0;
+                for (int i = 0; i < nc; i++) on |= cl[i] == C.fplane[f];
+                if (on) continue;
+                double d = fabs(dot_prod(nn, P[C.vrep[v]]) - off) / ln / diag;
+                if (d < clear) clear = d;
+            }
+        }
+        if (clear < 1e-12) {
+            g_pc.mism_sub++;
+            if (hull_r == 1) g_pc.max_subv = fmax(g_pc.max_subv, fabs(C.volume - volume_convhull(hull)) / tvol);
+        }
+        else {
+            g_pc.mism_far++;
+            if (clear > g_pc.max_far_clear) g_pc.max_far_clear = clear;
+            if (clear < g_pc.min_far_clear) g_pc.min_far_clear = clear;
+        }
+    }
+report:
+    if (g_pc.nprint++ < 30 || (cls && clear >= 1e-12 && g_pc.nprint < 200))
+        fprintf(stderr, "PCOMB seed %d tet %d %d %d %d: %s (%s) clearance %.2e\n", seed_id,
+                tet_vids[0], tet_vids[1], tet_vids[2], tet_vids[3], cls ? cls : "?",
+                C.why ? C.why : "-", clear);
+done:
+    pcomb_free(&C);
+}
+
 static s_vlabel *scatter_labels(const s_dynarray *cand, const int *pmap,
                                 const s_points *in_pts, const s_points *out_pts,
                                 int in_N, int out_N, s_dynarray *setbuf)
@@ -1118,6 +1319,10 @@ static int clip_vcell_clip_tet_lp(int seed_id, const s_points *seeds,
             s_vlabel *labels = scatter_labels(cand, pmap, &P, &out->points, (int)pts->N, out->points.N, &cb->set);
             if (!labels) { free_convhull(out); *out = convhull_NAN; goto err; }
             *out_labels = labels;
+        }
+        if (out_labels && ncvx_pcomb_on() && r >= 0) {
+            s_pc_geom G = { tet, s, seeds, { X.coinc[0], X.coinc[1], X.coinc[2], X.coinc[3] } };
+            ncvx_pcomb_shadow(r, out, *out_labels, pts, cand, &G, seed_weights, s_w, seed_id, tet_vids);
         }
         if (r == 0)  return 0;
         if (r == -1) { *out = convhull_NAN; return -1; }
@@ -3021,6 +3226,16 @@ static int clip_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
     if (cb.ovf)
         fprintf(stderr, "ncvx: %ld vertices exceeded SV_NBIS=%d partners (labels incomplete; "
                 "surfaces may open)\n", cb.ovf, SV_NBIS);
+    if (ncvx_pcomb_on())
+        fprintf(stderr, "NCVX_PCOMB: %ld pieces (%ld empty): %ld match (same coords: max |vol diff| %.2e x bbox^2 ulp), %ld match "
+                "after same-key merge (max dup dist %.2e), mismatch %ld sub-ulp (max |vol diff| %.2e of tet) + %ld "
+                "FAR (clearance %.2e..%.2e), %ld flat (%ld with hull volume > 0, max %.2e of tet), %ld hull-failed "
+                "full-dim (max fan vol %.2e of tet), %ld full-dim with hull volume <= 0, %ld incomplete, %ld key mismatch, %ld BAD, %ld ndet float "
+                "disagreements\n",
+                g_pc.pieces, g_pc.empty, g_pc.match, g_pc.max_vrel, g_pc.dupmatch, g_pc.max_dupd, g_pc.mism_sub,
+                g_pc.max_subv, g_pc.mism_far, g_pc.min_far_clear, g_pc.max_far_clear, g_pc.flat, g_pc.flat_hullok,
+                g_pc.max_flatv, g_pc.hullfail_ok, g_pc.max_hfv, g_pc.hull_nonpos,
+                g_pc.incomplete, g_pc.keymis, g_pc.bad, g_pc.ndet_bad);
     if (ncvx_audit_on())
         fprintf(stderr, "NCVX_AUDIT: %ld candidates, %ld mismatches, %ld inconsistent incidences\n",
                 g_aud_n, g_aud_bad, g_inc_bad);
