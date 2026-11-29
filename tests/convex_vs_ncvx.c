@@ -58,7 +58,7 @@ static s_vor3d_domain forced_ncvx_domain(const s_trimesh *mesh)
     d.bbox_max         = hull.bbox_max;
     free_trimesh(&hull.surface);
     d.cdt       = malloc(sizeof *d.cdt);
-    *d.cdt      = tetrahedralize_interior_trimesh(mesh, TOL);
+    *d.cdt      = cdt_tetrahedralize(mesh, TOL, false);
     for (s_ncell *nc = d.cdt->head; nc; nc = nc->next) {
         if (!nc->interior) continue;
         s_point v[4];

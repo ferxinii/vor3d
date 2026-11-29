@@ -97,24 +97,14 @@ s_scplx dt_builder_end(s_dt_builder *b, bool keep_big_tetra, int *out_Nreal,
 
 
 
-/* Build a Constrained Delaunay Tetrahedralization of the interior of a closed
- * trimesh, using only the mesh boundary vertices (plus any Steiner midpoints
- * inserted on edges that are missing from the initial DT).
- * Returns an s_scplx containing only the interior tetrahedra (centroid inside
- * the trimesh). The point set may be a superset of mesh->points if Steiner
- * points were added.  Returns an empty s_scplx ({0}) on error. */
-s_scplx tetrahedralize_interior_trimesh(const s_trimesh *mesh, double TOL);
-
-/* Like tetrahedralize_interior_trimesh, but returns the FULL tetrahedralization
- * of the convex hull of the mesh vertices (interior + exterior "pocket" tets;
- * only the ghost/sentinel tets are removed). Every returned tet carries
- * nc->interior = true iff it lies inside the trimesh. Because the complex is
- * convex, point location terminates for any query: a point inside the hull
- * lands in a tet (read its .interior flag); a point outside the hull is blocked
- * at a hull boundary face (opposite == NULL) and is therefore outside the mesh.
- * Intended as a robust, exact inside/outside oracle.
- * Returns an empty s_scplx ({0}) on error. */
-s_scplx tetrahedralize_domain_flagged(const s_trimesh *mesh, double TOL);
+/* Constrained Delaunay Tetrahedralization of a closed trimesh, using only its
+ * vertices plus Steiner points on missing edges (so the point set may be a
+ * superset of mesh->points). keep_exterior = false returns only the interior
+ * tets. keep_exterior = true returns the whole convex hull of the vertices
+ * (sentinel tets removed), each tet flagged nc->interior iff inside the mesh;
+ * point location then terminates for any query, giving an exact inside/outside
+ * oracle. Returns an empty s_scplx ({0}) on error. */
+s_scplx cdt_tetrahedralize(const s_trimesh *mesh, double TOL, bool keep_exterior);
 
 
 

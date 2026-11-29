@@ -8,7 +8,7 @@
  *   rt_20k         : weighted (regular) DT of random balls
  *   dt_100k_rng / vor_box_2k_rng : same with a walk RNG (indirect-call cost)
  *   vor_box_2k     : convex Voronoi (vdiagram_from_seeds, convex domain) of 2k seeds in a cube
- *   cdt_mesh       : exact CDT (tetrahedralize_interior_trimesh) of the mesh
+ *   cdt_mesh       : exact CDT (cdt_tetrahedralize) of the mesh
  *   medax_mesh     : medax_from_trimesh on the mesh
  *   ncvx_mesh_50   : nonconvex Voronoi, 50 seeds in the mesh (domain prebuilt)
  *   volsph_1k      : volume_union_spheres of 1000 random balls
@@ -153,7 +153,7 @@ static void bench_cdt(const s_trimesh *mesh)
     srand(BENCH_SEED);
     s_trimesh copy = copy_trimesh(mesh);   /* CDT mutates the working mesh */
     double t0 = wall();
-    s_scplx cdt = tetrahedralize_interior_trimesh(&copy, TOL);
+    s_scplx cdt = cdt_tetrahedralize(&copy, TOL, false);
     double el = wall() - t0;
 
     char d[128];

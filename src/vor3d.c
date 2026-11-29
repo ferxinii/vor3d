@@ -105,8 +105,7 @@ s_vor3d_domain vor3d_domain_from_trimesh(const s_vor3d_opts *opts, const s_trime
      * exterior pockets flagged via nc->interior), which the clip treats
      * identically and which also supports exact walk-based point location. */
     d.cdt = malloc(sizeof *d.cdt);
-    if (d.cdt) *d.cdt = keep_exterior ? tetrahedralize_domain_flagged(mesh, TOL)
-                                      : tetrahedralize_interior_trimesh(mesh, TOL);
+    if (d.cdt) *d.cdt = cdt_tetrahedralize(mesh, TOL, keep_exterior);
     if (!d.cdt || !d.cdt->head) {
         fprintf(stderr, "vor3d_domain_from_trimesh: tetrahedralization failed\n");
         free_vor3d_domain(&d);

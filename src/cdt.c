@@ -2582,10 +2582,9 @@ static int split_trimesh_face_centroid(s_trimesh *mesh, int fi)
 static s_scplx cdt_attempt(s_trimesh *working, double TOL,
                             s_cdt_scratch *sc, int *fail_fi, bool keep_exterior);
 
-/* Shared body for both public entries. keep_exterior selects the classify
- * policy (see classify_interior_exterior / ncell_is_deleted). */
-static s_scplx cdt_build(const s_trimesh *mesh, double TOL,
-                         bool keep_exterior)
+/* keep_exterior selects the classify policy (see classify_interior_exterior /
+ * ncell_is_deleted). */
+s_scplx cdt_tetrahedralize(const s_trimesh *mesh, double TOL, bool keep_exterior)
 {
     if (!trimesh_is_valid(mesh)) return (s_scplx){0};
 
@@ -2665,20 +2664,10 @@ static s_scplx cdt_build(const s_trimesh *mesh, double TOL,
     return result;
 }
 
-s_scplx tetrahedralize_interior_trimesh(const s_trimesh *mesh, double TOL)
-{
-    return cdt_build(mesh, TOL, /*keep_exterior=*/false);
-}
-
 s_tetmesh tetrahedralize_trimesh(const s_vor3d_opts *opts, const s_trimesh *mesh)
 {
-    s_scplx C = cdt_build(mesh, opts ? opts->tol_dup : 0.0, /*keep_exterior=*/false);
+    s_scplx C = cdt_tetrahedralize(mesh, opts ? opts->tol_dup : 0.0, false);
     return tetmesh_from_scplx(&C, NULL);
-}
-
-s_scplx tetrahedralize_domain_flagged(const s_trimesh *mesh, double TOL)
-{
-    return cdt_build(mesh, TOL, /*keep_exterior=*/true);
 }
 
 /* One full CDT attempt (all three stages) on the given working mesh.  On failure

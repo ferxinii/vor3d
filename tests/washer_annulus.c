@@ -10,7 +10,7 @@
  *   2. no plane of the surface carries opposite-facing OVERLAPPING patches;
  *   3. volumes: sum of cell volumes == domain volume, and each surface
  *      trimesh volume == its cell volume;
- *   4. tetrahedralize_domain_flagged builds on the cell surface and its
+ *   4. cdt_tetrahedralize(keep_exterior) builds on the cell surface and its
  *      interior tet volume matches the surface volume;
  *   5. per-face neighbour labels (vcell_surface.nbr): every label is -1 or a
  *      DT neighbour, area(i->j) == area(j->i), and the -1 area is the domain
@@ -247,7 +247,7 @@ int main(void)
 
         signal(SIGALRM, on_alarm);
         alarm(60);
-        s_scplx cdt = tetrahedralize_domain_flagged(s, 1e-9);
+        s_scplx cdt = cdt_tetrahedralize(s, 1e-9, true);
         alarm(0);
         if (!cdt.head) { printf("  FAIL: CDT EMPTY\n"); n_fail++; continue; }
         double vc = interior_volume(&cdt);
@@ -291,7 +291,7 @@ int main(void)
                 overlaps += count_two_sided_overlaps(&c->surface[k].mesh);
                 signal(SIGALRM, on_alarm);
                 alarm(60);
-                s_scplx cdt = tetrahedralize_domain_flagged(&c->surface[k].mesh, 1e-9);
+                s_scplx cdt = cdt_tetrahedralize(&c->surface[k].mesh, 1e-9, true);
                 alarm(0);
                 if (!cdt.head) { printf("  iter %d cell %d comp %d: CDT EMPTY\n", it, i, k); bad++; }
                 else {
@@ -336,7 +336,7 @@ int main(void)
             if (count_two_sided_overlaps(&c->surface[0].mesh)) bad++;
             signal(SIGALRM, on_alarm);
             alarm(60);
-            s_scplx cdt = tetrahedralize_domain_flagged(&c->surface[0].mesh, 1e-9);
+            s_scplx cdt = cdt_tetrahedralize(&c->surface[0].mesh, 1e-9, true);
             alarm(0);
             if (!cdt.head) bad++;
             else {
