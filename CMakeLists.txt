@@ -34,6 +34,7 @@ add_library(vor3d STATIC
     src/ashape.c
     src/vdiagram.c
     src/ncvx.c
+    src/piece_comb.c
     src/medax.c
     src/volsph.c
 )
