@@ -218,16 +218,20 @@ struct clip_cellbuf {
     s_dynarray pts;    /* s_point: candidate vertices */
     s_dynarray cand;   /* s_vlabel: labels aligned with pts */
     s_dynarray vsg;    /* int8: tet-vertex x bisector signs */
+    s_dynarray fsg;    /* int8: Voronoi-vertex x tet-face signs, 4 per vertex */
+    int **e2v;         /* [N] (owned): per boundary cell, see cell_edge_ends */
     long ovf;          /* labels whose partner list overflowed SV_NBIS (inc_finish) */
     const s_cell_adjacency *adj;
     uint8_t *degen;    /* [N] (owned): seed_degenerate_flags */
     struct inc_memo memo;
 };
 #define CLIP_CELLBUF_INIT { { .item_size = sizeof(s_point) }, { .item_size = sizeof(s_vlabel) }, \
-                            { .item_size = 1 }, 0, NULL, NULL, \
+                            { .item_size = 1 }, { .item_size = 1 }, NULL, 0, NULL, NULL, \
                             { -1, { .item_size = 9 * sizeof(int32_t) } } }
 #define CLIP_CELLBUF_FREE(cb) do { dynarray_free(&(cb).pts); dynarray_free(&(cb).cand);  \
-        dynarray_free(&(cb).vsg); free((cb).degen); (cb).degen = NULL; \
+        dynarray_free(&(cb).vsg); dynarray_free(&(cb).fsg); \
+        if ((cb).e2v) for (int i_ = 0; i_ < (cb).adj->N; i_++) free((cb).e2v[i_]); \
+        free((cb).e2v); (cb).e2v = NULL; free((cb).degen); (cb).degen = NULL; \
         dynarray_free(&(cb).memo.e); } while (0)
 
 /* Emit the outward facet fans of an exact piece lattice (pts/L = the candidates
@@ -276,6 +280,65 @@ static void pcomb_fail_msg(const s_pcomb *C, int seed_id, const int *tet_vids)
     else
         fprintf(stderr, "vdiagram_from_seeds: exact surface of interior cell %d failed (%s); "
                 "no diagram returned\n", seed_id, why);
+}
+
+enum { SIGN_UNSET = 2 };     /* cached sign not computed yet */
+
+/* Per-cell arrays, built on the cell's first clip and kept in cb->e2v[seed_id]:
+ * e2v[2*n_edge], the two ends of every Voronoi edge as local Voronoi-vertex indices
+ * (-1: infinite or not listed), followed by int8 delta[n_vtx], the lazy signs of
+ * orient3d(t1,t2,t3,s) of the Voronoi vertices. NULL on allocation error. */
+static int *cell_edge_ends(struct clip_cellbuf *cb, int seed_id,
+                           const int *vor_vtx, int n_vtx, const int *vor_edge, int n_edge,
+                           int8_t **delta)
+{
+    size_t ne = 2 * (size_t)n_edge;
+    int *e2v = cb->e2v[seed_id];
+    if (!e2v) {
+        if (!(e2v = malloc(ne * sizeof(int) + (size_t)n_vtx + 1))) return NULL;
+        for (int ei = 0; ei < n_edge; ei++) for (int q = 0; q < 2; q++) {
+            int j1 = vor_edge[4*ei+0], j2 = vor_edge[4*ei+1], ap = vor_edge[4*ei+2+q];
+            int end = -1;
+            for (int vi = 0; vi < n_vtx && ap >= 0 && end < 0; vi++) {
+                int m = 0;
+                for (int k = 0; k < 3; k++) {
+                    int t = vor_vtx[3*vi+k];
+                    m += (t == j1 || t == j2 || t == ap);
+                }
+                if (m == 3) end = vi;
+            }
+            e2v[2*ei+q] = end;
+        }
+        memset(e2v + ne, SIGN_UNSET, (size_t)n_vtx);
+        cb->e2v[seed_id] = e2v;
+    }
+    *delta = (int8_t *)(e2v + ne);
+    return e2v;
+}
+
+/* Side of Voronoi vertex {s, vtx[0..2]} w.r.t. tet face f: the value of lp3_feasible
+ * (SSS vs T), > 0 inside. *sgn and *delta are its caches: per (cell, tet) pair and
+ * per cell. */
+static int vtx_face_sign(const s_point tet[4], const int sigma_f[4], int f, s_point s,
+                         const s_points *seeds, const double *weights, double s_w,
+                         const int vtx[3], int8_t *sgn, int8_t *delta)
+{
+    if (*sgn != SIGN_UNSET) return *sgn;
+    s_point t1 = seeds->p[vtx[0]], t2 = seeds->p[vtx[1]], t3 = seeds->p[vtx[2]];
+    if (*delta == SIGN_UNSET)
+        *delta = (int8_t)orient3d(t1.x,t1.y,t1.z, t2.x,t2.y,t2.z, t3.x,t3.y,t3.z, s.x,s.y,s.z);
+    int r = sigma_f[f] * *delta;
+    if (r != 0) {
+        int fv[3]; lp3_face_idx(f, fv);
+        s_point A = tet[fv[0]], Q = tet[fv[1]], R = tet[fv[2]];
+        r *= weights
+            ? power_lp3_gamma_SSS_T(s.x,s.y,s.z, t1.x,t1.y,t1.z, t2.x,t2.y,t2.z, t3.x,t3.y,t3.z,
+                                    A.x,A.y,A.z, Q.x,Q.y,Q.z, R.x,R.y,R.z,
+                                    s_w, weights[vtx[0]], weights[vtx[1]], weights[vtx[2]])
+            : lp3_gamma_SSS_T(s.x,s.y,s.z, t1.x,t1.y,t1.z, t2.x,t2.y,t2.z, t3.x,t3.y,t3.z,
+                              A.x,A.y,A.z, Q.x,Q.y,Q.z, R.x,R.y,R.z);
+    }
+    return *sgn = (int8_t)r;
 }
 
 /* Sign of lp3_D_TSS for tet face f (vertices ascending) and bisectors s/t1, s/t2. */
@@ -452,10 +515,15 @@ static int clip_cell_tet(int seed_id, const s_points *seeds,
     /* ---- (a) Voronoi vertices (circumcentres) inside the tet ----
      * Candidates are the DT-dual Voronoi vertices of this cell (one per all-real
      * incident DT tet), not all C(N,3) neighbour triples. The feasibility filter
-     * (inside 4 faces + all other bisectors) is retained. */
+     * (inside 4 faces + all other bisectors) is retained. fsg[4*vi+f] = side of
+     * vertex vi w.r.t. face f, lazy, shared with (c). */
+    int8_t *delta;
+    const int *e2v = cell_edge_ends(cb, seed_id, vor_vtx, n_vtx, vor_edge, n_edge, &delta);
+    if (!e2v || !dynarray_ensure_capacity(&cb->fsg, (size_t)(4 * (n_vtx ? n_vtx : 1)))) goto err;
+    int8_t *fsg = cb->fsg.items;
+    memset(fsg, SIGN_UNSET, (size_t)(4 * n_vtx));
     for (int vi = 0; vi < n_vtx; vi++) {
         int j1 = vor_vtx[3*vi+0], j2 = vor_vtx[3*vi+1], j3 = vor_vtx[3*vi+2];
-        s_cid3 a = { LP3_SEED, j1 }, b = { LP3_SEED, j2 }, c = { LP3_SEED, j3 };
         /* A DT-dual circumcentre is a Voronoi vertex, so by the empty-sphere
          * property it is inside every bisector -- only the 4 tet faces need
          * testing (no O(N) bisector filter).
@@ -471,7 +539,8 @@ static int clip_cell_tet(int seed_id, const s_points *seeds,
         if (R != tet_id) {                              /* R == 0: unresolved -> test */
             int strict = 1;
             for (int f = 0; f < 4 && keep; f++) {
-                int fe = lp3_feasible(tet, sigma_f, s, seeds, seed_weights, s_w, a, b, c, FC[f]);
+                int fe = vtx_face_sign(tet, sigma_f, f, s, seeds, seed_weights, s_w,
+                                       vor_vtx + 3*vi, &fsg[4*vi+f], &delta[vi]);
                 if (fe < 0) keep = 0;
                 else if (fe == 0) { strict = 0; on_f |= (uint8_t)(1 << f); }
             }
@@ -503,12 +572,30 @@ static int clip_cell_tet(int seed_id, const s_points *seeds,
      * the real edge segment) is retained.
      * Other faces: lp3_feasible(f;g) = D_TSS(A,E,tet[g]) * det_TTS(A,E), {A,E} = the
      * edge shared by f and g. D depends only on f (up to the parity of (A,E,g) -> ascending)
-     * and det only on the edge, so both are kept per Voronoi edge. Flat tet: always 0. */
+     * and det only on the edge, so both are kept per Voronoi edge. Flat tet: always 0.
+     * Ends first: the caps cut the line to the segment between its two Voronoi
+     * vertices (the DT is exactly regular) and a face function is affine on it. Both
+     * ends strictly outside a face: no crossing is feasible. Both strictly inside: no
+     * crossing with that face. Strictly opposite: the crossing is strictly between
+     * them, so the caps hold strictly. A zero (also from a flat DT tet) or a missing
+     * end decides nothing: the crossing is tested in full. */
     const int flat = sigma_f[0] == 0;
-    const int8_t UNSET = 2;      /* sign not computed yet */
     for (int ei = 0; ei < n_edge; ei++) {
         int j1 = vor_edge[4*ei+0], j2 = vor_edge[4*ei+1];
         int cap[2] = { vor_edge[4*ei+2], vor_edge[4*ei+3] };
+        int same_side[4] = {0}, crosses[4] = {0}, drop = 0;
+        int end0 = e2v[2*ei+0], end1 = e2v[2*ei+1];
+        for (int f = 0; f < 4 && !drop && end0 >= 0 && end1 >= 0; f++) {
+            int s0 = vtx_face_sign(tet, sigma_f, f, s, seeds, seed_weights, s_w,
+                                   vor_vtx + 3*end0, &fsg[4*end0+f], &delta[end0]);
+            if (s0 == 0) continue;
+            int s1 = vtx_face_sign(tet, sigma_f, f, s, seeds, seed_weights, s_w,
+                                   vor_vtx + 3*end1, &fsg[4*end1+f], &delta[end1]);
+            if (s0 < 0 && s1 < 0) drop = 1;
+            same_side[f] = s0 > 0 && s1 > 0;
+            crosses[f]   = s0 * s1 < 0;
+        }
+        if (drop) continue;
         s_point t1 = seeds->p[j1], t2 = seeds->p[j2];
         double wt1 = seed_weights ? seed_weights[j1] : 0.0;
         double wt2 = seed_weights ? seed_weights[j2] : 0.0;
@@ -518,8 +605,9 @@ static int clip_cell_tet(int seed_id, const s_points *seeds,
         s_point n2 = subtract_points(t2, s);
         double d2 = 0.5*dot_prod(n2,n2) + 0.5*(s_w - wt2);
         int8_t D[4], K[4][4];    /* D[f]; K[A][E], A < E */
-        memset(D, UNSET, sizeof(D)); memset(K, UNSET, sizeof(K));
+        memset(D, SIGN_UNSET, sizeof(D)); memset(K, SIGN_UNSET, sizeof(K));
         for (int f = 0; f < 4; f++) {
+            if (same_side[f]) continue;
             s_cid3 a = FC[f], b = { LP3_SEED, j1 }, c = { LP3_SEED, j2 };
             int keep = 1;
             int zf[3], nzf = 0;      /* other faces the crossing lies exactly ON */
@@ -529,8 +617,8 @@ static int clip_cell_tet(int seed_id, const s_points *seeds,
                 if (!flat) {
                     int e[2]; lp3_shared_edge(f, g, e);
                     int8_t *k = &K[e[0]][e[1]];
-                    if (D[f] == UNSET) D[f] = (int8_t)face_D_sign(tet, f, s, t1, t2);
-                    if (*k == UNSET)
+                    if (D[f] == SIGN_UNSET) D[f] = (int8_t)face_D_sign(tet, f, s, t1, t2);
+                    if (*k == SIGN_UNSET)
                         *k = (int8_t)edge_det_sign(tet[e[0]], tet[e[1]], s, t1, t2,
                                                    seed_weights != NULL, s_w, wt1, wt2);
                     int odd = (g < e[0]) ^ (g < e[1]);   /* (A,E,g) -> ascending */
@@ -543,7 +631,7 @@ static int clip_cell_tet(int seed_id, const s_points *seeds,
              * bisectors (the adjacent DT tets' apexes) -- duality replaces the
              * O(N) all-bisector filter with O(1). */
             int zcap = -1;           /* cap the crossing coincides with exactly */
-            for (int ci2 = 0; ci2 < 2 && keep; ci2++) {
+            for (int ci2 = 0; ci2 < 2 && keep && !crosses[f]; ci2++) {
                 if (cap[ci2] < 0) continue;
                 s_cid3 q = { LP3_SEED, cap[ci2] };
                 int fe = lp3_feasible(tet, sigma_f, s, seeds, seed_weights, s_w, a, b, c, q);
@@ -560,7 +648,7 @@ static int clip_cell_tet(int seed_id, const s_points *seeds,
                  * test still accepts. This robust (indirect) sign is consistent
                  * across the three cells sharing the edge, so it can't leave one
                  * cell's piece overlapping another's. */
-                if (D[f] == UNSET) D[f] = (int8_t)face_D_sign(tet, f, s, t1, t2);
+                if (D[f] == SIGN_UNSET) D[f] = (int8_t)face_D_sign(tet, f, s, t1, t2);
                 if (D[f] == 0) continue;
                 s_point nf = cross_prod(subtract_points(Q,A), subtract_points(R,A));
                 double df = dot_prod(nf, subtract_points(A, s));
@@ -1226,6 +1314,7 @@ int clip_cdt_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
     if (NVD > 0 && !(resolved = calloc((size_t)NVD, sizeof(int)))) goto err;
     if (!(cellkind = calloc((size_t)N, 1))) goto err;
     cb.adj = adj;
+    if (!(cb.e2v = calloc((size_t)N, sizeof(int *)))) goto err;
     if (!(cb.degen = seed_degenerate_flags(seed_dt, real_seeds, seed_weights, N))) goto err;
 
     /* Cell classification. A cell is BOUNDARY if it is unbounded (an unbounded
