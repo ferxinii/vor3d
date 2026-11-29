@@ -344,8 +344,11 @@ static inline void r3d_add_mesh(r3d_scene *S, const s_point *p, int Np, const in
     int flags = st.ghost ? 0 : (R3D__LIT | R3D__SPLIT | (st.open ? 0 : R3D__CULL));
     for (int f = 0; f < Nf; f++) {
         s_point a = q[tri[3*f]], b = q[tri[3*f+1]], c = q[tri[3*f+2]];
-        s_point n = r3d__unit(cross_prod(subtract_points(b, a), subtract_points(c, a)));
-        if (n.x == 0 && n.y == 0 && n.z == 0) continue;   /* zero area (collinear fan corner) */
+        s_point ab = subtract_points(b, a), bc = subtract_points(c, b), ca = subtract_points(a, c);
+        s_point cr = cross_prod(ab, scale_point(ca, -1.0));
+        double L2 = fmax(dot_prod(ab, ab), fmax(dot_prod(bc, bc), dot_prod(ca, ca)));
+        if (norm(cr) <= 1e-12 * L2) continue;   /* (near-)zero area: gnuplot draws these as spikes */
+        s_point n = r3d__unit(cr);
         s_point fc = scale_point(sum_points(sum_points(a, b), c), 1.0/3.0);
         if (st.convex && dot_prod(n, subtract_points(fc, cm)) < 0) n = scale_point(n, -1.0);
         if (st.hide && st.hide(st.hide_ctx, fc, n)) continue;
