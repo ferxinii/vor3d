@@ -19,6 +19,7 @@ set(VOR3D_TESTS
     "volsph_contrib|tests/volsph_contrib.c|"
     "alpha_api|tests/alpha_api.c|"
     "tetmesh_api|tests/tetmesh_api.c|"
+    "cdt_validate|tests/cdt_validate.c|example/meshes/cross.obj example/meshes/lshape.obj example/meshes/ushape.obj example/meshes/torus_coarse.obj example/meshes/trefoil.obj tests/meshes/cdt_star_32.obj tests/meshes/cdt_star_32b.obj"
     # geometry's own tests (geometry has no test setup of its own)
     "geom_winding|external/geometry/tests/test_winding.c|"
     "geom_trimesh_convex|external/geometry/tests/test_trimesh_convex.c|"
@@ -31,6 +32,7 @@ foreach(entry ${VOR3D_TESTS})
     list(GET fields 0 name)
     list(GET fields 1 src)
     list(GET fields 2 args)
+    separate_arguments(args)
     add_executable(${name} ${PROJECT_SOURCE_DIR}/${src})
     target_include_directories(${name} PRIVATE
         ${PROJECT_SOURCE_DIR}/src
