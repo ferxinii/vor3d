@@ -1,4 +1,4 @@
-/* rt_validate.c -- correctness of the weighted (regular) DT, construct_dt_3d.
+/* rt_validate.c -- correctness of the weighted (regular) DT (dt_builder_begin + end).
  *
  * Oracles: brute-force regularity (no kept point strictly inside any tet's
  * orthosphere) and hull tiling (sum |tet volume| == volume of the convex hull
@@ -25,6 +25,14 @@
 #include <math.h>
 #include <unistd.h>
 #include <sys/wait.h>
+
+/* Regular triangulation of pts (big tetra removed); {0} on error. */
+static s_scplx build_rt(const s_points *pts, const double *w, double TOL_dup)
+{
+    s_dt_builder b = dt_builder_begin(pts, w, TOL_dup, NULL, NULL, NULL, NULL);
+    if (!b._stack) return (s_scplx){0};
+    return dt_builder_end(&b, false, NULL, NULL, 0);
+}
 
 /* Deterministic PRNG. */
 static unsigned long g_seed = 0x9e3779b97f4a7c15UL;
@@ -120,8 +128,7 @@ static void fixture_equal_weights(int N, unsigned long seed, double c, const cha
     double *w = malloc(sizeof(double) * N);
     for (int i = 0; i < N; i++) w[i] = c;
 
-    int nr_w = 0;
-    s_scplx dw = construct_dt_3d(&pts, w, false, 1e-9, &nr_w, NULL, NULL);
+    s_scplx dw = build_rt(&pts, w, 1e-9);
 
     check("weighted (const) DT is regular", is_regular_bruteforce(&dw, 1) == 0);
     check("no points dropped (kept == N)",  dw.points.N == N);
@@ -140,8 +147,7 @@ static void fixture_random_weighted(int N, unsigned long seed, double wmax)
     double *w = malloc(sizeof(double) * N);
     for (int i = 0; i < N; i++) w[i] = wmax * frand01();
 
-    int nr = 0;
-    s_scplx dw = construct_dt_3d(&pts, w, false, 1e-9, &nr, NULL, NULL);
+    s_scplx dw = build_rt(&pts, w, 1e-9);
     check("random-weighted DT is regular", is_regular_bruteforce(&dw, 1) == 0);
 
     free_complex(&dw);
@@ -165,8 +171,7 @@ static void fixture_hidden_point(void)
     double *w = malloc(sizeof(double) * N);
     for (int i = 0; i < N; i++) w[i] = r[i] * r[i];
 
-    int nr = 0;
-    s_scplx dw = construct_dt_3d(&pts, w, false, 1e-12, &nr, NULL, NULL);
+    s_scplx dw = build_rt(&pts, w, 1e-12);
     check("hidden ball dropped (kept == N-1)", dw.points.N == N - 1);
     check("resulting complex is regular",      is_regular_bruteforce(&dw, 1) == 0);
 
@@ -190,8 +195,7 @@ static void fixture_removal_cascade(void)
     double *w = malloc(sizeof(double) * N);
     for (int i = 0; i < N; i++) w[i] = r[i] * r[i];
 
-    int nr = 0;
-    s_scplx dw = construct_dt_3d(&pts, w, false, 1e-12, &nr, NULL, NULL);
+    s_scplx dw = build_rt(&pts, w, 1e-12);
     check("hidden ball removed (kept == N-1)", dw.points.N == N - 1);
     check("resulting complex is regular",      is_regular_bruteforce(&dw, 0) == 0);
 
@@ -218,8 +222,7 @@ static void fixture_stress(void)
         double *w = malloc(sizeof(double) * N);
         for (int i = 0; i < N; i++) w[i] = wmode ? 0.2 * frand01() : 0.0;
 
-        int nr = 0;
-        s_scplx dt = construct_dt_3d(&pts, w, false, 1e-12, &nr, NULL, NULL);
+        s_scplx dt = build_rt(&pts, w, 1e-12);
         int ok = is_regular_bruteforce(&dt, 0) == 0;
         if (dt.points.N >= 4) ok = ok && tiles_convex_hull(&dt.points, &dt, 1e-9);
         if (!ok) {

@@ -1505,7 +1505,6 @@ static int initialize_scplx(const s_points *points, const double *weights, s_scp
     }
     /* inradius min: bdiag/2 + 2*maxr, but the bigger it makes less errors. */
     double inradius = (2*bdiag + 8*maxr);    // TODO TEST WHY TIGHTENING RESULTS IN FAILS
-    // double inradius = 1.1 * (bdiag/2 + 2*maxr);  
     /* Deterministic, unperturbed regular tetrahedron.  The sentinel regularity
      * reductions (insphere_sentinel) assume equal-norm sentinel directions
      * about the big-tetra centre, which the exact construction satisfies to
@@ -1979,7 +1978,6 @@ static void remove_ignored_points(s_scplx *scplx, bool *ignored, bool keep_big_t
 
 
 
-
 /* BUILDER */
 static s_dt_builder dt_builder_begin_impl(const s_points *seeds, const double *weights,
                               double TOL_dup, const s_point *bb_min_hint,
@@ -2007,7 +2005,7 @@ static s_dt_builder dt_builder_begin_impl(const s_points *seeds, const double *w
     b.dt.randd01 = randd01;
     b.dt.rctx = rctx;
 
-    if (exact && !l2g_real) {
+    if (exact && !shared_reg) {
         /* Exact GLOBAL DT: OWN a fresh registry -- register every point
          * (sentinels 0..3 + seeds) as an explicit entry.  Registry index ==
          * scplx point index.  initialize_scplx already filled points.p[]
@@ -2023,6 +2021,7 @@ static s_dt_builder dt_builder_begin_impl(const s_points *seeds, const double *w
          * lifetime).  Vertex ids stay local; the seam translates via l2g_ids.
          * Real seeds map to their existing global ids; the 4 local sentinels
          * are registered into scratch registry slots [scratch_base..scratch_base+3]. */
+        assert((l2g_real || seeds->N == 0) && "shared registry needs l2g_real");
         b.dt.exact_ids = 1;
         b.dt.pred_reg = shared_reg;
         int local_N = b.dt.points.N;            /* 4 + n */
@@ -2043,7 +2042,7 @@ static s_dt_builder dt_builder_begin_impl(const s_points *seeds, const double *w
             free(b._l2g_ids);
             /* Only the GLOBAL branch above owns pred_reg; a LOCAL/shared
              * builder must leave the caller's registry alone. */
-            if (exact && !l2g_real) itest_registry_destroy(b.dt.pred_reg);
+            if (exact && !shared_reg) itest_registry_destroy(b.dt.pred_reg);
             free_complex(&b.dt);
             return (s_dt_builder){0};
         }
@@ -2099,42 +2098,28 @@ s_dt_builder dt_builder_begin(const s_points *seeds, const double *weights, doub
                                  false, NULL, 0, randd01, rctx, NULL);
 }
 
-/* Exact-id build: predicates run on a fresh s_implicit_pred_reg (no weights).
- * itest_init() must have been called once per process beforehand (FPU
- * rounding mode).  Steiners are then added via dt_builder_extend_lnc, real
- * points via dt_builder_extend. */
 s_dt_builder dt_builder_begin_exact(const s_points *seeds, double TOL_dup,
-                                    const s_point *bb_min_hint, const s_point *bb_max_hint)
+                                    const s_point *bb_min_hint, const s_point *bb_max_hint,
+                                    s_implicit_pred_reg *reg, const int *l2g_real,
+                                    int scratch_base)
 {
-    return dt_builder_begin_impl(seeds, NULL, TOL_dup, bb_min_hint, bb_max_hint,
-                                 true, NULL, 0, NULL, NULL, NULL);
-}
-
-s_dt_builder dt_builder_begin_exact_local(const s_points *seeds, double TOL_dup,
-                                          const int *l2g_real, int n, int scratch_base,
-                                          const s_point *bb_min_hint,
-                                          const s_point *bb_max_hint,
-                                          s_implicit_pred_reg *reg)
-{
-    (void)n;  /* n == seeds->N; the map is sized from points.N inside the impl */
     return dt_builder_begin_impl(seeds, NULL, TOL_dup, bb_min_hint, bb_max_hint,
                                  true, l2g_real, scratch_base, NULL, NULL, reg);
 }
 
 
-bool dt_builder_extend(s_dt_builder *b, const s_points *new_points, double TOL_dup)
+/* Grow the accumulated bbox by p[0..n-1]; if it no longer fits the big tetra's
+ * inscribed sphere (2x bbox diagonal, as in initialize_scplx), scale the
+ * sentinels about their centroid and refresh their registry coords. */
+static void grow_sentinels(s_dt_builder *b, const s_point *p, int n)
 {
-    /* Expand accumulated bbox to include new points, then grow the big tetra if needed
-     * so every new point falls within its inscribed sphere (same 2xbdiag formula as
-     * initialize_scplx, applied to the now-larger bounding box). */
-    for (int i = 0; i < new_points->N; i++) {
-        s_point p = new_points->p[i];
-        b->_bbox_min.x = fmin(b->_bbox_min.x, p.x);
-        b->_bbox_min.y = fmin(b->_bbox_min.y, p.y);
-        b->_bbox_min.z = fmin(b->_bbox_min.z, p.z);
-        b->_bbox_max.x = fmax(b->_bbox_max.x, p.x);
-        b->_bbox_max.y = fmax(b->_bbox_max.y, p.y);
-        b->_bbox_max.z = fmax(b->_bbox_max.z, p.z);
+    for (int i = 0; i < n; i++) {
+        b->_bbox_min.x = fmin(b->_bbox_min.x, p[i].x);
+        b->_bbox_min.y = fmin(b->_bbox_min.y, p[i].y);
+        b->_bbox_min.z = fmin(b->_bbox_min.z, p[i].z);
+        b->_bbox_max.x = fmax(b->_bbox_max.x, p[i].x);
+        b->_bbox_max.y = fmax(b->_bbox_max.y, p[i].y);
+        b->_bbox_max.z = fmax(b->_bbox_max.z, p[i].z);
     }
     double needed = 2.0 * distance(b->_bbox_min, b->_bbox_max);
     if (needed > b->_sentinel_inradius) {
@@ -2145,26 +2130,29 @@ bool dt_builder_extend(s_dt_builder *b, const s_points *new_points, double TOL_d
             b->dt.points.p[i].z = b->_sentinel_center.z + factor * (b->dt.points.p[i].z - b->_sentinel_center.z);
         }
         b->_sentinel_inradius = needed;
-        /* Exact mode: sentinels moved -> refresh their registry coords. */
         if (b->dt.exact_ids)
             for (int i = 0; i < 4; i++)
                 itest_point_set_explicit(b->dt.pred_reg, i, b->dt.points.p[i]);
     }
+}
 
+/* Append p[0..n-1] to the point array and grow the per-point arrays (new
+ * entries: not ignored, weight 0, no tet).  Returns false on allocation failure. */
+static bool append_points(s_dt_builder *b, const s_point *p, int n)
+{
     int N_old = b->dt.points.N;
-    int N_add = new_points->N;
-    int N_new = N_old + N_add;
+    int N_new = N_old + n;
 
     s_point *tmp_p = realloc(b->dt.points.p, N_new * sizeof(s_point));
     if (!tmp_p) return false;
     b->dt.points.p = tmp_p;
-    memcpy(&b->dt.points.p[N_old], new_points->p, N_add * sizeof(s_point));
+    memcpy(&b->dt.points.p[N_old], p, n * sizeof(s_point));
     b->dt.points.N = N_new;
 
     bool *tmp_ig = realloc(b->_ignored, N_new * sizeof(bool));
     if (!tmp_ig) return false;
     b->_ignored = tmp_ig;
-    memset(&b->_ignored[N_old], 0, N_add * sizeof(bool));
+    memset(&b->_ignored[N_old], 0, n * sizeof(bool));
 
     if (b->dt.weights) {
         double *tmp_w = realloc(b->dt.weights, N_new * sizeof(double));
@@ -2179,6 +2167,16 @@ bool dt_builder_extend(s_dt_builder *b, const s_points *new_points, double TOL_d
         b->dt.point2tet = tmp_p2t;
         for (int i = N_old; i < N_new; i++) b->dt.point2tet[i] = NULL;
     }
+    return true;
+}
+
+
+bool dt_builder_extend(s_dt_builder *b, const s_points *new_points, double TOL_dup)
+{
+    grow_sentinels(b, new_points->p, new_points->N);
+    int N_old = b->dt.points.N;
+    if (!append_points(b, new_points->p, new_points->N)) return false;
+    int N_new = b->dt.points.N;
 
     /* Exact mode: new explicit points must be in the registry before insertion. */
     if (b->dt.exact_ids)
@@ -2209,47 +2207,10 @@ bool dt_builder_extend_lnc(s_dt_builder *b, int v1, int v2, double s, double TOL
                   .y = s*A.y + (1.0-s)*B.y,
                   .z = s*A.z + (1.0-s)*B.z };
 
-    /* Steiners are on a segment between existing points, so essentially
-     * interior -- but the rounded M can land a hair outside the accumulated
-     * bbox, so grow the big tetra if the safety margin is exceeded (same rule
-     * as dt_builder_extend).  extend_lnc is always exact, so refresh the moved
-     * sentinels in the registry. */
-    b->_bbox_min.x = fmin(b->_bbox_min.x, M.x); b->_bbox_max.x = fmax(b->_bbox_max.x, M.x);
-    b->_bbox_min.y = fmin(b->_bbox_min.y, M.y); b->_bbox_max.y = fmax(b->_bbox_max.y, M.y);
-    b->_bbox_min.z = fmin(b->_bbox_min.z, M.z); b->_bbox_max.z = fmax(b->_bbox_max.z, M.z);
-    double needed = 2.0 * distance(b->_bbox_min, b->_bbox_max);
-    if (needed > b->_sentinel_inradius) {
-        double factor = needed / b->_sentinel_inradius;
-        for (int i = 0; i < 4; i++) {
-            b->dt.points.p[i].x = b->_sentinel_center.x + factor * (b->dt.points.p[i].x - b->_sentinel_center.x);
-            b->dt.points.p[i].y = b->_sentinel_center.y + factor * (b->dt.points.p[i].y - b->_sentinel_center.y);
-            b->dt.points.p[i].z = b->_sentinel_center.z + factor * (b->dt.points.p[i].z - b->_sentinel_center.z);
-        }
-        b->_sentinel_inradius = needed;
-        for (int i = 0; i < 4; i++)
-            itest_point_set_explicit(b->dt.pred_reg, i, b->dt.points.p[i]);
-    }
-
+    /* The rounded M can land a hair outside the accumulated bbox. */
+    grow_sentinels(b, &M, 1);
     int new_id = b->dt.points.N;
-    int N_new = new_id + 1;
-
-    s_point *tmp_p = realloc(b->dt.points.p, N_new * sizeof(s_point));
-    if (!tmp_p) return false;
-    b->dt.points.p = tmp_p;
-    b->dt.points.p[new_id] = M;
-    b->dt.points.N = N_new;
-
-    bool *tmp_ig = realloc(b->_ignored, N_new * sizeof(bool));
-    if (!tmp_ig) return false;
-    b->_ignored = tmp_ig;
-    b->_ignored[new_id] = false;
-
-    if (b->dt.point2tet) {
-        s_ncell **tmp_p2t = realloc(b->dt.point2tet, N_new * sizeof(s_ncell *));
-        if (!tmp_p2t) return false;
-        b->dt.point2tet = tmp_p2t;
-        b->dt.point2tet[new_id] = NULL;
-    }
+    if (!append_points(b, &M, 1)) return false;
 
     itest_point_set_lnc(b->dt.pred_reg, new_id, v1, v2, s);   /* before insertion */
 
@@ -2264,24 +2225,6 @@ bool dt_builder_extend_lnc(s_dt_builder *b, int v1, int v2, double s, double TOL
 s_scplx dt_builder_end(s_dt_builder *b, bool keep_big_tetra, int *out_Nreal,
                        int *kept_idx, int N_kept_idx)
 {
-    // if (!is_delaunay_3d(&b->dt, DELAUNAY_TEST_NONSTRICT)) {
-    //     fprintf(stderr, "WARNING: DT is not Delaunay!\n");
-    //     write_points_to_csv("error.csv", "w", &b->dt.points);
-    //     // s_ncell *c = b->dt.head;
-    //     // while (c) {
-    //     //     s_point v[4]; extract_vertices_ncell(&b->dt, c, v);
-    //     //     if (test_orientation(v, v[3]) == 0) {
-    //     //         fprintf(stderr, "Flat tetra coords:\n");
-    //     //         fprintf(stderr, "  v0(%d): %.6f %.6f %.6f\n", c->vertex_id[0], v[0].x, v[0].y, v[0].z);
-    //     //         fprintf(stderr, "  v1(%d): %.6f %.6f %.6f\n", c->vertex_id[1], v[1].x, v[1].y, v[1].z);
-    //     //         fprintf(stderr, "  v2(%d): %.6f %.6f %.6f\n", c->vertex_id[2], v[2].x, v[2].y, v[2].z);
-    //     //         fprintf(stderr, "  v3(%d): %.6f %.6f %.6f\n", c->vertex_id[3], v[3].x, v[3].y, v[3].z);
-    //     //     }
-    //     //     c = c->next;
-    //     // }
-    //     exit(1);
-    // }
-
     /* No truly-flat (zero-volume) tet is ever allowed in the result -- in exact
      * mode SoS guarantees it by construction; in float mode a flat tet means a
      * genuine bug (degenerate input that slipped through).  Hard-fail either
@@ -2349,22 +2292,3 @@ s_tetmesh delaunay_3d(const s_vor3d_opts *opts, const s_points *pts,
     free(map); free(kept);
     return T;
 }
-
-
-s_scplx construct_dt_3d(const s_points *points, const double *weights,
-                        bool keep_big_tetra, double TOL_duplicates, int *out_Nreal,
-                        double (*randd01)(void *), void *rctx)
-{
-    s_dt_builder b = dt_builder_begin(points, weights, TOL_duplicates, NULL, NULL, randd01, rctx);
-    if (!b._stack) {
-        fprintf(stderr, "construct_dt_3d: Error.\n");
-        return (s_scplx){0};
-    }
-    /* Preserve the old behaviour: *out_Nreal on entry specifies how many of the
-     * first points->N entries are "real" seeds (the rest are auxiliary points).
-     * Store that count so dt_builder_end uses it. */
-    if (out_Nreal != NULL && *out_Nreal <= points->N)
-        b._N_original = *out_Nreal;
-    return dt_builder_end(&b, keep_big_tetra, out_Nreal, NULL, 0);
-}
-

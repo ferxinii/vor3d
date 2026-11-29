@@ -18,25 +18,9 @@ bool is_delaunay_3d(const s_scplx *scplx, e_delaunay_test_type type);
 
 
 
-/* Build a 3D Delaunay triangulation from points (copy stored in the returned s_scplx).
- * out_Nreal: pass non-NULL only when the first *out_Nreal entries of points are "real"
- *   seeds and the rest are auxiliary points.  On input *out_Nreal is that count; on return
- *   it holds how many of those real seeds survived deduplication and compaction inside
- *   the DT -- which may be less than the original value when seeds lie closer than
- *   TOL_duplicates to each other.  The caller must use this updated value as the real-seed
- *   count, because the compacted dt->points array packs
- *   surviving real seeds first; if any were dropped, auxiliary points slide into positions
- *   < original_Nreal and would be mistaken for real seeds.  Pass NULL to ignore. */
-s_scplx construct_dt_3d(const s_points *points, const double *weights,
-                        bool keep_big_tetra, double TOL_duplicates, int *out_Nreal,
-                        double (*randd01)(void *), void *rctx);
-
-
-
-
 /* Incremental DT builder - allows inserting extra points into an existing DT
  * without rebuilding from scratch.  Typical use:
- *   s_dt_builder b = dt_builder_begin(seeds, NULL, TOL);
+ *   s_dt_builder b = dt_builder_begin(seeds, NULL, TOL, NULL, NULL, NULL, NULL);
  *   // ... inspect b.dt for neighbor info, compute extra points ...
  *   dt_builder_extend(&b, extra, TOL);
  *   s_scplx dt = dt_builder_end(&b, false, &Nreal, NULL, 0);
@@ -65,36 +49,27 @@ s_dt_builder dt_builder_begin(const s_points *seeds, const double *weights, doub
                                const s_point *bb_min_hint, const s_point *bb_max_hint,
                                double (*randd01)(void *), void *rctx);
 
-/* Exact-id build (CDT): all builder predicates run on a fresh, caller-owned
- * s_implicit_pred_reg (registry index == scplx point index; see
- * geometry/gtests_implicit.h), no weights.  Requires itest_init() to have
- * been called once per process (FPU rounding mode).  Creates the registry;
- * the caller owns its lifetime from here on (destroy via
- * itest_registry_destroy(b.dt.pred_reg) once the whole exact build --
- * including any local cavity DTs sharing it -- is done, success or failure).
- * Fetch it via the returned builder's b.dt.pred_reg to share it with local
- * cavity DTs (dt_builder_begin_exact_local).  Add Steiners with
- * dt_builder_extend_lnc. */
+/* Exact-id build (CDT): all builder predicates run on an s_implicit_pred_reg
+ * (registry index == scplx point index; see geometry/gtests_implicit.h), no
+ * weights, no RNG.  Requires itest_init() once per process (FPU rounding mode).
+ * reg == NULL: creates a fresh registry and registers every point; the caller
+ *   owns it from here on (b.dt.pred_reg; destroy with itest_registry_destroy
+ *   once the whole exact build -- incl. cavity DTs sharing it -- is done).
+ *   l2g_real and scratch_base are ignored.  Add Steiners with dt_builder_extend_lnc.
+ * reg != NULL: LOCAL cavity DT (CDT facet recovery) sharing reg without clearing
+ *   or owning it.  l2g_real[i] is the registry id of seed i; the 4 local
+ *   sentinels go into registry slots [scratch_base .. scratch_base+3] (reserve
+ *   them past the global point count).  Vertex ids stay local (sentinels 0..3,
+ *   seeds 4+i); the seam translates.
+ * bb_min_hint/bb_max_hint (NULL = seed bbox) override the big-tetra box: cavity
+ * fills pass an INFLATED box so the finite sentinels behave like points at
+ * infinity -- near-degenerate slab cavities have sliver circumspheres of radius
+ * ~L^2/h that would otherwise swallow bbox-scale sentinels, leaving the local
+ * DT with no real tets at all. */
 s_dt_builder dt_builder_begin_exact(const s_points *seeds, double TOL_dup,
-                                    const s_point *bb_min_hint, const s_point *bb_max_hint);
-
-/* Exact-id build of a LOCAL cavity DT (CDT facet recovery): predicates run on the SAME
- * s_implicit_pred_reg as the global CDT DT (reg, typically the outer build's
- * b.dt.pred_reg), without clearing it -- this builder does NOT own reg's
- * lifetime.  seeds are the cavity vertex coords; l2g_real[i] is the registry
- * id of seed i.  The 4 local big-tetra sentinels are registered into scratch
- * registry slots [scratch_base .. scratch_base+3] (reserve them past the
- * global point count).  Vertex ids stay local (sentinels 0..3, seeds 4+i);
- * the seam translates.  bb_min_hint/bb_max_hint (NULL = seed bbox) override
- * the big-tetra bounding box: cavity fills pass an INFLATED box so the finite
- * sentinels behave like points at infinity -- near-degenerate slab cavities
- * have sliver circumspheres of radius ~L^2/h that would otherwise swallow
- * bbox-scale sentinels, leaving the local DT with no real tets at all. */
-s_dt_builder dt_builder_begin_exact_local(const s_points *seeds, double TOL_dup,
-                                          const int *l2g_real, int n, int scratch_base,
-                                          const s_point *bb_min_hint,
-                                          const s_point *bb_max_hint,
-                                          s_implicit_pred_reg *reg);
+                                    const s_point *bb_min_hint, const s_point *bb_max_hint,
+                                    s_implicit_pred_reg *reg, const int *l2g_real,
+                                    int scratch_base);
 
 /* Extend: insert additional points into the existing DT.
  * Returns false on error. */

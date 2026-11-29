@@ -153,20 +153,6 @@ static s_tetra_solid_angles solid_angles_from_dihedral(s_tetra_dihedral in)
 
 
 
-// static s_tetra_lengths tetra_lengths_from_vertices(const s_point p[4])
-// {
-//     s_tetra_lengths out;
-//     out.d12_2 = distance_squared(p[0], p[1]);
-//     out.d13_2 = distance_squared(p[0], p[2]);
-//     out.d14_2 = distance_squared(p[0], p[3]);
-//     out.d23_2 = distance_squared(p[1], p[2]);
-//     out.d24_2 = distance_squared(p[1], p[3]);
-//     out.d34_2 = distance_squared(p[2], p[3]);
-//     return out;
-// }
-
-
-
 /* VOLUME INTERSECTIONS */
 static double distance_radical_plane(double rA_2, double rB_2, double dAB)
 {

@@ -135,59 +135,6 @@ void free_complex(s_scplx *scplx)
 }
 
 
-// void write_ncell3d_file(const s_scplx *scplx, const s_ncell *ncell, FILE *file)
-// {
-//     fprintf(file, "%f %f %f\n", scplx->points.p[ncell->vertex_id[0]].x,
-//                                 scplx->points.p[ncell->vertex_id[0]].y,
-//                                 scplx->points.p[ncell->vertex_id[0]].z);
-//     fprintf(file, "%f %f %f\n", scplx->points.p[ncell->vertex_id[1]].x,
-//                                 scplx->points.p[ncell->vertex_id[1]].y,
-//                                 scplx->points.p[ncell->vertex_id[1]].z);
-//     fprintf(file, "%f %f %f\n\n", scplx->points.p[ncell->vertex_id[2]].x,
-//                                   scplx->points.p[ncell->vertex_id[2]].y,
-//                                   scplx->points.p[ncell->vertex_id[2]].z);
-//
-//     fprintf(file, "%f %f %f\n", scplx->points.p[ncell->vertex_id[0]].x,
-//                                 scplx->points.p[ncell->vertex_id[0]].y,
-//                                 scplx->points.p[ncell->vertex_id[0]].z);
-//     fprintf(file, "%f %f %f\n", scplx->points.p[ncell->vertex_id[1]].x,
-//                                 scplx->points.p[ncell->vertex_id[1]].y,
-//                                 scplx->points.p[ncell->vertex_id[1]].z);
-//     fprintf(file, "%f %f %f\n\n", scplx->points.p[ncell->vertex_id[3]].x,
-//                                   scplx->points.p[ncell->vertex_id[3]].y,
-//                                   scplx->points.p[ncell->vertex_id[3]].z);
-//
-//     fprintf(file, "%f %f %f\n", scplx->points.p[ncell->vertex_id[3]].x,
-//                                 scplx->points.p[ncell->vertex_id[3]].y,
-//                                 scplx->points.p[ncell->vertex_id[3]].z);
-//     fprintf(file, "%f %f %f\n", scplx->points.p[ncell->vertex_id[1]].x,
-//                                 scplx->points.p[ncell->vertex_id[1]].y,
-//                                 scplx->points.p[ncell->vertex_id[1]].z);
-//     fprintf(file, "%f %f %f\n\n", scplx->points.p[ncell->vertex_id[2]].x,
-//                                   scplx->points.p[ncell->vertex_id[2]].y,
-//                                   scplx->points.p[ncell->vertex_id[2]].z);
-//
-//     fprintf(file, "%f %f %f\n", scplx->points.p[ncell->vertex_id[0]].x,
-//                                 scplx->points.p[ncell->vertex_id[0]].y,
-//                                 scplx->points.p[ncell->vertex_id[0]].z);
-//     fprintf(file, "%f %f %f\n", scplx->points.p[ncell->vertex_id[3]].x,
-//                                 scplx->points.p[ncell->vertex_id[3]].y,
-//                                 scplx->points.p[ncell->vertex_id[3]].z);
-//     fprintf(file, "%f %f %f\n\n\n", scplx->points.p[ncell->vertex_id[2]].x,
-//                                     scplx->points.p[ncell->vertex_id[2]].y,
-//                                     scplx->points.p[ncell->vertex_id[2]].z);
-// }
-// void write_scomplex_file(const s_scplx *scplx, FILE *file)
-// {
-//     s_ncell *current = scplx->head;
-//     while (current) {
-//         write_ncell3d_file(scplx, current, file);
-//         fprintf(file, "\n\n");
-//         current = current->next;
-//     }
-// }
-
-
 
 void extract_vertices_ncell(const s_scplx *scplx, const s_ncell *ncell, s_point out[4])
 {
@@ -459,7 +406,6 @@ s_ncell *bruteforce_find_ncell_containing(const s_scplx *scplx, s_point p)
         e_geom_test test = test_point_in_ncell(scplx, current, p);
         if (test == TEST_IN || test == TEST_BOUNDARY) return current;
         if (test == TEST_ERROR) fprintf(stderr, "Warning: test error\n");
-        // if (test == TEST_DEGENERATE);  /* These are expected! Just skip them */
         current = current->next;
     }
     /* No tet contains p: for a convex complex this means p is outside it. Return
@@ -510,8 +456,6 @@ static void random_order_04(const s_scplx *scplx, int out[4])
  * test is always a vertex, so it always goes through the seam by id. */
 static s_ncell *in_ncell_walk_core(const s_scplx *scplx, s_point p, int query_id)
 {
-    // return bruteforce_find_ncell_containing(scplx, p);
-
     assert(scplx->N_ncells >= 1 && "N_ncells < 1");
     s_ncell *current = scplx->head;
     int hint = scplx->walk_hint_vid;

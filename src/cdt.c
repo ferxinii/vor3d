@@ -1313,8 +1313,8 @@ static int try_cavity_expansion(s_scplx *dt,
          * (measured on fail_0058 fi=82: 73 cavity tets, every one with an
          * above-vertex, local DT empty). */
         s_dt_builder lb = dt->exact_ids
-            ? dt_builder_begin_exact_local(&lpts, 0.0, l2g, n, dt->points.N,
-                                           &bb_lo, &bb_hi, dt->pred_reg)
+            ? dt_builder_begin_exact(&lpts, 0.0, &bb_lo, &bb_hi, dt->pred_reg, l2g,
+                                     dt->points.N)
             : dt_builder_begin(&lpts, NULL, 0.0, &bb_lo, &bb_hi, NULL, NULL);
         free(lpts_arr);
         if (!lb._stack) { goto done; }
@@ -2695,7 +2695,7 @@ static s_scplx cdt_attempt(s_trimesh *working, double TOL,
      * the true implicit LNC Steiner positions.  (The float DT builder remains
      * for the Voronoi seed / weighted paths; only the CDT is exact.) */
     itest_init();  /* FPU rounding mode; idempotent */
-    s_dt_builder b = dt_builder_begin_exact(&working->points, TOL, NULL, NULL);
+    s_dt_builder b = dt_builder_begin_exact(&working->points, TOL, NULL, NULL, NULL, NULL, 0);
     if (!b._stack) return (s_scplx){0};
 
     if (!segment_recovery(&b, working, TOL, sc)) {

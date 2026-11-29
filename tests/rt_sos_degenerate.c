@@ -31,6 +31,14 @@
 #include <stdlib.h>
 #include <math.h>
 
+/* Regular triangulation of pts (big tetra removed); {0} on error. */
+static s_scplx build_rt(const s_points *pts, const double *w, double TOL_dup)
+{
+    s_dt_builder b = dt_builder_begin(pts, w, TOL_dup, NULL, NULL, NULL, NULL);
+    if (!b._stack) return (s_scplx){0};
+    return dt_builder_end(&b, false, NULL, NULL, 0);
+}
+
 static int n_fail = 0;
 
 static void check(const char *what, int ok)
@@ -84,8 +92,7 @@ static void run_fixture(const char *name, const s_points *pts, double wval)
     double hv = has_hull ? volume_convhull(&ch) : 0.0;
     if (has_hull) free_convhull(&ch);
 
-    int nr = 0;
-    s_scplx dt = construct_dt_3d(pts, w, false, 1e-12, &nr, NULL, NULL);
+    s_scplx dt = build_rt(pts, w, 1e-12);
 
     check("all points kept (none dropped as redundant)", dt.points.N == N);
     check("complex is regular (brute force)", regular_violations(&dt) == 0);
