@@ -318,7 +318,7 @@ double power_diff(s_point X, s_point s, s_point t, double ws, double wt)
  * AB, where lam_m = g_mA/(g_mA - g_mB) is the crossing parameter (g_mX the
  * bisector value at X). Identity:
  *   sign(lam_j - lam_k) = -sign(det) * slope_j * slope_k
- * with det = lp3_det_TTS, slope = lp3_slope_TTS. Used by the (d) 1D-LP.
+ * with det = lp3_det_TTS, slope = lp3_slope_TTS. Used by the convex route.
  * ws,wtj,wtk: real (zero-when-unweighted) weights -- det always dispatches
  * to the weighted power_lp3_det_TTS (identical to lp3_det_TTS at all-zero
  * weights). slope (lp3_slope_TTS) is weight-invariant (a_S

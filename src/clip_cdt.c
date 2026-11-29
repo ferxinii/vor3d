@@ -466,24 +466,25 @@ static int clip_cell_tet(int seed_id, const s_points *seeds,
             if (sA >= 0 && sB >= 0) { empty = 1; continue; }  /* interior fully outside: also the
                  * endpoint-ON-bisector case (sX==0, other end out) -- the interior is infeasible,
                  * so the constraint must EMPTY the edge, not be skipped */
-            /* strict straddle -> crossing in (0,1); slope>0 (g decreasing) => LO bound.
-             * slope (lp3_slope_TTS) is weight-invariant, stays unweighted. */
-            int slope = lp3_slope_TTS(A.x,A.y,A.z, B.x,B.y,B.z, s.x,s.y,s.z, t.x,t.y,t.z);
-            if (slope > 0) {
-                int cmp = lo_k < 0 ? 1 : cmp_crossings(A,B,s, t, seeds->p[nbr[lo_k]],
-                        s_w, wt, seed_weights ? seed_weights[nbr[lo_k]] : 0.0);
+            /* strict straddle -> crossing in (0,1); sA > 0 (g decreasing) => LO bound.
+             * Order of two crossings = -det_TTS * sA_1 * sA_2: the sign of the slope
+             * g_A - g_B is sA. */
+            if (sA > 0) {
+                int cmp = lo_k < 0 ? 1 : -edge_det_sign(A, B, s, t, seeds->p[nbr[lo_k]],
+                        seed_weights != NULL, s_w, wt, seed_weights ? seed_weights[nbr[lo_k]] : 0.0);
                 if (cmp > 0) { lo_k = k; n_lo_tie = 0; lo_drop = 0; }
                 else if (cmp == 0) { if (n_lo_tie < SV_NBIS) lo_tie[n_lo_tie++] = k; else lo_drop++; }
-            } else if (slope < 0) {
-                int cmp = hi_k < 0 ? -1 : cmp_crossings(A,B,s, t, seeds->p[nbr[hi_k]],
-                        s_w, wt, seed_weights ? seed_weights[nbr[hi_k]] : 0.0);
+            } else {
+                int cmp = hi_k < 0 ? -1 : -edge_det_sign(A, B, s, t, seeds->p[nbr[hi_k]],
+                        seed_weights != NULL, s_w, wt, seed_weights ? seed_weights[nbr[hi_k]] : 0.0);
                 if (cmp < 0) { hi_k = k; n_hi_tie = 0; hi_drop = 0; }
                 else if (cmp == 0) { if (n_hi_tie < SV_NBIS) hi_tie[n_hi_tie++] = k; else hi_drop++; }
             }
         }
         if (empty) continue;
         int lohi = lo_k >= 0 && hi_k >= 0 ?
-            cmp_crossings(A,B,s, seeds->p[nbr[lo_k]], seeds->p[nbr[hi_k]], s_w,
+            edge_det_sign(A, B, s, seeds->p[nbr[lo_k]], seeds->p[nbr[hi_k]],
+                seed_weights != NULL, s_w,
                 seed_weights ? seed_weights[nbr[lo_k]] : 0.0,
                 seed_weights ? seed_weights[nbr[hi_k]] : 0.0) : -1;
         if (lohi > 0) continue;                          /* empty interval */
