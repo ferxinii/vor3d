@@ -2,7 +2,7 @@
  *
  *   1. Voronoi diagram of random seeds in the unit cube (convex domain).
  *   2. Power diagram: the same seeds with weights.
- *   3. Non-convex domain from an OBJ mesh, with orphan merging.
+ *   3. Non-convex domain from an OBJ mesh, with stray-component merging.
  * Writes voronoi.png, power.png and nonconvex.png (needs gnuplot; skipped with
  * a message otherwise). */
 #include <stdio.h>

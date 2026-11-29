@@ -37,17 +37,17 @@ typedef enum {
     PC_NOMEM
 } e_pc_status;
 
-/* Convex route: the domain's plane classes (maximal coplanar sets of bp triangles).
+/* Convex route: the domain's plane classes (maximal coplanar sets of hull triangles).
  * A label's domain incidence is s_vlabel.cdt: up to 2 sorted class ids, or
- * cdt[0] = -2-v for bp vertex v (its classes are vc[vc_off[v]..vc_off[v+1])). */
+ * cdt[0] = -2-v for hull vertex v (its classes are vc[vc_off[v]..vc_off[v+1])). */
 typedef struct pc_dom {
-    const s_point *P;              /* bp points */
-    const int *tri;                /* 3 bp point ids per class (one of its triangles) */
+    const s_point *P;              /* hull points */
+    const int *tri;                /* 3 hull point ids per class (one of its triangles) */
     const int8_t *tsgn;            /* per class: orient3d_dd(Q,A, R,A, W,A) of tri, != 0 */
     s_point W;                     /* a point strictly inside the domain */
-    const int *vc_off, *vc;        /* per bp vertex: its sorted classes */
+    const int *vc_off, *vc;        /* per hull vertex: its sorted classes */
     const int *pair; int npair;    /* adjacent classes: {c1 < c2, A, B, C1, C2} per entry,
-                                      sorted; AB a bp edge between them, C1 / C2 the third
+                                      sorted; AB a hull edge between them, C1 / C2 the third
                                       vertices of its triangles in c1 / c2 */
 } s_pc_dom;
 
@@ -124,7 +124,7 @@ static inline const int *pc_dom_pair(const s_pc_dom *D, int c1, int c2)
     return NULL;
 }
 
-/* Domain normals N_c1, N_c2 of adjacent classes share the bp edge E = B - A:
+/* Domain normals N_c1, N_c2 of adjacent classes share the hull edge E = B - A:
  * N_ck = sk E x (Ck - A) (sk makes it outward), so N_c1 x N_c2 = s1 s2
  * det(E, C1-A, C2-A) E. Returns that scalar's sign and the edge in *A, *B, or 2
  * if the classes are not adjacent. */
@@ -142,7 +142,7 @@ static inline int pc_dom_cross(const s_pc_dom *D, int c1, int c2, s_point *A, s_
 }
 
 /* Sign of det(N_a, N_b, N_c) for plane class codes a, b, c (exact); 2 = not
- * evaluable (convex route: two domain normals without a shared bp edge). */
+ * evaluable (convex route: two domain normals without a shared hull edge). */
 static inline int pc_ndet(const s_pc_geom *G, int a, int b, int c)
 {
     int code[3] = { a, b, c }, sgn = 1;

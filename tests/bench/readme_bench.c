@@ -2,7 +2,7 @@
  * seeds in the six gallery domains, N = 1k .. 100k.
  *
  * Timed: CPU time of vdiagram_from_seeds only (domain built once beforehand), single thread, unweighted,
- * merge_orphans = false (cell surfaces are always built). Accuracy: vd.vol_rel_err, i.e. 1 - (sum of cell
+ * diagram_merge_stray_components = false (cell surfaces are always built). Accuracy: vd.vol_rel_err, i.e. 1 - (sum of cell
  * volumes) / (domain volume). Seeds: uniform in the domain (srand(12345) per run).
  *
  * Output: two Markdown tables on stdout (time, error), and perf_time.png / perf_error.png

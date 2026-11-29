@@ -350,11 +350,11 @@ int main(void)
     }
 
     /* Neighbour labels after merging stray components. 12 seeds in the U-shape
-     * leave orphan components (checked), which the merge reassigns. */
+     * leave stray components (checked), which the merge reassigns. */
     {
         s_trimesh u = trimesh_from_obj("example/meshes/ushape.obj");
         s_vor3d_domain ud = vor3d_domain_from_trimesh(NULL, &u);
-        int N = 12, n = 0, orphans = 0, bad = 0;
+        int N = 12, n = 0, strays = 0, bad = 0;
         s_point up[12];
         srand(1);
         while (n < N) {
@@ -368,13 +368,13 @@ int main(void)
             s_vdiagram vu = vdiagram_from_seeds(&(s_vor3d_opts){ .diagram_merge_stray_components = mo }, &ud, &useeds, NULL, NULL);
             if (!vdiagram_is_valid(&vu)) { bad++; continue; }
             for (int i = 0; i < vu.seeds.N; i++)
-                if (vu.vcells[i].N_surface > 1) { if (mo) bad++; else orphans++; }
+                if (vu.vcells[i].N_surface > 1) { if (mo) bad++; else strays++; }
             bad += check_nbr(&vu, &ud.surface);
             free_vdiagram(&vu);
         }
-        if (!orphans) bad++;   /* the case must exercise the merge */
-        printf("ushape merge_orphans: %d orphans before merge, %d problems %s\n",
-               orphans, bad, bad ? "[FAIL]" : "[OK]");
+        if (!strays) bad++;   /* the case must exercise the merge */
+        printf("ushape stray merge: %d stray components before merge, %d problems %s\n",
+               strays, bad, bad ? "[FAIL]" : "[OK]");
         if (bad) n_fail++;
         free_vor3d_domain(&ud);
         free_trimesh(&u);

@@ -28,7 +28,7 @@
  * neighbor[offset[i] .. offset[i+1]-1]. Real seeds occupy DT vertex ids
  * 0..N-1; auxiliary points (id >= N) are dropped since they are not real
  * Voronoi cells. */
-struct ncvx_cell_adjacency {
+typedef struct cell_adjacency {
     int N;
     int *offset;    /* size N+1 */
     int *neighbor;  /* size offset[N] */
@@ -39,7 +39,7 @@ struct ncvx_cell_adjacency {
     int *vtx;       /* 3 * vtx_off[N] ints: Voronoi-vertex seed triples */
     int *edge_off;  /* size N+1 */
     int *edge;      /* 4 * edge_off[N] ints: {a, b, apex1, apex2} per Voronoi edge */
-};
+} s_cell_adjacency;
 
 static int cmp_int_asc(const void *a, const void *b)
 { int x = *(const int *)a, y = *(const int *)b; return (x > y) - (x < y); }
@@ -58,7 +58,7 @@ static int cmp_edge_ab(const void *a, const void *b)
  * duplicate-laden per-seed scatter ranges; neighbours are then sorted+uniqued and
  * edges grouped by (a,b) with their <=2 apex caps merged. Same CSR contents as
  * before, up to ordering (which the clip does not depend on). */
-static int build_cell_adjacency(s_scplx *dt, int N, struct ncvx_cell_adjacency *adj)
+static int build_cell_adjacency(s_scplx *dt, int N, s_cell_adjacency *adj)
 {
     memset(adj, 0, sizeof(*adj));
     int ok = 0;
@@ -193,7 +193,7 @@ done:
     return ok;
 }
 
-static void free_cell_adjacency(struct ncvx_cell_adjacency *adj)
+static void free_cell_adjacency(s_cell_adjacency *adj)
 {
     free(adj->offset);
     free(adj->neighbor);
@@ -207,7 +207,7 @@ static void free_cell_adjacency(struct ncvx_cell_adjacency *adj)
 /* Debug/verification only: a proper Delaunay dual is symmetric -- j in
  * neighbors(i) implies i in neighbors(j). Returns 1 if consistent, 0 if not
  * (indicates a bug in build_cell_adjacency, not a data issue). */
-static int cell_adjacency_is_symmetric(const struct ncvx_cell_adjacency *adj)
+static int cell_adjacency_is_symmetric(const s_cell_adjacency *adj)
 {
     for (int i = 0; i < adj->N; i++) {
         for (int k = adj->offset[i]; k < adj->offset[i + 1]; k++) {
@@ -238,12 +238,12 @@ static double nseed_d2(s_point p, s_point q, double w)
  * distance on a regular triangulation). This matters here: unlike
  * compute_vertex_owners (which only uses this as a float STARTING guess,
  * then re-derives the true owner via an exact weighted descent),
- * clip_domain's callers use this result directly to seed a flood-fill with
+ * clip_cdt_domain's callers use this result directly to seed a flood-fill with
  * no further correction -- an unweighted-only descent could pick a seed
  * whose weighted cell never reaches p at all, silently dropping that tet's
  * volume from every cell. */
 static int nearest_seed(s_scplx *seed_dt, const s_points *rs, const double *seed_weights,
-                        const struct ncvx_cell_adjacency *adj, int N, s_point p)
+                        const s_cell_adjacency *adj, int N, s_point p)
 {
     int cur = -1; double cd = 0.0;
     s_ncell *loc = in_ncell_walk(seed_dt, p);
@@ -288,7 +288,7 @@ static int nearest_seed(s_scplx *seed_dt, const s_points *rs, const double *seed
  * monotone descent over the Voronoi adjacency using lp2_feasible_T0_T1_S (the
  * very predicate category (b) uses), so owner[]/tie[] reproduce (b) bit-for-bit. */
 static int compute_vertex_owners(const s_points *qpts, const s_points *rs,
-                                 s_scplx *seed_dt, const struct ncvx_cell_adjacency *adj,
+                                 s_scplx *seed_dt, const s_cell_adjacency *adj,
                                  int N, int **out_owner, char **out_tie)
 {
     int P = qpts->N;
@@ -345,7 +345,7 @@ static int compute_vertex_owners(const s_points *qpts, const s_points *rs,
  * crossing, not part of the exact predicate chain -- ws=wt=0 for the
  * unweighted case reproduces the old formula exactly, so callers always
  * pass real (zero-when-unweighted) weights rather than branching here). */
-static double lp_bisval(s_point X, s_point s, s_point t, double ws, double wt)
+static double power_diff(s_point X, s_point s, s_point t, double ws, double wt)
 {
     s_point xs = subtract_points(X, s), xt = subtract_points(X, t);
     return dot_prod(xs, xs) - dot_prod(xt, xt) - ws + wt;
@@ -361,7 +361,7 @@ static double lp_bisval(s_point X, s_point s, s_point t, double ws, double wt)
  * weights). slope (lp3_slope_TTS) is weight-invariant (a_S
  * untouched: the same additive weight shift cancels identically between the
  * edge's two endpoints), so it stays unweighted, unchanged. */
-static int lp_cmp_lambda(s_point A, s_point B, s_point s, s_point tj, s_point tk,
+static int cmp_crossings(s_point A, s_point B, s_point s, s_point tj, s_point tk,
                          double ws, double wtj, double wtk)
 {
     int det = power_lp3_det_TTS(A.x,A.y,A.z, B.x,B.y,B.z, s.x,s.y,s.z,
@@ -394,7 +394,7 @@ struct inc_ctx {
     const int *tet_vids;          /* NULL: no tet (interior whole-cell hull) */
     int coinc[4];                 /* partner whose bisector contains tet face f, -1 none */
     long *ovf;                    /* per-call count of labels that overflowed bis[] */
-    const struct ncvx_cell_adjacency *adj;   /* cluster walk (inc_cluster_walk) */
+    const s_cell_adjacency *adj;   /* cluster walk (inc_cluster_walk) */
     const uint8_t *degen;         /* [seed] in a >= 5-cospherical Delaunay cell (NULL: none) */
     struct inc_memo *memo;
 };
@@ -415,9 +415,9 @@ static void inc_close(s_vlabel *lb, const struct inc_ctx *X)
 
 /* Partners of the Voronoi vertex dual to DT tet {s,j1,j2,j3}: j1,j2,j3 plus every
  * neighbour of s on the same (ortho)sphere (exact), i.e. all bisectors through it. */
-static void vv_cluster_add(s_vlabel *lb, int s, int j1, int j2, int j3,
-                           const s_points *seeds, const double *seed_weights,
-                           const int *nbr, int NB)
+static void vlabel_add_sphere_cluster(s_vlabel *lb, int s, int j1, int j2, int j3,
+                                      const s_points *seeds, const double *seed_weights,
+                                      const int *nbr, int NB)
 {
     s_point sph[4] = { seeds->p[s], seeds->p[j1], seeds->p[j2], seeds->p[j3] };
     double sph_w[4];
@@ -438,7 +438,7 @@ static void vv_cluster_add(s_vlabel *lb, int s, int j1, int j2, int j3,
 
 /* Lexicographically smallest affinely independent 4-subset of E[0..ne) (sorted
  * ascending), exact orient3d. Returns 0 if E is coplanar. */
-static int inc_indep4(const int32_t *E, int ne, const s_points *seeds, int32_t k4[4])
+static int seed_indep4(const int32_t *E, int ne, const s_points *seeds, int32_t k4[4])
 {
     for (int a = 0; a < ne; a++)
     for (int b = a+1; b < ne; b++)
@@ -478,7 +478,7 @@ static int inc_on_cluster(int u, int rank, const int32_t ref[4], const struct in
 static int inc_cluster_walk(int32_t *C, int n, int rank, const int32_t ref[4],
                             const struct inc_ctx *X)
 {
-    const struct ncvx_cell_adjacency *adj = X->adj;
+    const s_cell_adjacency *adj = X->adj;
     for (int h = 0; h < n; h++) {
         int m = C[h];
         for (int k = adj->offset[m]; k < adj->offset[m + 1]; k++) {
@@ -514,7 +514,7 @@ static int inc_cluster_canon(int32_t ref[4], int rank, const int32_t *E, int ne,
     memcpy(C, E, (size_t)ne * sizeof(int32_t));
     int n = inc_cluster_walk(C, ne, rank, ref, X);
     if (n < 0) {
-        fprintf(stderr, "ncvx: seed %d: degenerate cluster > %d seeds\n", X->s, INC_CLUSTER_MAX);
+        fprintf(stderr, "vdiagram_from_seeds: seed %d: degenerate cluster > %d seeds\n", X->s, INC_CLUSTER_MAX);
         return 0;
     }
     for (int i = 1; i < n; i++) {                         /* sort ascending */
@@ -522,7 +522,7 @@ static int inc_cluster_canon(int32_t ref[4], int rank, const int32_t *E, int ne,
         while (j >= 0 && C[j] > x) { C[j+1] = C[j]; j--; }
         C[j+1] = x;
     }
-    if (rank == 3) inc_indep4(C, n, X->seeds, ref);
+    if (rank == 3) seed_indep4(C, n, X->seeds, ref);
     else { ref[0] = C[0]; ref[1] = C[1]; ref[2] = C[2]; ref[3] = -1; }
     memcpy(m + 5, ref, 4 * sizeof(int32_t));
     dynarray_push(&M->e, m);                              /* on failure: no memo, still correct */
@@ -569,7 +569,7 @@ static int inc_key(s_vlabel *lb, const struct inc_ctx *X)
         key = vkey_TV(cs[0]);
     } else {
         int32_t k4[4] = { 0 };
-        int vv = inc_indep4(E, ne, X->seeds, k4);
+        int vv = seed_indep4(E, ne, X->seeds, k4);
         int rank = vv ? 3 : (np >= 2 ? 2 : np);
         int32_t c3[3] = { X->s, np > 0 ? P[0] : -1, np > 1 ? P[1] : -1 };
         if (rank >= 2 && X->degen && X->degen[X->s]) {
@@ -595,7 +595,7 @@ static int inc_key(s_vlabel *lb, const struct inc_ctx *X)
 
 /* Close + key in one call (every candidate goes through this). A label whose
  * partner list overflowed is reported here, where the context is known: the first
- * 10 per clip_domain call get a detail line, all are counted for the summary. */
+ * 10 per clip_cdt_domain call get a detail line, all are counted for the summary. */
 static void inc_finish(s_vlabel *lb, const struct inc_ctx *X, const char *what)
 {
     inc_close(lb, X);
@@ -652,14 +652,14 @@ static int canonical_edge_cluster(int cell_seed, int j1, int j2,
     return n;
 }
 
-/* Per-cell scratch of the non-convex clip, created once per clip_domain call
+/* Per-cell scratch of the non-convex clip, created once per clip_cdt_domain call
  * and emptied by each cell (avoids 4 mallocs per cell/tet). */
-struct ncvx_cellbuf {
+struct clip_cellbuf {
     s_dynarray pts;    /* s_point: candidate vertices */
     s_dynarray cand;   /* s_vlabel: labels aligned with pts */
     s_dynarray vsg;    /* int8: tet-vertex x bisector signs */
     long ovf;          /* labels whose partner list overflowed SV_NBIS (inc_finish) */
-    const struct ncvx_cell_adjacency *adj;
+    const s_cell_adjacency *adj;
     uint8_t *degen;    /* [N] (owned): seed_degenerate_flags */
     struct inc_memo memo;
 };
@@ -768,15 +768,15 @@ static void pcomb_fail_msg(const s_pcomb *C, int seed_id, const int *tet_vids)
  * from the candidates' incidence (piece_comb.h), status PC_OK / PC_FLAT (empty) /
  * failure; its vrep[] index cb->pts / cb->cand, valid until the next clip with cb.
  * The caller pcomb_free()s it. Returns 1 (pc_out filled), -1 (allocation error). */
-static int clip_vcell_clip_tet_lp(int seed_id, const s_points *seeds,
-                                  const double *seed_weights,
-                                  const struct ncvx_cell_adjacency *adj,
-                                  const int *vor_vtx, int n_vtx,   /* n_vtx * {t1,t2,t3}     */
-                                  const int *vor_edge, int n_edge, /* n_edge * {a,b,ap1,ap2} */
-                                  const s_point tet[4], const int tet_vids[4],
-                                  const int *owner, const char *tie,
-                                  int *resolved_vtx, int tet_id,
-                                  s_pcomb *pc_out, struct ncvx_cellbuf *cb)
+static int clip_cell_tet(int seed_id, const s_points *seeds,
+                         const double *seed_weights,
+                         const s_cell_adjacency *adj,
+                         const int *vor_vtx, int n_vtx,   /* n_vtx * {t1,t2,t3}     */
+                         const int *vor_edge, int n_edge, /* n_edge * {a,b,ap1,ap2} */
+                         const s_point tet[4], const int tet_vids[4],
+                         const int *owner, const char *tie,
+                         int *resolved_vtx, int tet_id,
+                         s_pcomb *pc_out, struct clip_cellbuf *cb)
 {
     memset(pc_out, 0, sizeof(*pc_out)); pc_out->status = PC_NOMEM;
     s_point s = seeds->p[seed_id];
@@ -863,12 +863,12 @@ static int clip_vcell_clip_tet_lp(int seed_id, const s_points *seeds,
              * slope (lp3_slope_TTS) is weight-invariant, stays unweighted. */
             int slope = lp3_slope_TTS(A.x,A.y,A.z, B.x,B.y,B.z, s.x,s.y,s.z, t.x,t.y,t.z);
             if (slope > 0) {
-                int cmp = lo_k < 0 ? 1 : lp_cmp_lambda(A,B,s, t, seeds->p[nbr[lo_k]],
+                int cmp = lo_k < 0 ? 1 : cmp_crossings(A,B,s, t, seeds->p[nbr[lo_k]],
                         s_w, wt, seed_weights ? seed_weights[nbr[lo_k]] : 0.0);
                 if (cmp > 0) { lo_k = k; n_lo_tie = 0; lo_drop = 0; }
                 else if (cmp == 0) { if (n_lo_tie < SV_NBIS) lo_tie[n_lo_tie++] = k; else lo_drop++; }
             } else if (slope < 0) {
-                int cmp = hi_k < 0 ? -1 : lp_cmp_lambda(A,B,s, t, seeds->p[nbr[hi_k]],
+                int cmp = hi_k < 0 ? -1 : cmp_crossings(A,B,s, t, seeds->p[nbr[hi_k]],
                         s_w, wt, seed_weights ? seed_weights[nbr[hi_k]] : 0.0);
                 if (cmp < 0) { hi_k = k; n_hi_tie = 0; hi_drop = 0; }
                 else if (cmp == 0) { if (n_hi_tie < SV_NBIS) hi_tie[n_hi_tie++] = k; else hi_drop++; }
@@ -876,7 +876,7 @@ static int clip_vcell_clip_tet_lp(int seed_id, const s_points *seeds,
         }
         if (empty) continue;
         int lohi = lo_k >= 0 && hi_k >= 0 ?
-            lp_cmp_lambda(A,B,s, seeds->p[nbr[lo_k]], seeds->p[nbr[hi_k]], s_w,
+            cmp_crossings(A,B,s, seeds->p[nbr[lo_k]], seeds->p[nbr[hi_k]], s_w,
                 seed_weights ? seed_weights[nbr[lo_k]] : 0.0,
                 seed_weights ? seed_weights[nbr[hi_k]] : 0.0) : -1;
         if (lohi > 0) continue;                          /* empty interval */
@@ -886,7 +886,7 @@ static int clip_vcell_clip_tet_lp(int seed_id, const s_points *seeds,
             if (lohi == 0 && side) continue;             /* point interval: emitted once */
             s_point t = seeds->p[nbr[kk]];
             double wt = seed_weights ? seed_weights[nbr[kk]] : 0.0;
-            double gA = lp_bisval(A, s, t, s_w, wt), gB = lp_bisval(B, s, t, s_w, wt);
+            double gA = power_diff(A, s, t, s_w, wt), gB = power_diff(B, s, t, s_w, wt);
             double lam = gA / (gA - gB);
             s_point Pt = { .x = A.x + lam*(B.x-A.x), .y = A.y + lam*(B.y-A.y), .z = A.z + lam*(B.z-A.z) };
             s_vlabel lb = vlabel_make3(vkey_VB(tet_vids[e[0]], tet_vids[e[1]], seed_id, nbr[kk]),
@@ -945,7 +945,7 @@ static int clip_vcell_clip_tet_lp(int seed_id, const s_points *seeds,
             }
             if (circumcentre_tetrahedron_w(tetc, tetc_w_ptr, &Pt)) {
                 s_vlabel lb = vlabel_make3(vkey_VV(seed_id, j1, j2, j3), on_f, -1, -1, -1);
-                vv_cluster_add(&lb, seed_id, j1, j2, j3, seeds, seed_weights, nbr, NB);
+                vlabel_add_sphere_cluster(&lb, seed_id, j1, j2, j3, seeds, seed_weights, nbr, NB);
                 inc_finish(&lb, &X, "(a) Voronoi vertex");
                 PUSH_CAND(Pt, lb);
             }
@@ -1025,7 +1025,7 @@ static int clip_vcell_clip_tet_lp(int seed_id, const s_points *seeds,
                                                        tet_vids[fv[1]], tet_vids[fv[2]]),
                                                fm, j1, j2, -1);
                     if (zcap >= 0) {
-                        vv_cluster_add(&lb, seed_id, j1, j2, zcap, seeds, seed_weights, nbr, NB);
+                        vlabel_add_sphere_cluster(&lb, seed_id, j1, j2, zcap, seeds, seed_weights, nbr, NB);
                     } else if (nzf >= 2) {
                         int vloc = 6 - f - zf[0] - zf[1];
                         for (int k = 0; k < NB; k++)
@@ -1059,13 +1059,13 @@ err:
 /* Emit an INTERIOR cell as its whole convex Voronoi cell -- the lattice
  * of its dual circumcentres (Voronoi vertices). Valid because an interior cell
  * lies entirely inside the domain, so it is not carved by any tet. pc_out: exact
- * face lattice, as in clip_vcell_clip_tet_lp. Returns 1 (pc_out filled), -1
+ * face lattice, as in clip_cell_tet. Returns 1 (pc_out filled), -1
  * (allocation error). */
-static int emit_interior_cell(int seed_id, const s_points *seeds,
-                              const double *seed_weights,
-                              const int *nbr, int NB,
-                              const int *vor_vtx, int n_vtx,
-                              s_pcomb *pc_out, struct ncvx_cellbuf *cb)
+static int interior_cell_lattice(int seed_id, const s_points *seeds,
+                                 const double *seed_weights,
+                                 const int *nbr, int NB,
+                                 const int *vor_vtx, int n_vtx,
+                                 s_pcomb *pc_out, struct clip_cellbuf *cb)
 {
     memset(pc_out, 0, sizeof(*pc_out)); pc_out->status = PC_NOMEM;
     s_dynarray *pts  = &cb->pts;  pts->N  = 0;
@@ -1090,7 +1090,7 @@ static int emit_interior_cell(int seed_id, const s_points *seeds,
             /* interior cell: all faces are Voronoi walls, so every vertex is a
              * VV point on the bisectors of its (possibly cospherical) cluster. */
             s_vlabel lb = vlabel_make3(vkey_VV(seed_id, j1, j2, j3), 0, -1, -1, -1);
-            vv_cluster_add(&lb, seed_id, j1, j2, j3, seeds, seed_weights, nbr, NB);
+            vlabel_add_sphere_cluster(&lb, seed_id, j1, j2, j3, seeds, seed_weights, nbr, NB);
             inc_finish(&lb, &X, "Voronoi vertex");
             if (!dynarray_push(pts, &Pt) || !dynarray_push(cand, &lb)) return -1;
         }
@@ -1103,17 +1103,17 @@ static int emit_interior_cell(int seed_id, const s_points *seeds,
 
 /* ============================ CONVEX ROUTE ================================
  * One exact convex piece per cell, built from the face lattice (piece_comb.h) of
- * its labelled vertices: no hull, no tolerance. The domain bp is the convex hull
- * itself (no CDT); its triangles are merged into plane classes (cvx_dom_build).
+ * its labelled vertices: no hull computation, no tolerance. The domain is its
+ * convex hull (no CDT); its triangles are merged into plane classes (cvx_dom_build).
  * ------------------------------------------------------------------------- */
 
-/* Edge-adjacency of the bp hull faces: out_fadj[3*f .. 3*f+2] = the faces sharing
+/* Edge-adjacency of the hull faces: out_fadj[3*f .. 3*f+2] = the faces sharing
  * an edge with face f, in no particular edge order (-1 if fewer: never, for a
  * closed convex hull). Two fan tets are
- * adjacent (share an internal face {center, edge}) iff their bp faces share that
+ * adjacent (share an internal face {center, edge}) iff their hull faces share that
  * edge, so this doubles as the fan-tet adjacency the boundary flood walks.
- * Built once per bp by sorting the 3*Nf directed edges and pairing opposites.
- * If out_edges is non-NULL it also receives the unique undirected bp edges as
+ * Built once per hull by sorting the 3*Nf directed edges and pairing opposites.
+ * If out_edges is non-NULL it also receives the unique undirected hull edges as
  * {va, vb, f1, f2} quads (count in *out_ne) -- the N-face clip's edge-walk
  * input. Returns 1 OK (outputs malloc'd, caller frees), 0 allocation error. */
 static int build_face_adjacency(const s_convh *ch, int **out_fadj,
@@ -1158,13 +1158,13 @@ static int build_face_adjacency(const s_convh *ch, int **out_fadj,
 }
 
 /* ---- N-face clip ---------------------------------------------------------
- * The vertices of cell ^ bp are produced directly, each with its exact incidence
+ * The vertices of cell ^ hull are produced directly, each with its exact incidence
  * (s_vlabel: bisector partners + domain plane classes, see piece_comb.h):
- *   type 1: bp vertices, to every cell containing them  (global exact owner descent)
- *   type 2: bp edge ^ bisector crossings                (global 1D Voronoi edge-walk)
- *   type 3: Voronoi edge ^ face-triangle crossings      (per cell, per hit face)
- *   type 4: Voronoi vertices (duals) inside bp          (clearance prescreen + exact
- *                                                        ray-exit test)
+ *   type 1: hull vertices, to every cell containing them (global exact owner descent)
+ *   type 2: hull edge ^ bisector crossings               (global 1D Voronoi edge-walk)
+ *   type 3: Voronoi edge ^ face-triangle crossings       (per cell, per hit face)
+ *   type 4: Voronoi vertices (duals) inside the hull     (clearance prescreen + exact
+ *                                                         ray-exit test)
  * Incidence rule (what makes the lattice exact): a cell's label lists EVERY DT
  * neighbour bisector and EVERY domain class through the point. Types 1-2 collect
  * the point's tie cluster (completed by a DT walk at degenerate seeds) and keep,
@@ -1220,7 +1220,7 @@ static int build_vertex_faces(const s_convh *ch, int **out_off, int **out_lst)
 /* Domain plane classes (s_pc_dom) + per-face class + float class normals. */
 struct cvx_dom {
     s_pc_dom pd;
-    int *cls; int ncls;            /* cls[f]: class of bp face f */
+    int *cls; int ncls;            /* cls[f]: class of hull face f */
     int *tri, *vc_off, *vc, *pair;
     int8_t *tsgn;
     uint8_t *ediff;                /* 3 per face: the face across edge k (faces[3f+k],
@@ -1242,32 +1242,32 @@ static int cvx_pair_cmp(const void *A, const void *B)
     return (a[1] > b[1]) - (a[1] < b[1]);
 }
 
-static int cvx_third(const s_convh *bp, int f, int va, int vb)
+static int cvx_third(const s_convh *hull, int f, int va, int vb)
 {
     for (int q = 0; q < 3; q++) {
-        int x = bp->faces[3*f + q];
+        int x = hull->faces[3*f + q];
         if (x != va && x != vb) return x;
     }
     return -1;
 }
 
 /* Does face g contain both va and vb? */
-static int cvx_has_edge(const s_convh *bp, int g, int va, int vb)
+static int cvx_has_edge(const s_convh *hull, int g, int va, int vb)
 {
-    const int *G = bp->faces + 3 * g;
+    const int *G = hull->faces + 3 * g;
     return (G[0] == va || G[1] == va || G[2] == va) && (G[0] == vb || G[1] == vb || G[2] == vb);
 }
 
-/* Classes: bp triangles merged by exact coplanarity across shared edges (a facet
+/* Classes: hull triangles merged by exact coplanarity across shared edges (a facet
  * of a convex polytope is one edge-connected set of triangles). W must be strictly
- * inside bp. Returns 1 OK, 0 allocation error, -1 degenerate domain. */
-static int cvx_dom_build(const s_convh *bp, s_point W, const int *fadj,
-                         const int *bp_edges, int n_bp_edges,
+ * inside the hull. Returns 1 OK, 0 allocation error, -1 degenerate domain. */
+static int cvx_dom_build(const s_convh *hull, s_point W, const int *fadj,
+                         const int *hull_edges, int n_hull_edges,
                          const int *vf_off, const int *vf_lst, struct cvx_dom *D)
 {
     memset(D, 0, sizeof(*D));
-    int Nf = bp->Nf, nv = bp->points.N;
-    const s_point *P = bp->points.p;
+    int Nf = hull->Nf, nv = hull->points.N;
+    const s_point *P = hull->points.p;
     int *par = malloc(sizeof(int) * (size_t)(Nf ? Nf : 1));
     D->cls    = malloc(sizeof(int) * (size_t)(Nf ? Nf : 1));
     D->tri    = malloc(sizeof(int) * 3 * (size_t)(Nf ? Nf : 1));
@@ -1275,20 +1275,20 @@ static int cvx_dom_build(const s_convh *bp, s_point W, const int *fadj,
     D->nrm    = malloc(sizeof(double) * 3 * (size_t)(Nf ? Nf : 1));
     D->vc_off = calloc((size_t)nv + 1, sizeof(int));
     D->vc     = malloc(sizeof(int) * (size_t)(3 * Nf ? 3 * Nf : 1));
-    D->pair   = malloc(sizeof(int) * 6 * (size_t)(n_bp_edges ? n_bp_edges : 1));
+    D->pair   = malloc(sizeof(int) * 6 * (size_t)(n_hull_edges ? n_hull_edges : 1));
     D->ediff  = malloc(3 * (size_t)(Nf ? Nf : 1));
     if (!par || !D->cls || !D->tri || !D->tsgn || !D->nrm || !D->vc_off || !D->vc || !D->pair || !D->ediff) {
         free(par); cvx_dom_free(D); return 0;
     }
     for (int f = 0; f < Nf; f++) par[f] = f;
     for (int f = 0; f < Nf; f++) {
-        const int *F = bp->faces + 3 * f;
+        const int *F = hull->faces + 3 * f;
         s_point A = P[F[0]], B = P[F[1]], C = P[F[2]];
         for (int k = 0; k < 3; k++) {
             int g = fadj[3*f + k], x = -1;
             if (g <= f) continue;
             for (int q = 0; q < 3; q++) {
-                int y = bp->faces[3*g + q];
+                int y = hull->faces[3*g + q];
                 if (y != F[0] && y != F[1] && y != F[2]) x = y;
             }
             if (x < 0) continue;
@@ -1306,7 +1306,7 @@ static int cvx_dom_build(const s_convh *bp, s_point W, const int *fadj,
         while (par[r] != r) r = par[r];
         if (r != f) { D->cls[f] = D->cls[r]; continue; }    /* r < f: already numbered */
         D->cls[f] = n;
-        const int *F = bp->faces + 3 * f;
+        const int *F = hull->faces + 3 * f;
         s_point A = P[F[0]], Q = P[F[1]], R = P[F[2]];
         for (int q = 0; q < 3; q++) D->tri[3*n + q] = F[q];
         D->tsgn[n] = (int8_t)orient3d_dd(Q.x,Q.y,Q.z, A.x,A.y,A.z, R.x,R.y,R.z, A.x,A.y,A.z,
@@ -1320,10 +1320,10 @@ static int cvx_dom_build(const s_convh *bp, s_point W, const int *fadj,
     D->ncls = n;
     for (int f = 0; f < Nf; f++)
         for (int k = 0; k < 3; k++) {
-            int va = bp->faces[3*f + k], vb = bp->faces[3*f + (k+1)%3], d = 0;
+            int va = hull->faces[3*f + k], vb = hull->faces[3*f + (k+1)%3], d = 0;
             for (int q = 0; q < 3; q++) {
                 int g = fadj[3*f + q];
-                if (g >= 0 && cvx_has_edge(bp, g, va, vb)) d = D->cls[g] != D->cls[f];
+                if (g >= 0 && cvx_has_edge(hull, g, va, vb)) d = D->cls[g] != D->cls[f];
             }
             D->ediff[3*f + k] = (uint8_t)d;
         }
@@ -1340,14 +1340,14 @@ static int cvx_dom_build(const s_convh *bp, s_point W, const int *fadj,
         D->vc_off[v+1] = k;
     }
     int np = 0;
-    for (int e = 0; e < n_bp_edges; e++) {
-        int va = bp_edges[4*e], vb = bp_edges[4*e+1], f1 = bp_edges[4*e+2], f2 = bp_edges[4*e+3];
+    for (int e = 0; e < n_hull_edges; e++) {
+        int va = hull_edges[4*e], vb = hull_edges[4*e+1], f1 = hull_edges[4*e+2], f2 = hull_edges[4*e+3];
         int c1 = D->cls[f1], c2 = D->cls[f2];
         if (c1 == c2) continue;
         if (c1 > c2) { int t = c1; c1 = c2; c2 = t; t = f1; f1 = f2; f2 = t; }
         int *E = D->pair + 6 * np++;
         E[0] = c1; E[1] = c2; E[2] = va; E[3] = vb;
-        E[4] = cvx_third(bp, f1, va, vb); E[5] = cvx_third(bp, f2, va, vb);
+        E[4] = cvx_third(hull, f1, va, vb); E[5] = cvx_third(hull, f2, va, vb);
     }
     qsort(D->pair, (size_t)np, 6 * sizeof(int), cvx_pair_cmp);
     int m = 0;
@@ -1359,7 +1359,7 @@ static int cvx_dom_build(const s_convh *bp, s_point W, const int *fadj,
 }
 
 /* Is t a DT neighbour of q (neighbour lists are sorted)? */
-static int cvx_is_nbr(const struct ncvx_cell_adjacency *adj, int q, int t)
+static int cvx_is_nbr(const s_cell_adjacency *adj, int q, int t)
 {
     int lo = adj->offset[q], hi = adj->offset[q+1] - 1;
     while (lo <= hi) {
@@ -1371,11 +1371,11 @@ static int cvx_is_nbr(const struct ncvx_cell_adjacency *adj, int q, int t)
 }
 
 /* Label of a candidate of cell s: partners bis[0..nb) (s skipped; with adj only
- * DT neighbours of s are kept) and the domain incidence: bp vertex v (>= 0; its
+ * DT neighbours of s are kept) and the domain incidence: hull vertex v (>= 0; its
  * classes) or the classes cls[0..nc) (duplicates ok; > 2 distinct overflows: such
- * a point is a bp vertex and must be passed as v). Key by cvx_label_finish. */
+ * a point is a hull vertex and must be passed as v). Key by cvx_label_finish. */
 static void cvx_label_set(s_vlabel *L, int s, const int *bis, int nb,
-                          const struct ncvx_cell_adjacency *adj,
+                          const s_cell_adjacency *adj,
                           const struct cvx_dom *D, int v, const int *cls, int nc)
 {
     *L = vlabel_make3((s_vkey){ -1, -1, -1, -1, -1, -1, -1 }, 0, -1, -1, -1);
@@ -1404,7 +1404,7 @@ static int cvx_dco_partner(const int *dco, int ndco, int c)
 
 /* Exact: do the label's real planes for cell s (bisectors {s,t}, domain classes; a
  * class coincident with bisector t (dco) counts as t) have rank 3? Domain classes
- * through one point: >= 3 meet at a polytope vertex (rank 3); 2 share a bp edge E,
+ * through one point: >= 3 meet at a polytope vertex (rank 3); 2 share a hull edge E,
  * so a bisector adds rank iff E.(t-s) != 0; 1 adds rank with two partners iff
  * det(n, t1-s, t2-s) != 0. */
 static int cvx_rank3(const s_vlabel *L, int s, const s_points *seeds,
@@ -1425,7 +1425,7 @@ static int cvx_rank3(const s_vlabel *L, int s, const s_points *seeds,
     s_point sp = seeds->p[s];
     if (nd == 2) {
         const int *e = pc_dom_pair(&D->pd, Dc[0], Dc[1]);
-        if (!e) return 1;                    /* not on one bp edge: cannot happen */
+        if (!e) return 1;                    /* not on one hull edge: cannot happen */
         s_point A = D->pd.P[e[2]], B = D->pd.P[e[3]];
         for (int i = 0; i < ne; i++) {
             s_point t = seeds->p[E[i]];
@@ -1452,7 +1452,7 @@ static int cvx_rank3(const s_vlabel *L, int s, const s_points *seeds,
 }
 
 /* Key from the incidence alone (cluster E = {s} + partners, sorted):
- * affinely independent 4 in E -> VV(smallest such 4); else bp vertex v -> DV(v);
+ * affinely independent 4 in E -> VV(smallest such 4); else hull vertex v -> DV(v);
  * two classes -> DE(classes, E[0..1]); one class -> DF(class, E[0..2]). With
  * check_rank, a label of real-plane rank < 3 gets key.tag -1 instead. */
 static void cvx_label_finish(s_vlabel *L, int s, const s_points *seeds,
@@ -1470,7 +1470,7 @@ static void cvx_label_finish(s_vlabel *L, int s, const s_points *seeds,
     for (int i = ne; i < 3; i++) E[i] = -1;
     int32_t k4[4];
     const int32_t *C = L->cdt;
-    if (ne >= 4 && inc_indep4(E, ne, seeds, k4)) L->key = vkey_VV(k4[0], k4[1], k4[2], k4[3]);
+    if (ne >= 4 && seed_indep4(E, ne, seeds, k4)) L->key = vkey_VV(k4[0], k4[1], k4[2], k4[3]);
     else if (C[0] <= -2) L->key = (s_vkey){ VK_DV, -2 - C[0], -1, -1, -1, -1, -1 };
     else if (C[1] >= 0)  L->key = (s_vkey){ VK_DE, C[0], C[1], E[0], E[1], -1, -1 };
     else if (C[0] >= 0)  L->key = (s_vkey){ VK_DF, C[0], E[0], E[1], E[2], -1, -1 };
@@ -1482,7 +1482,7 @@ static void cvx_label_finish(s_vlabel *L, int s, const s_points *seeds,
  * T[0]'s neighbours. Returns the count, or -1 beyond cap. */
 typedef int (*cvx_tied_fn)(int t, const void *ctx);
 static int cvx_cluster(int *T, int n, int cap, int walk, int N,
-                       const struct ncvx_cell_adjacency *adj, cvx_tied_fn tied, const void *ctx)
+                       const s_cell_adjacency *adj, cvx_tied_fn tied, const void *ctx)
 {
     for (int h = 0; h < (walk ? n : 1); h++) {
         int m = T[h];
@@ -1534,14 +1534,14 @@ static int cvx_edge_tied(int t, const void *ctx)
     if (sA == 0 && sB == 0) return 1;
     if (!((sA > 0 && sB < 0) || (sA < 0 && sB > 0))) return 0;
     const double *w = X->w;
-    return lp_cmp_lambda(X->A, X->B, X->seeds->p[X->m], X->seeds->p[t], X->seeds->p[X->hi],
+    return cmp_crossings(X->A, X->B, X->seeds->p[X->m], X->seeds->p[t], X->seeds->p[X->hi],
                          w ? w[X->m] : 0.0, w ? w[t] : 0.0, w ? w[X->hi] : 0.0) == 0;
 }
 
 /* Emit a type-1/2 vertex to cell c: pool point + label + patch seeds for faces
  * fa/fb (fb may be -1). 1 OK, 0 allocation error. */
-static int nface_emit(int c, s_point P, const s_vlabel *lb, int fa, int fb,
-                      s_dynarray *precs, s_dynarray *frecs)
+static int cvx_emit(int c, s_point P, const s_vlabel *lb, int fa, int fb,
+                    s_dynarray *precs, s_dynarray *frecs)
 {
     struct cvx_prec pr = { c, P, *lb };
     if (!dynarray_push(precs, &pr)) return 0;
@@ -1554,7 +1554,7 @@ static int nface_emit(int c, s_point P, const s_vlabel *lb, int fa, int fb,
 
 #define CVX_CLUSTER_MAX 64
 
-/* March bp edge A->B (faces f1,f2) through the seeds' Voronoi diagram: the
+/* March hull edge A->B (faces f1,f2) through the seeds' Voronoi diagram: the
  * restriction to the segment is a 1D Voronoi partition. If the owner of A only
  * touches the edge at A (tie), the walk first moves to the tied cell the edge
  * enters. Each crossing (the binding bisector at the current cell's interval high
@@ -1562,11 +1562,11 @@ static int nface_emit(int c, s_point P, const s_vlabel *lb, int fa, int fb,
  * exact co-crossers and cells whose bisector contains the edge. Same exact 1D-LP
  * predicates as clip category (d). Returns 1 OK, 0 allocation error, -1 walk
  * anomaly (bug). */
-static int convex_edge_walk(const s_points *seeds, const double *seed_weights,
-                            const struct ncvx_cell_adjacency *adj, const uint8_t *degen,
-                            const struct cvx_dom *D,
-                            int N, s_point A, s_point B, int owner_a, int f1, int f2,
-                            s_dynarray *precs, s_dynarray *frecs)
+static int cvx_edge_walk(const s_points *seeds, const double *seed_weights,
+                         const s_cell_adjacency *adj, const uint8_t *degen,
+                         const struct cvx_dom *D,
+                         int N, s_point A, s_point B, int owner_a, int f1, int f2,
+                         s_dynarray *precs, s_dynarray *frecs)
 {
     int ec[2] = { D->cls[f1], D->cls[f2] };
     int m = owner_a, at_A = 1;
@@ -1586,7 +1586,7 @@ static int convex_edge_walk(const s_points *seeds, const double *seed_weights,
             if (sA >= 0 && sB >= 0) return -1;           /* m does not meet the edge interior */
             int slope = lp3_slope_TTS(A.x,A.y,A.z, B.x,B.y,B.z, sm.x,sm.y,sm.z, t.x,t.y,t.z);
             if (slope < 0) {                             /* leaving crossing (HI bound) */
-                if (hi_k < 0 || lp_cmp_lambda(A,B,sm, t, seeds->p[nbr[hi_k]],
+                if (hi_k < 0 || cmp_crossings(A,B,sm, t, seeds->p[nbr[hi_k]],
                         wm, wt, seed_weights ? seed_weights[nbr[hi_k]] : 0.0) < 0) hi_k = k;
             }
         }
@@ -1595,7 +1595,7 @@ static int convex_edge_walk(const s_points *seeds, const double *seed_weights,
         int hi = nbr[hi_k];
         s_point t = seeds->p[hi];
         double wt_hi = seed_weights ? seed_weights[hi] : 0.0;
-        double gA = lp_bisval(A, sm, t, wm, wt_hi), gB = lp_bisval(B, sm, t, wm, wt_hi);
+        double gA = power_diff(A, sm, t, wm, wt_hi), gB = power_diff(B, sm, t, wm, wt_hi);
         double lam = gA / (gA - gB);
         s_point X = { .x = A.x + lam*(B.x-A.x), .y = A.y + lam*(B.y-A.y),
                       .z = A.z + lam*(B.z-A.z) };
@@ -1610,7 +1610,7 @@ static int convex_edge_walk(const s_points *seeds, const double *seed_weights,
             cvx_label_set(&lb, T[q], T, nT, nT > 2 ? adj : NULL, D, -1, ec, 2);
             if (tovf) vlabel_add_ovf(&lb, 1);
             cvx_label_finish(&lb, T[q], seeds, D, 1);
-            if (!nface_emit(T[q], X, &lb, f1, f2, precs, frecs)) return 0;
+            if (!cvx_emit(T[q], X, &lb, f1, f2, precs, frecs)) return 0;
         }
         m = hi; at_A = 0;
     }
@@ -1621,14 +1621,14 @@ static int convex_edge_walk(const s_points *seeds, const double *seed_weights,
  * confined to the face triangle by the exact in-plane TRI constraints
  * (lp_feasible_S_S_T*) and to the open Voronoi edge segment by its <=2 caps
  * (lp3_feasible_TSS_S). A crossing at a Voronoi vertex is a type-4 point; one on a
- * bp edge between two classes, or at a bp vertex with several classes, is a
+ * hull edge between two classes, or at a hull vertex with several classes, is a
  * type-2 / type-1 point: those are left to their producers (complete incidence
  * there). Appends the float solves + labels. Returns 1 OK, 0 allocation error. */
-static int nface_face_crossings(const s_convh *ch, int fi, int seed_id,
-                                const s_points *seeds, const double *seed_weights,
-                                const int *ve, int n_edge,
-                                const struct cvx_dom *D, const int *nbr, int NB, int degen_s,
-                                s_dynarray *pts, s_dynarray *labs)
+static int cvx_face_crossings(const s_convh *ch, int fi, int seed_id,
+                              const s_points *seeds, const double *seed_weights,
+                              const int *ve, int n_edge,
+                              const struct cvx_dom *D, const int *nbr, int NB, int degen_s,
+                              s_dynarray *pts, s_dynarray *labs)
 {
     const int *F = ch->faces + 3 * fi;
     s_point Aq = ch->points.p[F[0]], Qq = ch->points.p[F[1]], Rq = ch->points.p[F[2]];
@@ -1689,7 +1689,7 @@ static int nface_face_crossings(const s_convh *ch, int fi, int seed_id,
         }
         int nz = (r[0] == 0) + (r[1] == 0) + (r[2] == 0);
         if (nz == 1 && ((r[0] == 0 && ecl[0]) || (r[1] == 0 && ecl[1]) || (r[2] == 0 && ecl[2])))
-            continue;                                    /* on a bp edge between classes */
+            continue;                                    /* on a hull edge between classes */
         if (nz >= 2) {                                   /* at a triangle vertex */
             int v = r[1] ? F[2] : r[0] ? F[1] : F[0];    /* T0T2 = C, T1T2 = B, T0T1 = A */
             if (D->vc_off[v+1] - D->vc_off[v] > 1) continue;
@@ -1722,14 +1722,14 @@ static int nface_face_crossings(const s_convh *ch, int fi, int seed_id,
  * dot(fno_f, X) <= fgo_f), plus the squared circumscribed (R2max, over hull
  * points) and inscribed (r2ins, min center-plane distance) radii around the
  * interior center. Pure prescreen data -- no exact decision consumes it. */
-struct nface_geom {
+struct cvx_geom {
     double *fno;    /* 3*Nf outward normals (unnormalized) */
     double *fgo;    /* Nf plane offsets */
     double  R2max, r2ins;
     s_point center;
 };
 
-static int nface_geom_build(const s_convh *ch, s_point center, struct nface_geom *g)
+static int cvx_geom_build(const s_convh *ch, s_point center, struct cvx_geom *g)
 {
     int Nf = ch->Nf;
     g->center = center;
@@ -1758,10 +1758,10 @@ static int nface_geom_build(const s_convh *ch, s_point center, struct nface_geom
     return 1;
 }
 
-static void nface_geom_free(struct nface_geom *g) { free(g->fno); free(g->fgo); }
+static void cvx_geom_free(struct cvx_geom *g) { free(g->fno); free(g->fgo); }
 
-/* Type 4 straggler test: is the Voronoi vertex dual to {s,t1,t2,t3} inside bp?
- * Convexity: a point is inside bp iff it is inside the plane of the face where
+/* Type 4 straggler test: is the Voronoi vertex dual to {s,t1,t2,t3} inside the hull?
+ * Convexity: a point is inside the hull iff it is inside the plane of the face where
  * the ray center->point exits (the last plane the ray crosses). The float
  * circumcentre cc only LOCATES candidate exit faces (all faces within a
  * relative band of the minimal crossing t, plus the minimal face's edge
@@ -1769,13 +1769,13 @@ static void nface_geom_free(struct nface_geom *g) { free(g->fno); free(g->fgo); 
  * lp3_feasible_SSS_T -- an inside point is inside EVERY plane, so testing a
  * superset that contains the true exit face is exact in both directions.
  * w4: the 4 weights (NULL unweighted). Returns 1 inside (or on), 0 outside. */
-static int nface_dual_in_bp(const s_convh *ch, const int *fadj,
-                            const struct nface_geom *G, s_point center,
+static int cvx_dual_in_hull(const s_convh *ch, const int *fadj,
+                            const struct cvx_geom *G, s_point center,
                             s_point cc, s_point s, s_point t1, s_point t2, s_point t3,
                             const double *w4)
 {
     s_point d = subtract_points(cc, center);
-    /* Sphere prescreens: bp lies between its inscribed and circumscribed
+    /* Sphere prescreens: the hull lies between its inscribed and circumscribed
      * spheres around the interior center, so these verdicts are certain (with
      * a float safety margin); they kill the many far aux-cap duals cheaply. */
     double d2 = norm_squared(d);
@@ -1821,7 +1821,7 @@ static int nface_dual_in_bp(const s_convh *ch, const int *fadj,
     return 1;
 }
 
-/* Seed patch faces where the line p + t*u (t in [t0,t1]) crosses the bp
+/* Seed patch faces where the line p + t*u (t in [t0,t1]) crosses the hull
  * surface. Float locator over the cached oriented planes; convexity gives the
  * inside interval [max entering t, min exiting t]. Seeds EVERY face tying with
  * an interval end within a float band (a triangulated flat facet stores
@@ -1832,10 +1832,10 @@ static int nface_dual_in_bp(const s_convh *ch, const int *fadj,
  * each seed across its footprint component. Pushes unseen faces onto fqueue
  * (stamp-deduped); *ok is cleared on allocation failure. */
 #define NSL_MAX 8
-static void nface_seed_line(const s_convh *ch, const struct nface_geom *G,
-                            s_point p, s_point u,
-                            double t0, double t1, int fstamp, int *face_stamp,
-                            s_dynarray *fqueue, int *ok)
+static void cvx_seed_line(const s_convh *ch, const struct cvx_geom *G,
+                          s_point p, s_point u,
+                          double t0, double t1, int fstamp, int *face_stamp,
+                          s_dynarray *fqueue, int *ok)
 {
     int Nf = ch->Nf;
     double te = -1e300, tx = 1e300;
@@ -1878,7 +1878,7 @@ static void nface_seed_line(const s_convh *ch, const struct nface_geom *G,
         }
     }
     double lo = te > t0 ? te : t0, hi = tx < t1 ? tx : t1;
-    if (lo > hi) return;                                     /* misses bp in range */
+    if (lo > hi) return;                                     /* misses the hull in range */
     int want_e = ne > 0 && te > t0 && te < t1;
     int want_x = nx > 0 && tx > t0 && tx < t1;
     if (want_x)
@@ -1995,14 +1995,14 @@ static int cvx_coincidences(int s, const s_vlabel *L, int n, const s_points *see
     return nd;
 }
 
-/* bp vertex at the boundary dual cc lying on >= 3 classes cls[0..nc): the float-
- * nearest bp vertex, checked to carry every class. -1 if none. */
-static int cvx_find_vertex(const s_convh *bp, const struct cvx_dom *D, s_point cc,
+/* Hull vertex at the boundary dual cc lying on >= 3 classes cls[0..nc): the float-
+ * nearest hull vertex, checked to carry every class. -1 if none. */
+static int cvx_find_vertex(const s_convh *hull, const struct cvx_dom *D, s_point cc,
                            const int *cls, int nc)
 {
     int best = -1; double bd = 1e300;
-    for (int v = 0; v < bp->points.N; v++) {
-        double d2 = norm_squared(subtract_points(bp->points.p[v], cc));
+    for (int v = 0; v < hull->points.N; v++) {
+        double d2 = norm_squared(subtract_points(hull->points.p[v], cc));
         if (d2 < bd) { bd = d2; best = v; }
     }
     if (best < 0) return -1;
@@ -2014,25 +2014,25 @@ static int cvx_find_vertex(const s_convh *bp, const struct cvx_dom *D, s_point c
     return best;
 }
 
-/* Fill vcells[0..N-1] for the convex bp: one exact piece per cell (piece_comb.h
+/* Fill vcells[0..N-1] for the convex domain hull: one exact piece per cell (piece_comb.h
  * lattice of its labelled vertices). INTERIOR cells (bounded, every dual within
- * the seed's clearance to the bp planes) use their duals; BOUNDARY cells pool
+ * the seed's clearance to the hull planes) use their duals; BOUNDARY cells pool
  * types 1-4 (above): types 1-2 from the global passes, type 4 from the duals,
  * type 3 over the cell's hit-face patch, flooded from its type-1/2 evidence faces
  * and from the faces its Voronoi edges cross. Returns 1 on success, 0 on failure
  * (allocation, degenerate domain, or a failed lattice: printed). */
-static int clip_convex_hull(const s_convh *bp, s_point center, const s_points *real_seeds,
-                            s_scplx *seed_dt, const struct ncvx_cell_adjacency *adj,
-                            s_vcell *vcells)
+static int clip_convex_domain(const s_convh *hull, s_point center, const s_points *real_seeds,
+                              s_scplx *seed_dt, const s_cell_adjacency *adj,
+                              s_vcell *vcells)
 {
     int N = real_seeds->N;
-    int Nf = bp->Nf;
+    int Nf = hull->Nf;
     int rc = 0;
     const double *seed_weights = seed_dt->weights;   /* NULL = unweighted */
 
-    /* Hull seeds (unbounded Voronoi cells): a seed sharing a DT tet with any far
-     * auxiliary point (id >= N). Their cells are bounded only by bp -> boundary. */
-    char *hull_seed = calloc((size_t)(N > 0 ? N : 1), 1);
+    /* Unbounded Voronoi cells: a seed sharing a DT tet with any far auxiliary
+     * point (id >= N). Their cells are bounded only by the hull -> boundary. */
+    char *unbounded = calloc((size_t)(N > 0 ? N : 1), 1);
     s_dynarray pts   = dynarray_initialize(sizeof(s_point), 64);   /* cell candidates */
     s_dynarray labs  = dynarray_initialize(sizeof(s_vlabel), 64);  /* labels aligned with pts */
     s_dynarray cpts  = dynarray_initialize(sizeof(s_point), 64);   /* lattice input (vertices) */
@@ -2040,9 +2040,9 @@ static int clip_convex_hull(const s_convh *bp, s_point center, const s_points *r
     struct cvx_dom D = {0};
     uint8_t *degen = NULL;
     int *cstamp = NULL;
-    /* bp combinatorics + N-face record streams */
-    int *fadj = NULL, *bp_edges = NULL, *vf_off = NULL, *vf_lst = NULL;
-    int  n_bp_edges = 0;
+    /* hull combinatorics + N-face record streams */
+    int *fadj = NULL, *hull_edges = NULL, *vf_off = NULL, *vf_lst = NULL;
+    int  n_hull_edges = 0;
     int *owner = NULL; char *tie = NULL;
     int *p_off = NULL, *p_idx = NULL, *f_off = NULL, *f_idx = NULL;
     int *face_stamp = calloc((size_t)(Nf > 0 ? Nf : 1), sizeof(int));   /* per-face visit stamp */
@@ -2050,17 +2050,17 @@ static int clip_convex_hull(const s_convh *bp, s_point center, const s_points *r
     s_dynarray fqueue = dynarray_initialize(sizeof(int), 64);
     s_dynarray precs  = dynarray_initialize(sizeof(struct cvx_prec), 128);
     s_dynarray frecs  = dynarray_initialize(sizeof(struct cvx_frec), 128);
-    struct nface_geom geom = {0};
-    if (!hull_seed || !pts.items || !labs.items || !cpts.items || !clabs.items || !face_stamp ||
+    struct cvx_geom geom = {0};
+    if (!unbounded || !pts.items || !labs.items || !cpts.items || !clabs.items || !face_stamp ||
         !fqueue.items || !precs.items || !frecs.items ||
-        !build_face_adjacency(bp, &fadj, &bp_edges, &n_bp_edges) ||
-        !build_vertex_faces(bp, &vf_off, &vf_lst) ||
-        !nface_geom_build(bp, center, &geom) ||
+        !build_face_adjacency(hull, &fadj, &hull_edges, &n_hull_edges) ||
+        !build_vertex_faces(hull, &vf_off, &vf_lst) ||
+        !cvx_geom_build(hull, center, &geom) ||
         !(degen = seed_degenerate_flags(seed_dt, real_seeds, seed_weights, N)))
         goto err;
     {
-        int r = cvx_dom_build(bp, center, fadj, bp_edges, n_bp_edges, vf_off, vf_lst, &D);
-        if (r == -1) fprintf(stderr, "clip_convex_hull: degenerate domain (interior point on a face plane)\n");
+        int r = cvx_dom_build(hull, center, fadj, hull_edges, n_hull_edges, vf_off, vf_lst, &D);
+        if (r == -1) fprintf(stderr, "clip_convex_domain: degenerate domain (interior point on a face plane)\n");
         if (r != 1) goto err;
     }
     if (!(cstamp = calloc((size_t)(D.ncls ? D.ncls : 1), sizeof(int)))) goto err;
@@ -2071,16 +2071,16 @@ static int clip_convex_hull(const s_convh *bp, s_point center, const s_points *r
         int has_aux = 0;
         for (int k = 0; k < 4; k++) if (t->vertex_id[k] >= N) { has_aux = 1; break; }
         if (!has_aux) continue;
-        for (int k = 0; k < 4; k++) { int v = t->vertex_id[k]; if (v >= 0 && v < N) hull_seed[v] = 1; }
+        for (int k = 0; k < 4; k++) { int v = t->vertex_id[k]; if (v >= 0 && v < N) unbounded[v] = 1; }
     }
 
-    /* ---- global passes: bp vertices (type 1) + bp-edge walk (type 2) ---- */
-    if (!compute_vertex_owners(&bp->points, real_seeds, seed_dt, adj, N, &owner, &tie))
+    /* ---- global passes: hull vertices (type 1) + hull-edge walk (type 2) ---- */
+    if (!compute_vertex_owners(&hull->points, real_seeds, seed_dt, adj, N, &owner, &tie))
         goto err;
-    for (int v = 0; v < bp->points.N; v++) {
+    for (int v = 0; v < hull->points.N; v++) {
         int m = owner[v];
         if (m < 0 || m >= N) continue;
-        s_point V = bp->points.p[v];
+        s_point V = hull->points.p[v];
         int T[CVX_CLUSTER_MAX], nT = 1, tovf = 0;
         T[0] = m;
         if (tie[v]) {                                    /* every cell containing V */
@@ -2101,14 +2101,14 @@ static int clip_convex_hull(const s_convh *bp, s_point center, const s_points *r
             }
         }
     }
-    for (int e = 0; e < n_bp_edges; e++) {
-        int va = bp_edges[4*e+0], vb = bp_edges[4*e+1];
-        int r = convex_edge_walk(real_seeds, seed_weights, adj, degen, &D, N,
-                                 bp->points.p[va], bp->points.p[vb],
-                                 owner[va], bp_edges[4*e+2], bp_edges[4*e+3], &precs, &frecs);
+    for (int e = 0; e < n_hull_edges; e++) {
+        int va = hull_edges[4*e+0], vb = hull_edges[4*e+1];
+        int r = cvx_edge_walk(real_seeds, seed_weights, adj, degen, &D, N,
+                              hull->points.p[va], hull->points.p[vb],
+                              owner[va], hull_edges[4*e+2], hull_edges[4*e+3], &precs, &frecs);
         if (r == 0) goto err;
         if (r == -1) {
-            fprintf(stderr, "clip_convex_hull: edge-walk anomaly on bp edge %d\n", e);
+            fprintf(stderr, "clip_convex_domain: edge-walk anomaly on hull edge %d\n", e);
             goto err;
         }
     }
@@ -2128,22 +2128,22 @@ static int clip_convex_hull(const s_convh *bp, s_point center, const s_points *r
 
         /* ---- classify INTERIOR / BOUNDARY ----
          * A bounded (non-hull) cell is INTERIOR iff its whole convex Voronoi
-         * cell lies inside bp. Cheap sufficient test: every dual circumradius
+         * cell lies inside the hull. Cheap sufficient test: every dual circumradius
          * (seed->dual distance) is below the seed's clearance to the nearest
-         * bp face plane. The clearance is a lower bound on the true boundary
+         * hull face plane. The clearance is a lower bound on the true boundary
          * distance, so a boundary cell is never classified interior. clear2 is
          * also the boundary branch's dual prescreen. */
-        double clear2 = 1e300;   /* squared clearance to nearest bp face plane */
+        double clear2 = 1e300;   /* squared clearance to nearest hull face plane */
         for (int fi = 0; fi < Nf; fi++) {
-            s_point nrm = bp->fnormals[fi];
-            s_point fp  = bp->points.p[bp->faces[3*fi]];
+            s_point nrm = hull->fnormals[fi];
+            s_point fp  = hull->points.p[hull->faces[3*fi]];
             double g = dot_prod(nrm, subtract_points(fp, s));
             double n2 = norm_squared(nrm);
             if (n2 <= 0) continue;
             double d2 = (g > 0) ? (g * g / n2) : 0.0;
             if (d2 < clear2) clear2 = d2;
         }
-        int boundary = hull_seed[i];
+        int boundary = unbounded[i];
         pts.N = 0; labs.N = 0;
         for (int vi = 0; vi < n_vtx; vi++) {
             int j1 = vv[3*vi], j2 = vv[3*vi+1], j3 = vv[3*vi+2];
@@ -2159,14 +2159,14 @@ static int clip_convex_hull(const s_convh *bp, s_point center, const s_points *r
             double r2 = norm_squared(subtract_points(cc, s));
             int border = r2 >= clear2 * (1.0 - 1e-9);
             if (border) boundary = 1;
-            /* type 4: duals inside bp (exact ray-exit test in the border band) */
-            if (border && !nface_dual_in_bp(bp, fadj, &geom, center, cc, s,
+            /* type 4: duals inside the hull (exact ray-exit test in the border band) */
+            if (border && !cvx_dual_in_hull(hull, fadj, &geom, center, cc, s,
                                             tetc[1], tetc[2], tetc[3], tetc_w_ptr))
                 continue;
             int dc[64], ndc = 0;                         /* domain classes exactly through cc */
             if (border) for (int c = 0; c < D.ncls; c++) {
                 const int *Tc = D.tri + 3 * c;
-                s_point T0 = bp->points.p[Tc[0]], T1 = bp->points.p[Tc[1]], T2 = bp->points.p[Tc[2]];
+                s_point T0 = hull->points.p[Tc[0]], T1 = hull->points.p[Tc[1]], T2 = hull->points.p[Tc[2]];
                 const double *nn = D.nrm + 3 * c;
                 s_point d = subtract_points(cc, T0);
                 double g = nn[0]*d.x + nn[1]*d.y + nn[2]*d.z;
@@ -2182,10 +2182,10 @@ static int clip_convex_hull(const s_convh *bp, s_point center, const s_points *r
                                          T0.x,T0.y,T0.z, T1.x,T1.y,T1.z, T2.x,T2.y,T2.z);
                 if (on == 0 && ndc < 64) dc[ndc++] = c;
             }
-            int dv = ndc >= 3 ? cvx_find_vertex(bp, &D, cc, dc, ndc) : -1;
+            int dv = ndc >= 3 ? cvx_find_vertex(hull, &D, cc, dc, ndc) : -1;
             s_vlabel lb;
             cvx_label_set(&lb, i, (int[]){ j1, j2, j3 }, 3, NULL, &D, dv, dc, ndc);
-            if (degen[i]) vv_cluster_add(&lb, i, j1, j2, j3, real_seeds, seed_weights, nbr, NB);
+            if (degen[i]) vlabel_add_sphere_cluster(&lb, i, j1, j2, j3, real_seeds, seed_weights, nbr, NB);
             cvx_label_finish(&lb, i, real_seeds, &D, 0);  /* >= 4 independent seeds */
             if (!dynarray_push(&pts, &cc) || !dynarray_push(&labs, &lb)) goto err;
         }
@@ -2198,8 +2198,8 @@ static int clip_convex_hull(const s_convh *bp, s_point center, const s_points *r
         }
 
         /* ---- BOUNDARY: types 1+2 records, then type 3 over the hit-face patch.
-         * Patch seeds come from BOTH the cell's surface records (owned bp vertices /
-         * bp-edge crossings) and the faces where its Voronoi edges cross the bp
+         * Patch seeds come from BOTH the cell's surface records (owned hull vertices /
+         * hull-edge crossings) and the faces where its Voronoi edges cross the hull
          * surface -- the footprint of a big cell can have SEVERAL disconnected
          * components (e.g. poking through opposite faces of a thin domain), and
          * every component's polygon corners lie on Voronoi-edge crossings. */
@@ -2239,9 +2239,9 @@ static int clip_convex_hull(const s_convh *bp, s_point center, const s_points *r
                     !circumcentre_tetrahedron_w(e2, e2_wp, &cc2)) continue;
                 if (norm_squared(subtract_points(cc1, s)) < clear2m &&
                     norm_squared(subtract_points(cc2, s)) < clear2m)
-                    continue;                        /* whole edge inside bp */
-                nface_seed_line(bp, &geom, cc1, subtract_points(cc2, cc1), 0.0, 1.0,
-                                fstamp, face_stamp, &fqueue, &seed_ok);
+                    continue;                        /* whole edge inside the hull */
+                cvx_seed_line(hull, &geom, cc1, subtract_points(cc2, cc1), 0.0, 1.0,
+                              fstamp, face_stamp, &fqueue, &seed_ok);
             } else if (c1 >= 0 || c2 >= 0) {         /* half-infinite edge */
                 int a = c1 >= 0 ? c1 : c2;
                 s_point cc1;
@@ -2255,8 +2255,8 @@ static int clip_convex_hull(const s_convh *bp, s_point center, const s_points *r
                 s_point u = cross_prod(subtract_points(t1, s), subtract_points(t2, s));
                 if (dot_prod(u, subtract_points(real_seeds->p[a], s)) > 0)
                     u = (s_point){ .x = -u.x, .y = -u.y, .z = -u.z };
-                nface_seed_line(bp, &geom, cc1, u, 0.0, 1e30,
-                                fstamp, face_stamp, &fqueue, &seed_ok);
+                cvx_seed_line(hull, &geom, cc1, u, 0.0, 1e30,
+                              fstamp, face_stamp, &fqueue, &seed_ok);
             } else {                                 /* full line (tiny N) */
                 s_point u = cross_prod(subtract_points(t1, s), subtract_points(t2, s));
                 s_point n1 = subtract_points(t1, s), n2 = subtract_points(t2, s);
@@ -2265,8 +2265,8 @@ static int clip_convex_hull(const s_convh *bp, s_point center, const s_points *r
                                   0.5*dot_prod(n2,n2) + 0.5*(s_w - wt2), 0.0 }, x[3];
                 if (solve_3x3_ppivot(M, rhs, x) != 3) continue;
                 s_point p0 = { .x = s.x + x[0], .y = s.y + x[1], .z = s.z + x[2] };
-                nface_seed_line(bp, &geom, p0, u, -1e30, 1e30,
-                                fstamp, face_stamp, &fqueue, &seed_ok);
+                cvx_seed_line(hull, &geom, p0, u, -1e30, 1e30,
+                              fstamp, face_stamp, &fqueue, &seed_ok);
             }
         }
         if (!seed_ok) goto err;
@@ -2277,10 +2277,10 @@ static int clip_convex_hull(const s_convh *bp, s_point center, const s_points *r
          * they may truly hit the cell. */
         for (unsigned qh = 0; qh < fqueue.N; qh++) {
             int fi; dynarray_get_value(&fqueue, qh, &fi);
-            s_point fc[3]; convh_get_face(bp, fi, fc);
+            s_point fc[3]; convh_get_face(hull, fi, fc);
             int may = lp3_vcell_maybe_hits_tri(fc, s, real_seeds, seed_weights, s_w, nbr, NB);
-            if (may && !nface_face_crossings(bp, fi, i, real_seeds, seed_weights, ve, n_edge,
-                                             &D, nbr, NB, degen[i], &pts, &labs)) goto err;
+            if (may && !cvx_face_crossings(hull, fi, i, real_seeds, seed_weights, ve, n_edge,
+                                           &D, nbr, NB, degen[i], &pts, &labs)) goto err;
             if (!may && qh >= n_seed_faces) continue;
             for (int k = 0; k < 3; k++) {
                 int g = fadj[3*fi + k];
@@ -2315,12 +2315,12 @@ static int clip_convex_hull(const s_convh *bp, s_point center, const s_points *r
     }
     rc = 1;
 err:
-    nface_geom_free(&geom);
+    cvx_geom_free(&geom);
     cvx_dom_free(&D);
     free(degen); free(cstamp);
     dynarray_free(&labs); dynarray_free(&cpts); dynarray_free(&clabs);
-    free(hull_seed); free(fadj); free(face_stamp);
-    free(bp_edges); free(vf_off); free(vf_lst);
+    free(unbounded); free(fadj); free(face_stamp);
+    free(hull_edges); free(vf_off); free(vf_lst);
     free(owner); free(tie);
     free(p_off); free(p_idx); free(f_off); free(f_idx);
     dynarray_free(&pts); dynarray_free(&fqueue);
@@ -2336,10 +2336,10 @@ static inline int face_is_domain_boundary(const s_ncell *nc, int f)
     return !nc->opposite[f] || !nc->opposite[f]->interior;
 }
 
-/* ====================== Orphan-merge post-pass ============================
+/* =================== Stray-component merge post-pass =======================
  * A non-convex domain can leave a Voronoi cell as
- * several disconnected pieces (an "orphan" across a concavity). This pass
- * reassigns every orphan to a neighbouring seed so that each seed owns exactly
+ * several disconnected pieces (a stray component across a concavity). This pass
+ * reassigns every stray component to a neighbouring seed so that each seed owns exactly
  * one spatially-connected region, re-extracted as a single closed trimesh with
  * volume conserved. It reads the per-cell piece accumulators `pcs`, surface
  * accumulators `surf`, and the triangle-range map `piece_tri_off` built during
@@ -2348,24 +2348,24 @@ static inline int face_is_domain_boundary(const s_ncell *nc, int f)
  * frees the emptied pcs[] buffers with dynarray_free). On failure vcells is
  * left zeroed and the pieces stay owned by pcs[] (caller frees them). */
 
-static int  mo_find(int *p, int x) { while (p[x] != x) { p[x] = p[p[x]]; x = p[x]; } return x; }
-static void mo_union(int *p, int a, int b)
+static int  ms_find(int *p, int x) { while (p[x] != x) { p[x] = p[p[x]]; x = p[x]; } return x; }
+static void ms_union(int *p, int a, int b)
 {
-    a = mo_find(p, a); b = mo_find(p, b);
+    a = ms_find(p, a); b = ms_find(p, b);
     if (a != b) { if (a < b) p[b] = a; else p[a] = b; }
 }
 
-typedef struct { int cell; int comp; int is_seed; double volume; } s_mo_node;
-typedef struct { int u, v; double w; } s_mo_edge;
-typedef struct { double w; int owner; int o; int r; } s_mo_heap;
+typedef struct { int cell; int comp; int is_seed; double volume; } s_ms_node;
+typedef struct { int u, v; double w; } s_ms_edge;
+typedef struct { double w; int owner; int o; int r; } s_ms_heap;
 
 /* (plane, slot) record: per-cell PK_FACE adjacency grouping (piece components). */
-typedef struct { s_pkey plane; int piece; } s_mo_fr;   /* piece = slot index */
-/* Per-cell piece slot (filled by clip_domain): surface range start + hull index. */
-typedef struct { int off; int hull; double vol; } s_mo_slot;
-static int mo_fr_cmp(const void *A, const void *B)
+typedef struct { s_pkey plane; int piece; } s_ms_fr;   /* piece = slot index */
+/* Per-cell piece slot (filled by clip_cdt_domain): surface range start + piece index. */
+typedef struct { int off; int piece; double vol; } s_piece_slot;
+static int ms_fr_cmp(const void *A, const void *B)
 {
-    const s_mo_fr *a = (const s_mo_fr *)A, *b = (const s_mo_fr *)B;
+    const s_ms_fr *a = (const s_ms_fr *)A, *b = (const s_ms_fr *)B;
     int c = memcmp(&a->plane, &b->plane, sizeof(s_pkey));
     return c ? c : (a->piece - b->piece);
 }
@@ -2376,10 +2376,10 @@ static int mo_fr_cmp(const void *A, const void *B)
  * Matching at edge level (not just plane level) is location-specific, so two
  * disjoint patches of one bisector plane -- which occur in a non-convex domain --
  * are never cross-linked (which would merge geodesically-far regions). */
-typedef struct { s_pkey plane; s_vkey lo, hi; int node, sign; double len; } s_mo_er;
-static int mo_er_cmp(const void *A, const void *B)
+typedef struct { s_pkey plane; s_vkey lo, hi; int node, sign; double len; } s_ms_er;
+static int ms_er_cmp(const void *A, const void *B)
 {
-    const s_mo_er *a = (const s_mo_er *)A, *b = (const s_mo_er *)B;
+    const s_ms_er *a = (const s_ms_er *)A, *b = (const s_ms_er *)B;
     int c = memcmp(&a->plane, &b->plane, sizeof(s_pkey));
     if (c) return c;
     c = memcmp(&a->lo, &b->lo, sizeof(s_vkey));
@@ -2387,42 +2387,42 @@ static int mo_er_cmp(const void *A, const void *B)
     return memcmp(&a->hi, &b->hi, sizeof(s_vkey));
 }
 /* Dedup key for the final undirected node-node edges. */
-static int mo_edge_cmp(const void *A, const void *B)
+static int ms_edge_cmp(const void *A, const void *B)
 {
-    const s_mo_edge *a = (const s_mo_edge *)A, *b = (const s_mo_edge *)B;
+    const s_ms_edge *a = (const s_ms_edge *)A, *b = (const s_ms_edge *)B;
     if (a->u != b->u) return a->u - b->u;
     return a->v - b->v;
 }
 
-/* Max priority by (w desc, owner seed asc, orphan node asc): a<b means a is
+/* Max priority by (w desc, owner seed asc, stray node asc): a<b means a is
  * LOWER priority (pops later). Deterministic tie-break for reproducibility. */
-static int mo_heap_lower(s_mo_heap a, s_mo_heap b)
+static int ms_heap_lower(s_ms_heap a, s_ms_heap b)
 {
     if (a.w != b.w)         return a.w < b.w;
     if (a.owner != b.owner) return a.owner > b.owner;
     return a.o > b.o;
 }
-static void mo_heap_push(s_mo_heap *h, int *n, s_mo_heap e)
+static void ms_heap_push(s_ms_heap *h, int *n, s_ms_heap e)
 {
     int i = (*n)++;
     h[i] = e;
     while (i > 0) {
         int par = (i - 1) / 2;
-        if (mo_heap_lower(h[par], h[i])) { s_mo_heap t = h[par]; h[par] = h[i]; h[i] = t; i = par; }
+        if (ms_heap_lower(h[par], h[i])) { s_ms_heap t = h[par]; h[par] = h[i]; h[i] = t; i = par; }
         else break;
     }
 }
-static s_mo_heap mo_heap_pop(s_mo_heap *h, int *n)
+static s_ms_heap ms_heap_pop(s_ms_heap *h, int *n)
 {
-    s_mo_heap top = h[0];
+    s_ms_heap top = h[0];
     h[0] = h[--(*n)];
     int i = 0;
     for (;;) {
         int l = 2*i+1, r = 2*i+2, b = i;
-        if (l < *n && mo_heap_lower(h[b], h[l])) b = l;
-        if (r < *n && mo_heap_lower(h[b], h[r])) b = r;
+        if (l < *n && ms_heap_lower(h[b], h[l])) b = l;
+        if (r < *n && ms_heap_lower(h[b], h[r])) b = r;
         if (b == i) break;
-        s_mo_heap t = h[b]; h[b] = h[i]; h[i] = t; i = b;
+        s_ms_heap t = h[b]; h[b] = h[i]; h[i] = t; i = b;
     }
     return top;
 }
@@ -2434,27 +2434,27 @@ static s_mo_heap mo_heap_pop(s_mo_heap *h, int *n)
  *    polygon, not split per tet, so triangle twins do not exist);
  *  - otherwise the twin: (j, plane, sorted corner keys) -> owner. Two boundary
  *    cells are clipped against the same tets, so their facets conform. */
-typedef struct { int32_t cell; s_pkey plane; } s_mo_cpkey;               /* all int32 */
-static size_t mo_cp_hash(const void *k)
+typedef struct { int32_t cell; s_pkey plane; } s_ms_cpkey;               /* all int32 */
+static size_t ms_cp_hash(const void *k)
 {
     const unsigned char *p = (const unsigned char *)k;
     size_t h = 1469598103934665603ULL;
-    for (size_t i = 0; i < sizeof(s_mo_cpkey); i++) { h ^= p[i]; h *= 1099511628211ULL; }
+    for (size_t i = 0; i < sizeof(s_ms_cpkey); i++) { h ^= p[i]; h *= 1099511628211ULL; }
     return h;
 }
-static bool mo_cp_equals(const void *a, const void *b) { return memcmp(a, b, sizeof(s_mo_cpkey)) == 0; }
-typedef struct { int32_t cell; s_pkey plane; s_vkey v[3]; } s_mo_twkey;   /* all int32 */
-static size_t mo_tw_hash(const void *k)
+static bool ms_cp_equals(const void *a, const void *b) { return memcmp(a, b, sizeof(s_ms_cpkey)) == 0; }
+typedef struct { int32_t cell; s_pkey plane; s_vkey v[3]; } s_ms_twkey;   /* all int32 */
+static size_t ms_tw_hash(const void *k)
 {
     const unsigned char *p = (const unsigned char *)k;
     size_t h = 1469598103934665603ULL;
-    for (size_t i = 0; i < sizeof(s_mo_twkey); i++) { h ^= p[i]; h *= 1099511628211ULL; }
+    for (size_t i = 0; i < sizeof(s_ms_twkey); i++) { h ^= p[i]; h *= 1099511628211ULL; }
     return h;
 }
-static bool mo_tw_equals(const void *a, const void *b) { return memcmp(a, b, sizeof(s_mo_twkey)) == 0; }
-static s_mo_twkey mo_tw_key(int cell, const s_surf_tri *tr)
+static bool ms_tw_equals(const void *a, const void *b) { return memcmp(a, b, sizeof(s_ms_twkey)) == 0; }
+static s_ms_twkey ms_tw_key(int cell, const s_surf_tri *tr)
 {
-    s_mo_twkey k;
+    s_ms_twkey k;
     memset(&k, 0, sizeof k);
     k.cell = cell; k.plane = tr->plane;
     s_vkey v[3] = { tr->v[0].key, tr->v[1].key, tr->v[2].key };
@@ -2465,16 +2465,16 @@ static s_mo_twkey mo_tw_key(int cell, const s_surf_tri *tr)
     return k;
 }
 
-static int merge_orphans_pass(const s_points *real_seeds,
-                              int N, s_dynarray *surf, s_dynarray *pcs,
-                              s_dynarray *piece_tri_off, s_vcell *vcells)
+static int merge_stray_components(const s_points *real_seeds,
+                                  int N, s_dynarray *surf, s_dynarray *pcs,
+                                  s_dynarray *piece_tri_off, s_vcell *vcells)
 {
     int rc = 0;
 
     for (int i = 0; i < N; i++) { vcells[i] = (s_vcell){0}; vcells[i].seed_id = i; }
 
     /* ---- per-cell piece components (union-find over PK_FACE walls) ---- */
-    s_mo_node *nodes      = NULL;                               /* freed once, in cleanup     */
+    s_ms_node *nodes      = NULL;                               /* freed once, in cleanup     */
     int      **piece_comp = calloc((size_t)N, sizeof(int *));   /* [i][p] -> local comp id  */
     int       *ncomp      = calloc((size_t)N, sizeof(int));     /* components per cell        */
     int       *seed_comp  = calloc((size_t)N, sizeof(int));     /* the seed-owning component  */
@@ -2485,7 +2485,7 @@ static int merge_orphans_pass(const s_points *real_seeds,
         int np = (int)piece_tri_off[i].N - 1;                  /* slots */
         if (np <= 0) { ncomp[i] = 0; seed_comp[i] = -1; continue; }
         const s_convh *pieces = (const s_convh *)pcs[i].items;
-        const s_mo_slot *sl = (const s_mo_slot *)piece_tri_off[i].items;   /* np+1 */
+        const s_piece_slot *sl = (const s_piece_slot *)piece_tri_off[i].items;   /* np+1 */
         int *par = malloc((size_t)np * sizeof(int));
         piece_comp[i] = malloc((size_t)np * sizeof(int));
         if (!par || !piece_comp[i]) { free(par); goto cleanup; }
@@ -2493,20 +2493,20 @@ static int merge_orphans_pass(const s_points *real_seeds,
 
         /* Gather (PK_FACE plane, piece) records, sort, union pieces sharing a plane. */
         size_t nt = surf[i].N;
-        s_mo_fr *fr = malloc((nt ? nt : 1) * sizeof(s_mo_fr));
+        s_ms_fr *fr = malloc((nt ? nt : 1) * sizeof(s_ms_fr));
         if (!fr) { free(par); goto cleanup; }
         int nfr = 0, p = 0;
         for (size_t t = 0; t < nt; t++) {
             while (p + 1 < np && (int)t >= sl[p + 1].off) p++;   /* slot owning triangle t */
             const s_surf_tri *tr = (const s_surf_tri *)dynarray_get_ptr_c(&surf[i], t);
-            if (tr->plane.tag == PK_FACE) fr[nfr++] = (s_mo_fr){ tr->plane, p };
+            if (tr->plane.tag == PK_FACE) fr[nfr++] = (s_ms_fr){ tr->plane, p };
         }
-        qsort(fr, (size_t)nfr, sizeof(s_mo_fr), mo_fr_cmp);
+        qsort(fr, (size_t)nfr, sizeof(s_ms_fr), ms_fr_cmp);
         for (int a = 0; a < nfr; ) {
             int b = a + 1;
             while (b < nfr && memcmp(&fr[b].plane, &fr[a].plane, sizeof(s_pkey)) == 0) b++;
             for (int k = a + 1; k < b; k++)          /* union all distinct pieces on this plane */
-                if (fr[k].piece != fr[a].piece) mo_union(par, fr[a].piece, fr[k].piece);
+                if (fr[k].piece != fr[a].piece) ms_union(par, fr[a].piece, fr[k].piece);
             a = b;
         }
         free(fr);
@@ -2517,7 +2517,7 @@ static int merge_orphans_pass(const s_points *real_seeds,
         for (int q = 0; q < np; q++) root2comp[q] = -1;
         int nc = 0;
         for (int q = 0; q < np; q++) {
-            int r = mo_find(par, q);
+            int r = ms_find(par, q);
             if (root2comp[r] < 0) root2comp[r] = nc++;
             piece_comp[i][q] = root2comp[r];
         }
@@ -2529,8 +2529,8 @@ static int merge_orphans_pass(const s_points *real_seeds,
         int sp = -1, sp_bdy = -1, sp_big = 0;
         double big = -1.0;
         for (int q = 0; q < np; q++) {
-            if (sl[q].hull < 0) continue;
-            const s_convh *pq = &pieces[sl[q].hull];
+            if (sl[q].piece < 0) continue;
+            const s_convh *pq = &pieces[sl[q].piece];
             e_geom_test tp = test_point_in_convhull(pq, real_seeds->p[i], 0.0);
             if (tp == TEST_IN) { sp = q; break; }
             if (tp == TEST_BOUNDARY && sp_bdy < 0) sp_bdy = q;
@@ -2538,18 +2538,18 @@ static int merge_orphans_pass(const s_points *real_seeds,
             if (v > big) { big = v; sp_big = q; }
         }
         if (sp < 0) sp = (sp_bdy >= 0) ? sp_bdy : sp_big;
-        if (sp < 0) { fprintf(stderr, "merge_orphans: cell %d seed in no piece\n", i); sp = 0; }
+        if (sp < 0) { fprintf(stderr, "merge_stray_components: cell %d seed in no piece\n", i); sp = 0; }
         seed_comp[i] = piece_comp[i][sp];
     }
     for (int i = 0; i < N; i++) node_off[i + 1] = node_off[i] + ncomp[i];
     int Nnode = node_off[N];
 
-    nodes = calloc((size_t)(Nnode ? Nnode : 1), sizeof(s_mo_node));
+    nodes = calloc((size_t)(Nnode ? Nnode : 1), sizeof(s_ms_node));
     if (!nodes) goto cleanup;
     for (int i = 0; i < N; i++) {
         int np = (int)piece_tri_off[i].N - 1;
         const s_convh *pieces = (const s_convh *)pcs[i].items;
-        const s_mo_slot *sl = (const s_mo_slot *)piece_tri_off[i].items;
+        const s_piece_slot *sl = (const s_piece_slot *)piece_tri_off[i].items;
         for (int c = 0; c < ncomp[i]; c++) {
             int nd = node_off[i] + c;
             nodes[nd].cell = i; nodes[nd].comp = c;
@@ -2557,20 +2557,20 @@ static int merge_orphans_pass(const s_points *real_seeds,
             nodes[nd].volume = 0.0;
         }
         for (int q = 0; q < np; q++)
-            if (sl[q].hull >= 0)
-                nodes[node_off[i] + piece_comp[i][q]].volume += volume_convhull(&pieces[sl[q].hull]);
+            if (sl[q].piece >= 0)
+                nodes[node_off[i] + piece_comp[i][q]].volume += volume_convhull(&pieces[sl[q].piece]);
     }
 
     /* ---- component-adjacency graph from shared bisector edges ---- */
     size_t ner_max = 0;
     for (int i = 0; i < N; i++) ner_max += 3 * surf[i].N;   /* 3 directed edges / triangle */
-    s_mo_er *er = malloc((ner_max ? ner_max : 1) * sizeof(s_mo_er));
+    s_ms_er *er = malloc((ner_max ? ner_max : 1) * sizeof(s_ms_er));
     if (!er) goto cleanup;
     int ner = 0;
     for (int i = 0; i < N; i++) {
         int np = (int)piece_tri_off[i].N - 1;
         if (np <= 0) continue;
-        const s_mo_slot *sl = (const s_mo_slot *)piece_tri_off[i].items;
+        const s_piece_slot *sl = (const s_piece_slot *)piece_tri_off[i].items;
         size_t nt = surf[i].N;
         int p = 0;
         for (size_t t = 0; t < nt; t++) {
@@ -2582,7 +2582,7 @@ static int merge_orphans_pass(const s_points *real_seeds,
                 s_vkey va = tr->v[k].key, vb = tr->v[(k + 1) % 3].key;
                 int cmp = sv_vkey_cmp(va, vb);
                 if (cmp == 0) continue;                    /* degenerate edge */
-                s_mo_er e;
+                s_ms_er e;
                 e.plane = tr->plane;
                 e.lo = cmp < 0 ? va : vb;
                 e.hi = cmp < 0 ? vb : va;
@@ -2593,23 +2593,23 @@ static int merge_orphans_pass(const s_points *real_seeds,
             }
         }
     }
-    qsort(er, (size_t)ner, sizeof(s_mo_er), mo_er_cmp);
+    qsort(er, (size_t)ner, sizeof(s_ms_er), ms_er_cmp);
 
     /* Within each (plane, undirected-edge) group, a +1 record and a -1 record
      * from DIFFERENT cells are the two sides of a real shared boundary edge ->
      * an interface between their components. Emit one raw edge per such pair
      * (weight += shared edge length). Internal triangulation diagonals appear as
      * a +1/-1 pair from the SAME cell and are correctly ignored. */
-    s_dynarray raw = dynarray_initialize(sizeof(s_mo_edge), 64);
+    s_dynarray raw = dynarray_initialize(sizeof(s_ms_edge), 64);
     if (!raw.items) { free(er); goto cleanup; }
     for (int a = 0; a < ner; ) {
         int b = a + 1;
-        while (b < ner && mo_er_cmp(&er[a], &er[b]) == 0) b++;
+        while (b < ner && ms_er_cmp(&er[a], &er[b]) == 0) b++;
         for (int x = a; x < b; x++) for (int y = a; y < b; y++) {
             if (er[x].sign <= 0 || er[y].sign >= 0) continue;   /* x is +1, y is -1 */
             if (nodes[er[x].node].cell == nodes[er[y].node].cell) continue;
             int u = er[x].node, v = er[y].node;
-            s_mo_edge ed = { u < v ? u : v, u < v ? v : u, er[x].len };
+            s_ms_edge ed = { u < v ? u : v, u < v ? v : u, er[x].len };
             if (!dynarray_push(&raw, &ed)) { free(er); dynarray_free(&raw); goto cleanup; }
         }
         a = b;
@@ -2617,17 +2617,17 @@ static int merge_orphans_pass(const s_points *real_seeds,
     free(er);
 
     /* Dedup raw edges by node pair, summing weights (interface perimeter). */
-    qsort(raw.items, raw.N, sizeof(s_mo_edge), mo_edge_cmp);
-    s_dynarray edges = dynarray_initialize(sizeof(s_mo_edge), 64);
+    qsort(raw.items, raw.N, sizeof(s_ms_edge), ms_edge_cmp);
+    s_dynarray edges = dynarray_initialize(sizeof(s_ms_edge), 64);
     if (!edges.items) { dynarray_free(&raw); goto cleanup; }
     for (unsigned a = 0; a < raw.N; ) {
-        s_mo_edge *e0 = (s_mo_edge *)dynarray_get_ptr(&raw, a);
+        s_ms_edge *e0 = (s_ms_edge *)dynarray_get_ptr(&raw, a);
         double w = 0;
         unsigned b = a;
-        while (b < raw.N && mo_edge_cmp(dynarray_get_ptr(&raw, b), e0) == 0) {
-            w += ((s_mo_edge *)dynarray_get_ptr(&raw, b))->w; b++;
+        while (b < raw.N && ms_edge_cmp(dynarray_get_ptr(&raw, b), e0) == 0) {
+            w += ((s_ms_edge *)dynarray_get_ptr(&raw, b))->w; b++;
         }
-        s_mo_edge ed = { e0->u, e0->v, w };
+        s_ms_edge ed = { e0->u, e0->v, w };
         if (!dynarray_push(&edges, &ed)) { dynarray_free(&raw); dynarray_free(&edges); goto cleanup; }
         a = b;
     }
@@ -2635,7 +2635,7 @@ static int merge_orphans_pass(const s_points *real_seeds,
 
     /* CSR adjacency over nodes. */
     int Nedge = (int)edges.N;
-    const s_mo_edge *ea = (const s_mo_edge *)edges.items;
+    const s_ms_edge *ea = (const s_ms_edge *)edges.items;
     int    *adj_off = calloc((size_t)Nnode + 1, sizeof(int));
     int    *adj_nbr = malloc((size_t)(2 * Nedge ? 2 * Nedge : 1) * sizeof(int));
     double *adj_w   = malloc((size_t)(2 * Nedge ? 2 * Nedge : 1) * sizeof(double));
@@ -2655,7 +2655,7 @@ static int merge_orphans_pass(const s_points *real_seeds,
 
     /* ---- priority flood (watershed) ---- */
     int *label = malloc((size_t)(Nnode ? Nnode : 1) * sizeof(int));
-    s_mo_heap *heap = malloc((size_t)(2 * Nedge + 1) * sizeof(s_mo_heap));
+    s_ms_heap *heap = malloc((size_t)(2 * Nedge + 1) * sizeof(s_ms_heap));
     if (!label || !heap) { free(adj_off); free(adj_nbr); free(adj_w); free(label); free(heap); goto cleanup; }
     for (int nd = 0; nd < Nnode; nd++) label[nd] = nodes[nd].is_seed ? nodes[nd].cell : -1;
     int hn = 0;
@@ -2663,19 +2663,19 @@ static int merge_orphans_pass(const s_points *real_seeds,
         if (label[nd] < 0) continue;
         for (int k = adj_off[nd]; k < adj_off[nd + 1]; k++)
             if (label[adj_nbr[k]] < 0)
-                mo_heap_push(heap, &hn, (s_mo_heap){ adj_w[k], label[nd], adj_nbr[k], nd });
+                ms_heap_push(heap, &hn, (s_ms_heap){ adj_w[k], label[nd], adj_nbr[k], nd });
     }
     while (hn > 0) {
-        s_mo_heap top = mo_heap_pop(heap, &hn);
+        s_ms_heap top = ms_heap_pop(heap, &hn);
         if (label[top.o] >= 0) continue;
         label[top.o] = top.owner;
         for (int k = adj_off[top.o]; k < adj_off[top.o + 1]; k++)
             if (label[adj_nbr[k]] < 0)
-                mo_heap_push(heap, &hn, (s_mo_heap){ adj_w[k], top.owner, adj_nbr[k], top.o });
+                ms_heap_push(heap, &hn, (s_ms_heap){ adj_w[k], top.owner, adj_nbr[k], top.o });
     }
     for (int nd = 0; nd < Nnode; nd++)
         if (label[nd] < 0) {
-            fprintf(stderr, "merge_orphans: node %d (cell %d) unreachable; keeping own seed\n",
+            fprintf(stderr, "merge_stray_components: node %d (cell %d) unreachable; keeping own seed\n",
                     nd, nodes[nd].cell);
             label[nd] = nodes[nd].cell;
         }
@@ -2702,22 +2702,22 @@ static int merge_orphans_pass(const s_points *real_seeds,
         for (size_t t = 0; t < surf[i].N; t++)
             if (((const s_surf_tri *)dynarray_get_ptr_c(&surf[i], t))->plane.tag == PK_BIS) n_bis++;
     s_hash_table tw, cp;
-    int tw_ok = hash_init(&tw, sizeof(s_mo_twkey), sizeof(int), 2 * n_bis + 1, n_bis + 1,
-                          mo_tw_hash, mo_tw_equals, NULL);
-    int cp_ok = hash_init(&cp, sizeof(s_mo_cpkey), sizeof(int), 2 * n_bis + 1, n_bis + 1,
-                          mo_cp_hash, mo_cp_equals, NULL);
+    int tw_ok = hash_init(&tw, sizeof(s_ms_twkey), sizeof(int), 2 * n_bis + 1, n_bis + 1,
+                          ms_tw_hash, ms_tw_equals, NULL);
+    int cp_ok = hash_init(&cp, sizeof(s_ms_cpkey), sizeof(int), 2 * n_bis + 1, n_bis + 1,
+                          ms_cp_hash, ms_cp_equals, NULL);
     int passA_ok = tw_ok && cp_ok;
     for (int i = 0; i < N && passA_ok; i++) {
         int np = (int)piece_tri_off[i].N - 1;
-        const s_mo_slot *sl = (const s_mo_slot *)piece_tri_off[i].items;
+        const s_piece_slot *sl = (const s_piece_slot *)piece_tri_off[i].items;
         for (int q = 0; q < np && passA_ok; q++) {
             int s = label[node_off[i] + piece_comp[i][q]];
             for (int t = sl[q].off; t < sl[q + 1].off; t++) {
                 const s_surf_tri *tr = (const s_surf_tri *)dynarray_get_ptr_c(&surf[i], (size_t)t);
                 if (tr->plane.tag != PK_BIS) continue;
-                s_mo_twkey k = mo_tw_key(i, tr);
+                s_ms_twkey k = ms_tw_key(i, tr);
                 int *o = (int *)hash_get_or_create(&tw, &k);
-                s_mo_cpkey kc = { i, tr->plane };
+                s_ms_cpkey kc = { i, tr->plane };
                 int *oc = (int *)hash_get_or_create(&cp, &kc);
                 if (!o || !oc) { passA_ok = 0; break; }
                 *o = s + 1;                                   /* 0 = unset */
@@ -2730,10 +2730,10 @@ static int merge_orphans_pass(const s_points *real_seeds,
     /* Pass A: tally owned pieces/volume and concatenate owned triangles per seed. */
     for (int i = 0; i < N && passA_ok; i++) {
         int np = (int)piece_tri_off[i].N - 1;
-        const s_mo_slot *sl = (const s_mo_slot *)piece_tri_off[i].items;
+        const s_piece_slot *sl = (const s_piece_slot *)piece_tri_off[i].items;
         for (int q = 0; q < np && passA_ok; q++) {
             int s = label[node_off[i] + piece_comp[i][q]];
-            if (sl[q].hull >= 0) {
+            if (sl[q].piece >= 0) {
                 own_n[s]++;
                 own_v[s] += sl[q].vol;
             }
@@ -2741,14 +2741,14 @@ static int merge_orphans_pass(const s_points *real_seeds,
                 s_surf_tri tr = *(const s_surf_tri *)dynarray_get_ptr_c(&surf[i], (size_t)t);
                 if (tr.plane.tag == PK_BIS) {
                     int j = tr.plane.a == i ? tr.plane.b : tr.plane.a;
-                    s_mo_cpkey kc = { j, tr.plane };
+                    s_ms_cpkey kc = { j, tr.plane };
                     const int *o = (const int *)hash_get(&cp, &kc);
                     if (!o || *o <= 0) {
-                        s_mo_twkey k = mo_tw_key(j, &tr);
+                        s_ms_twkey k = ms_tw_key(j, &tr);
                         o = (const int *)hash_get(&tw, &k);
                     }
                     if (!o || *o <= 0) {
-                        fprintf(stderr, "vdiagram_from_seeds: merge_orphans: bisector triangle of cell %d "
+                        fprintf(stderr, "vdiagram_from_seeds: merge_stray_components: bisector triangle of cell %d "
                                         "has no twin in cell %d; no diagram returned\n", i, j);
                         passA_ok = 0; break;
                     }
@@ -2783,11 +2783,11 @@ static int merge_orphans_pass(const s_points *real_seeds,
             for (int i = 0; i < N; i++) {
                 int np = (int)piece_tri_off[i].N - 1;
                 s_convh *pieces = (s_convh *)pcs[i].items;
-                const s_mo_slot *sl = (const s_mo_slot *)piece_tri_off[i].items;
+                const s_piece_slot *sl = (const s_piece_slot *)piece_tri_off[i].items;
                 for (int q = 0; q < np; q++) {
-                    if (sl[q].hull < 0) continue;
+                    if (sl[q].piece < 0) continue;
                     int s = label[node_off[i] + piece_comp[i][q]];
-                    newp[s][cur[s]++] = pieces[sl[q].hull];   /* move (shallow): pcs no longer owns it */
+                    newp[s][cur[s]++] = pieces[sl[q].piece];   /* move (shallow): pcs no longer owns it */
                 }
             }
             for (int s = 0; s < N; s++) {
@@ -2825,9 +2825,9 @@ cleanup:
  * the public piece, its outward facet triangles in surf_i, its volume in *vol_i.
  * An exactly non-flat piece whose float volume is <= 0 (sub-ulp sliver) is kept
  * with volume 0, so pieces and surface always describe the same set. slots_i
- * (nullable, merge_orphans) records the piece's triangle range. Returns 1 kept,
+ * (nullable, merge_strays) records the piece's triangle range. Returns 1 kept,
  * 0 flat (nothing kept), -1 error (message printed for a failed lattice). */
-static int keep_lattice_piece(const s_pcomb *pc, const struct ncvx_cellbuf *cb, int i,
+static int keep_lattice_piece(const s_pcomb *pc, const struct clip_cellbuf *cb, int i,
                               const int *tet_vids, unsigned bmask,
                               s_dynarray *surf_i, s_dynarray *pcs_i,
                               s_dynarray *slots_i, double *vol_i)
@@ -2839,7 +2839,7 @@ static int keep_lattice_piece(const s_pcomb *pc, const struct ncvx_cellbuf *cb, 
     if (!pcomb_to_convh(pc, (const s_point *)cb->pts.items, &piece)) return -1;
     double v = pc->volume > 0.0 ? pc->volume : 0.0;
     if (slots_i) {
-        s_mo_slot sl = { (int)surf_i->N, (int)pcs_i->N, v };
+        s_piece_slot sl = { (int)surf_i->N, (int)pcs_i->N, v };
         if (!dynarray_push(slots_i, &sl)) { free_convhull(&piece); return -1; }
     }
     if (!pcomb_emit(pc, (const s_point *)cb->pts.items, (const s_vlabel *)cb->cand.items,
@@ -2856,10 +2856,10 @@ static int keep_lattice_piece(const s_pcomb *pc, const struct ncvx_cellbuf *cb, 
  * per-cell accumulators. Fills vcells[0..N-1]. No AABBs, no candidate lists.
  * The domain CDT may be interior-only or flagged (exterior pockets are skipped).
  * Returns 1 on success, 0 on allocation error. */
-static int clip_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
-                       s_scplx *seed_dt, const struct ncvx_cell_adjacency *adj,
-                       bool merge_orphans,
-                       s_vcell *vcells)
+static int clip_cdt_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
+                           s_scplx *seed_dt, const s_cell_adjacency *adj,
+                           bool merge_strays,
+                           s_vcell *vcells)
 {
     int N = real_seeds->N;
     const double *seed_weights = seed_dt->weights;        /* NULL = unweighted */
@@ -2869,21 +2869,21 @@ static int clip_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
     char *cellkind = NULL;                                /* 0 interior, 1 boundary */
     s_dynarray *pcs   = calloc((size_t)N, sizeof(s_dynarray));
     s_dynarray *surf  = calloc((size_t)N, sizeof(s_dynarray));
-    /* merge_orphans: per-cell s_mo_slot array. One slot per piece that
+    /* merge_strays: per-cell s_piece_slot array. One slot per piece that
      * has a hull (pcs) and/or exact surface triangles (the two can differ at
      * sub-ulp features); slot p's triangles are [off[p], off[p+1]) in surf[i],
      * its hull is pcs[i][hull] (-1 none). A final {surf[i].N, -1} closes it. */
-    s_dynarray *piece_tri_off = merge_orphans ? calloc((size_t)N, sizeof(s_dynarray)) : NULL;
+    s_dynarray *piece_tri_off = merge_strays ? calloc((size_t)N, sizeof(s_dynarray)) : NULL;
     double     *vol   = calloc((size_t)N, sizeof(double));
     int        *stamp = calloc((size_t)N, sizeof(int));   /* per-cell visit stamp */
     s_dynarray  queue = dynarray_initialize(sizeof(int), 64);
-    struct ncvx_cellbuf cb = NCVX_CELLBUF_INIT;
-    if (!pcs || !surf || (merge_orphans && !piece_tri_off) ||
+    struct clip_cellbuf cb = NCVX_CELLBUF_INIT;
+    if (!pcs || !surf || (merge_strays && !piece_tri_off) ||
         !vol || !stamp || !queue.items) goto err_early;
     for (int i = 0; i < N; i++) {
         pcs[i]  = dynarray_initialize(sizeof(s_convh), 2);
         surf[i] = dynarray_initialize(sizeof(s_surf_tri), 8);
-        if (merge_orphans) piece_tri_off[i] = dynarray_initialize(sizeof(s_mo_slot), 4);
+        if (merge_strays) piece_tri_off[i] = dynarray_initialize(sizeof(s_piece_slot), 4);
     }
 
     if (!compute_vertex_owners(&domain->cdt->points, real_seeds, seed_dt, adj, N,
@@ -3028,12 +3028,12 @@ static int clip_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
                 const int *ve = n_edge ? adj->edge + 4 * adj->edge_off[i] : NULL;
                 int *rv = resolved ? resolved + adj->vtx_off[i] : NULL;
                 s_pcomb pc;
-                int r = clip_vcell_clip_tet_lp(i, real_seeds, seed_weights, adj, vv, n_vtx, ve, n_edge,
-                                               tv, nc->vertex_id, owner, tie, rv, tet_stamp, &pc, &cb);
+                int r = clip_cell_tet(i, real_seeds, seed_weights, adj, vv, n_vtx, ve, n_edge,
+                                      tv, nc->vertex_id, owner, tie, rv, tet_stamp, &pc, &cb);
                 unsigned bm = 0;
                 for (int f = 0; f < 4; f++) if (face_is_domain_boundary(nc, f)) bm |= 1u << f;
                 int k = r == 1 ? keep_lattice_piece(&pc, &cb, i, nc->vertex_id, bm, &surf[i], &pcs[i],
-                                                    merge_orphans ? &piece_tri_off[i] : NULL, &vol[i])
+                                                    merge_strays ? &piece_tri_off[i] : NULL, &vol[i])
                                : -1;
                 pcomb_free(&pc);
                 if (k < 0) goto err;
@@ -3058,26 +3058,26 @@ static int clip_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
         const int *vv = n_vtx ? adj->vtx + 3 * adj->vtx_off[i] : NULL;
         s_pcomb pc;
         int nnb = adj->offset[i+1] - adj->offset[i];
-        int r = emit_interior_cell(i, real_seeds, seed_weights,
-                                   nnb ? adj->neighbor + adj->offset[i] : NULL, nnb,
-                                   vv, n_vtx, &pc, &cb);
+        int r = interior_cell_lattice(i, real_seeds, seed_weights,
+                                      nnb ? adj->neighbor + adj->offset[i] : NULL, nnb,
+                                      vv, n_vtx, &pc, &cb);
         int k = r == 1 ? keep_lattice_piece(&pc, &cb, i, NULL, 0, &surf[i], &pcs[i],
-                                            merge_orphans ? &piece_tri_off[i] : NULL, &vol[i])
+                                            merge_strays ? &piece_tri_off[i] : NULL, &vol[i])
                        : -1;
         pcomb_free(&pc);
         if (k < 0) goto err;
     }
 
-    if (merge_orphans) {
+    if (merge_strays) {
         /* Close each cell's piece_tri_off with the final offset (= end of
          * the last piece's triangles), now that all pieces are emitted. */
         for (int i = 0; i < N; i++) {
-            s_mo_slot sl = { (int)surf[i].N, -1, 0.0 };
+            s_piece_slot sl = { (int)surf[i].N, -1, 0.0 };
             if (!dynarray_push(&piece_tri_off[i], &sl)) goto err;
         }
-        /* Reassign orphan components so each seed owns one connected
+        /* Reassign stray components so each seed owns one connected
          * region. Fills vcells[] and MOVES the pieces out of pcs[] on success. */
-        if (!merge_orphans_pass(real_seeds, N, surf, pcs, piece_tri_off, vcells))
+        if (!merge_stray_components(real_seeds, N, surf, pcs, piece_tri_off, vcells))
             goto err;   /* pieces still owned by pcs[]; err path frees them */
         for (int i = 0; i < N; i++) {
             dynarray_free(&pcs[i]);          /* buffer only; s_convh moved into vcells */
@@ -3199,20 +3199,20 @@ s_vdiagram vdiagram_from_seeds(const s_vor3d_opts *opts, const s_vor3d_domain *d
                                const s_points *seeds, const double *weights, int *out_kept_idx)
 {
     const double TOL = opts ? opts->tol_dup : 0.0;
-    bool merge_orphans = opts && opts->diagram_merge_stray_components;
+    bool merge_strays = opts && opts->diagram_merge_stray_components;
     const int n_in = (seeds && seeds->N > 0) ? seeds->N : 0;
     if (out_kept_idx) for (int i = 0; i < n_in; i++) out_kept_idx[i] = -1;
     if (n_in == 0 || !domain || !vor3d_domain_is_valid(domain))
         return (s_vdiagram){0};
 
     const bool convex = domain->is_convex;
-    if (convex) merge_orphans = false;      /* convex cells are always connected */
+    if (convex) merge_strays = false;       /* convex cells are always connected */
 
     if (out_kept_idx) for (int i = 0; i < n_in; i++) out_kept_idx[i] = i;
 
     s_scplx seed_dt = {0};
     int N = 0;
-    struct ncvx_cell_adjacency adj = {0};
+    s_cell_adjacency adj = {0};
     bool have_adj = false;
     s_vcell *vcells = NULL;
 
@@ -3230,12 +3230,12 @@ s_vdiagram vdiagram_from_seeds(const s_vor3d_opts *opts, const s_vor3d_domain *d
     vcells = calloc((size_t)N, sizeof(s_vcell));
     if (!vcells) goto fail;
     if (convex) {
-        if (!clip_convex_hull(&domain->convh, point_average(&domain->convh.points), &real_seeds, &seed_dt, &adj, vcells)) {
+        if (!clip_convex_domain(&domain->convh, point_average(&domain->convh.points), &real_seeds, &seed_dt, &adj, vcells)) {
             for (int i = 0; i < N; i++) free_vcell(&vcells[i]);
             goto fail;
         }
-    } else if (!clip_domain(domain, &real_seeds, &seed_dt, &adj,
-                            merge_orphans, vcells)) {
+    } else if (!clip_cdt_domain(domain, &real_seeds, &seed_dt, &adj,
+                                merge_strays, vcells)) {
         goto fail;
     }
 

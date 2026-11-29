@@ -2,9 +2,9 @@
  *
  * The same CONVEX closed mesh is turned into two domains:
  *   - vor3d_domain_from_trimesh -> detected convex -> convex kernel
- *     (clip_convex_hull, no CDT);
+ *     (clip_convex_domain, no CDT);
  *   - a hand-built non-convex domain over the same mesh (interior CDT,
- *     is_convex = false) -> forces the CDT kernel (clip_domain).
+ *     is_convex = false) -> forces the CDT kernel (clip_cdt_domain).
  * Both diagrams are built from identical seeds/weights and compared:
  *   - same kept-seed map (out_kept_idx) and seed count;
  *   - identical combinatorial adjacency (both come from the same seed DT);
@@ -307,7 +307,7 @@ static void run_domain(const char *name, const s_trimesh *mesh, const s_convh *c
         free_points(&s);
     }
 
-    if (grid) {   /* cospherical seeds; with pad, bisectors on domain faces / through bp edges */
+    if (grid) {   /* cospherical seeds; with pad, bisectors on domain faces / through hull edges */
         s_points s = grid_seeds(&dc, 4, 0);
         compare("grid 4^3", &dc, &dn, &s, NULL);
         free_points(&s);
