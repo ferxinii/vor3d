@@ -11,8 +11,10 @@
  *     not on v) runs CCW seen from outside iff det(N_a, N_c, N_c') < 0, N the
  *     outward normals (tet face: -grad lambda_f; bisector {s,t}: t - s).
  * Plane class codes: bisector partner t (>= 0), tet face f as -1-f (a face lying
- * in a bisector carries that bisector's code). Float coordinates are only used
- * for the fan volume. Private to ncvx.c (needs s_vlabel from surf_vkey.h). */
+ * in a bisector carries that bisector's code). Convex route: domain plane class c
+ * as -1-c (s_pc_dom; a class lying in a bisector carries that bisector's code).
+ * Float coordinates are only used for the fan volume. Private to ncvx.c (needs
+ * s_vlabel from surf_vkey.h). */
 #ifndef VOR3D_PIECE_COMB_H
 #define VOR3D_PIECE_COMB_H
 
@@ -35,15 +37,28 @@ typedef enum {
     PC_NOMEM
 } e_pc_status;
 
+/* Convex route: the domain's plane classes (maximal coplanar sets of bp triangles).
+ * A label's domain incidence is s_vlabel.cdt: up to 2 sorted class ids, or
+ * cdt[0] = -2-v for bp vertex v (its classes are vc[vc_off[v]..vc_off[v+1])). */
+typedef struct pc_dom {
+    const s_point *P;              /* bp points */
+    const int *tri;                /* 3 bp point ids per class (one of its triangles) */
+    const int8_t *tsgn;            /* per class: orient3d_dd(Q,A, R,A, W,A) of tri, != 0 */
+    s_point W;                     /* a point strictly inside the domain */
+    const int *vc_off, *vc;        /* per bp vertex: its sorted classes */
+    const int *pair; int npair;    /* adjacent classes: {c1 < c2, A, B, C1, C2} per entry,
+                                      sorted; AB a bp edge between them, C1 / C2 the third
+                                      vertices of its triangles in c1 / c2 */
+} s_pc_dom;
+
 /* Geometry the normal-determinant sign needs. */
 typedef struct {
     const s_point *tet;            /* 4 tet vertices */
     s_point s;                     /* cell seed */
     const s_points *seeds;
     int coinc[4];                  /* bisector partner containing tet face f, -1 none */
-    const s_point *dom_tri;        /* convex route: 3 points per domain plane class (codes
-                                      -1-c, classes in s_vlabel.cdt); NULL: tet faces */
-    s_point W;                     /* convex route: a point strictly inside the domain */
+    const s_pc_dom *dom;           /* convex route (classes from s_vlabel.cdt); NULL: tet faces */
+    const int *dco; int ndco;      /* convex route: {class, partner} pairs, class == bisector */
 } s_pc_geom;
 
 typedef struct {
@@ -52,6 +67,8 @@ typedef struct {
     int nv, nf, ntri;              /* vertices, facets, fan triangles */
     int *vrep;                     /* nv: candidate index representing each vertex */
     int *fplane;                   /* nf: plane class code of each facet */
+    int *fcoinc;                   /* nf: bisector facet also lying in tet face 0..3 (coinc)
+                                      or in a domain class (4, convex route); else -1 */
     int *foff;                     /* nf+1: facet cycle offsets into fv */
     int *fv;                       /* outward (CCW) cycles, local vertex ids, min key first */
     double volume;                 /* fan volume from the representatives' coordinates */
@@ -89,12 +106,43 @@ static inline int pcomb_to_convh(const s_pcomb *P, const s_point *pts, s_convh *
 
 static inline void pcomb_free(s_pcomb *P)
 {
-    free(P->vrep); free(P->fplane); free(P->foff); free(P->fv);
+    free(P->vrep); free(P->fplane); free(P->fcoinc); free(P->foff); free(P->fv);
     memset(P, 0, sizeof(*P));
 }
 
+/* Adjacent-class entry for domain classes c1 != c2 (NULL if not adjacent). */
+static inline const int *pc_dom_pair(const s_pc_dom *D, int c1, int c2)
+{
+    if (c1 > c2) { int t = c1; c1 = c2; c2 = t; }
+    int lo = 0, hi = D->npair - 1;
+    while (lo <= hi) {
+        int mid = (lo + hi) >> 1;
+        const int *e = D->pair + 6 * mid;
+        if (e[0] == c1 && e[1] == c2) return e;
+        if (e[0] < c1 || (e[0] == c1 && e[1] < c2)) lo = mid + 1; else hi = mid - 1;
+    }
+    return NULL;
+}
+
+/* Domain normals N_c1, N_c2 of adjacent classes share the bp edge E = B - A:
+ * N_ck = sk E x (Ck - A) (sk makes it outward), so N_c1 x N_c2 = s1 s2
+ * det(E, C1-A, C2-A) E. Returns that scalar's sign and the edge in *A, *B, or 2
+ * if the classes are not adjacent. */
+static inline int pc_dom_cross(const s_pc_dom *D, int c1, int c2, s_point *A, s_point *B)
+{
+    const int *e = pc_dom_pair(D, c1, c2);
+    if (!e) return 2;
+    s_point a = D->P[e[2]], b = D->P[e[3]], C1 = D->P[e[4]], C2 = D->P[e[5]], W = D->W;
+    if (c1 > c2) { s_point t = C1; C1 = C2; C2 = t; }
+    int s1 = -orient3d_dd(b.x,b.y,b.z, a.x,a.y,a.z, C1.x,C1.y,C1.z, a.x,a.y,a.z, W.x,W.y,W.z, a.x,a.y,a.z);
+    int s2 = -orient3d_dd(b.x,b.y,b.z, a.x,a.y,a.z, C2.x,C2.y,C2.z, a.x,a.y,a.z, W.x,W.y,W.z, a.x,a.y,a.z);
+    int d  =  orient3d_dd(b.x,b.y,b.z, a.x,a.y,a.z, C1.x,C1.y,C1.z, a.x,a.y,a.z, C2.x,C2.y,C2.z, a.x,a.y,a.z);
+    *A = a; *B = b;
+    return s1 * s2 * d;
+}
+
 /* Sign of det(N_a, N_b, N_c) for plane class codes a, b, c (exact); 2 = not
- * evaluable (convex route, >= 2 domain planes). */
+ * evaluable (convex route: two domain normals without a shared bp edge). */
 static inline int pc_ndet(const s_pc_geom *G, int a, int b, int c)
 {
     int code[3] = { a, b, c }, sgn = 1;
@@ -110,12 +158,39 @@ static inline int pc_ndet(const s_pc_geom *G, int a, int b, int c)
         return sgn * orient3d_dd(t1.x,t1.y,t1.z, s.x,s.y,s.z, t2.x,t2.y,t2.z, s.x,s.y,s.z,
                                  t3.x,t3.y,t3.z, s.x,s.y,s.z);
     }
-    if (G->dom_tri && nT >= 2) return 2;
+    if (G->dom) {
+        const s_pc_dom *D = G->dom;
+        if (nT == 1) {   /* N_c = -tsgn n, n = (Q-A)x(R-A): det = -tsgn D_TSS */
+            const int *T = D->tri + 3 * (-1 - code[0]);
+            s_point A = D->P[T[0]], Q = D->P[T[1]], R = D->P[T[2]];
+            s_point t1 = G->seeds->p[code[1]], t2 = G->seeds->p[code[2]];
+            int d = lp3_D_TSS(A.x,A.y,A.z, Q.x,Q.y,Q.z, R.x,R.y,R.z, s.x,s.y,s.z,
+                              t1.x,t1.y,t1.z, t2.x,t2.y,t2.z);
+            return -sgn * D->tsgn[-1 - code[0]] * d;
+        }
+        if (nT == 2) {   /* (N_c1 x N_c2).(t-s) */
+            s_point A, B, t = G->seeds->p[code[2]];
+            int x = pc_dom_cross(D, -1 - code[0], -1 - code[1], &A, &B);
+            if (x == 2) return 2;
+            return sgn * x * lp2_D_T1_S(A.x,A.y,A.z, B.x,B.y,B.z, s.x,s.y,s.z, t.x,t.y,t.z);
+        }
+        static const int pr[3][3] = { { 0, 1, 2 }, { 1, 2, 0 }, { 0, 2, 1 } };  /* last: odd */
+        for (int q = 0; q < 3; q++) {                 /* (N_i x N_j).N_k, i,j adjacent */
+            int ci = -1 - code[pr[q][0]], cj = -1 - code[pr[q][1]], ck = -1 - code[pr[q][2]];
+            s_point A, B;
+            int x = pc_dom_cross(D, ci, cj, &A, &B);
+            if (x == 2) continue;
+            const int *T = D->tri + 3 * ck;
+            s_point Ak = D->P[T[0]], Qk = D->P[T[1]], Rk = D->P[T[2]];
+            int en = orient3d_dd(Qk.x,Qk.y,Qk.z, Ak.x,Ak.y,Ak.z, Rk.x,Rk.y,Rk.z, Ak.x,Ak.y,Ak.z,
+                                 B.x,B.y,B.z, A.x,A.y,A.z);       /* n_k . E */
+            return (q == 2 ? -sgn : sgn) * x * -D->tsgn[ck] * en;
+        }
+        return 2;
+    }
     if (nT == 1) {   /* N_i ~ -n sign(n.(P_i-A)), n = (Q-A)x(R-A): -D_TSS * orient */
-        int i = -1 - code[0], fv[3] = { 0, 1, 2 };
-        if (!G->dom_tri) lp3_face_idx(i, fv);
-        const s_point *T = G->dom_tri ? G->dom_tri + 3 * i : P;
-        s_point A = T[fv[0]], Q = T[fv[1]], R = T[fv[2]], W = G->dom_tri ? G->W : P[i];
+        int i = -1 - code[0], fv[3]; lp3_face_idx(i, fv);
+        s_point A = P[fv[0]], Q = P[fv[1]], R = P[fv[2]], W = P[i];
         s_point t1 = G->seeds->p[code[1]], t2 = G->seeds->p[code[2]];
         int d = lp3_D_TSS(A.x,A.y,A.z, Q.x,Q.y,Q.z, R.x,R.y,R.z, s.x,s.y,s.z,
                           t1.x,t1.y,t1.z, t2.x,t2.y,t2.z);
@@ -151,12 +226,36 @@ static int pc_cmp_int(const void *A, const void *B)
     return (a > b) - (a < b);
 }
 
-/* Sorted class list of a label into out[] (<= 4 + SV_NBIS), returns the count. */
+/* Upper bound on the class count of a label (pc_classes). */
+static inline int pc_nclass_bound(const s_vlabel *L, const s_pc_geom *G)
+{
+    int n = 4 + SV_NBIS;
+    if (G->dom) {
+        if (L->cdt[0] <= -2) { int v = -2 - L->cdt[0]; n += G->dom->vc_off[v+1] - G->dom->vc_off[v]; }
+        else n += 2;
+    }
+    return n;
+}
+
+/* Code of domain class c in this cell: the partner of a coincident bisector, or -1-c. */
+static inline int pc_dom_code(const s_pc_geom *G, int c)
+{
+    for (int k = 0; k < G->ndco; k++) if (G->dco[2*k] == c) return G->dco[2*k+1];
+    return -1 - c;
+}
+
+/* Sorted class list of a label into out[] (<= pc_nclass_bound), returns the count. */
 static inline int pc_classes(const s_vlabel *L, const s_pc_geom *G, int *out)
 {
     int n = 0;
     for (int f = 0; f < 4; f++) if (L->fmask & (1u << f)) out[n++] = pc_face_code(G, f);
-    if (G->dom_tri) for (int k = 0; k < 3; k++) if (L->cdt[k] >= 0) out[n++] = -1 - L->cdt[k];
+    if (G->dom) {
+        if (L->cdt[0] <= -2) {
+            int v = -2 - L->cdt[0];
+            for (int q = G->dom->vc_off[v]; q < G->dom->vc_off[v+1]; q++)
+                out[n++] = pc_dom_code(G, G->dom->vc[q]);
+        } else for (int k = 0; k < 2; k++) if (L->cdt[k] >= 0) out[n++] = pc_dom_code(G, L->cdt[k]);
+    }
     for (int k = 0; k < SV_NBIS; k++) if (L->bis[k] >= 0) out[n++] = L->bis[k];
     qsort(out, (size_t)n, sizeof(int), pc_cmp_int);
     int m = 0;
@@ -164,8 +263,7 @@ static inline int pc_classes(const s_vlabel *L, const s_pc_geom *G, int *out)
     return m;
 }
 
-#define PC_MAXC (4 + SV_NBIS)
-typedef struct { int n; int c[PC_MAXC]; int cand; } s_pc_inc;
+typedef struct { int n; int *c; int cand; } s_pc_inc;
 
 static int pc_inc_cmp(const void *A, const void *B)
 {
@@ -188,13 +286,18 @@ static int pcomb_build(const s_point *pts, const s_vlabel *labels, int n,
                        const s_pc_geom *G, s_pcomb *P)
 {
     memset(P, 0, sizeof(*P));
-    s_pc_inc *inc = NULL; int *pl = NULL, *gstart = NULL, *mem = NULL, *deg = NULL;
+    s_pc_inc *inc = NULL; int *pl = NULL, *gstart = NULL, *mem = NULL, *deg = NULL, *cpool = NULL;
     int *flip = NULL, *eown = NULL, *queue = NULL;
     uint64_t *bits = NULL; char *adj = NULL;
 #define PC_FAIL(ST, WHY) do { P->status = (ST); P->why = (WHY); goto out; } while (0)
     for (int i = 0; i < n; i++) if (labels[i].ovf) PC_FAIL(PC_INCOMPLETE, "ovf");
-    if (!(inc = malloc((size_t)(n ? n : 1) * sizeof(*inc)))) PC_FAIL(PC_NOMEM, "nomem");
-    for (int i = 0; i < n; i++) { inc[i].n = pc_classes(&labels[i], G, inc[i].c); inc[i].cand = i; }
+    size_t ntot = 0;
+    for (int i = 0; i < n; i++) ntot += (size_t)pc_nclass_bound(&labels[i], G);
+    if (!(inc = malloc((size_t)(n ? n : 1) * sizeof(*inc))) ||
+        !(cpool = malloc((ntot ? ntot : 1) * sizeof(int)))) PC_FAIL(PC_NOMEM, "nomem");
+    for (int i = 0, *c = cpool; i < n; i++) {
+        inc[i].c = c; inc[i].n = pc_classes(&labels[i], G, c); inc[i].cand = i; c += inc[i].n;
+    }
     qsort(inc, (size_t)n, sizeof(*inc), pc_inc_cmp);
 
     /* vertices = incidence groups; keys must agree with the grouping */
@@ -217,7 +320,7 @@ static int pcomb_build(const s_point *pts, const s_vlabel *labels, int n,
 
     /* local planes + incidence bitsets */
     int np = 0;
-    if (!(pl = malloc((size_t)(n * PC_MAXC + 1) * sizeof(int)))) PC_FAIL(PC_NOMEM, "nomem");
+    if (!(pl = malloc((ntot + 1) * sizeof(int)))) PC_FAIL(PC_NOMEM, "nomem");
     for (int v = 0; v < nv; v++) { const s_pc_inc *I = &inc[gstart[v]]; for (int k = 0; k < I->n; k++) pl[np++] = I->c[k]; }
     qsort(pl, (size_t)np, sizeof(int), pc_cmp_int);
     { int m = 0; for (int i = 0; i < np; i++) if (!m || pl[m-1] != pl[i]) pl[m++] = pl[i]; np = m; }
@@ -283,6 +386,13 @@ static int pcomb_build(const s_point *pts, const s_vlabel *labels, int n,
         nf++;
     }
     P->foff[nf] = nfv; P->nf = nf;
+    if (!(P->fcoinc = malloc((size_t)(nf ? nf : 1) * sizeof(int)))) PC_FAIL(PC_NOMEM, "nomem");
+    for (int f = 0; f < nf; f++) {
+        int c = P->fplane[f], fc = -1;
+        if (c >= 0 && G->dom) { for (int k = 0; k < G->ndco; k++) if (G->dco[2*k+1] == c) fc = 4; }
+        else if (c >= 0) { for (int k = 0; k < 4; k++) if (G->coinc[k] == c) fc = k; }
+        P->fcoinc[f] = fc;
+    }
     if (nfv != 2 * ne) PC_FAIL(PC_BAD, "edge not in exactly 2 facets");
     if (nv - ne + nf != 2) PC_FAIL(PC_BAD, "Euler characteristic != 2");
 
@@ -325,17 +435,20 @@ static int pcomb_build(const s_point *pts, const s_vlabel *labels, int n,
         for (int i = 0; i < k && global < 0; i++) {
             int u = P->fv[o+i], v = P->fv[o+(i+1)%k];
             if (flip[f]) { int t = u; u = v; v = t; }
-            int c = P->fplane[f], c2 = 0x7fffffff, a = 0x7fffffff;
+            int c = P->fplane[f], c2 = 0x7fffffff, na = 0;
             for (int p = 0; p < np; p++) {
                 int iu = PC_B(u)[p >> 6] >> (p & 63) & 1, iv = PC_B(v)[p >> 6] >> (p & 63) & 1;
                 if (iu && iv && pl[p] != c && c2 == 0x7fffffff) c2 = pl[p];
-                if (iu && !iv && a == 0x7fffffff) a = pl[p];
+                na += iu && !iv;
             }
-            if (c2 == 0x7fffffff || a == 0x7fffffff) PC_FAIL(PC_BAD, "edge without c'/a");
-            int d = pc_ndet(G, a, c, c2);
-            if (d == 2) continue;
-            if (!d) PC_FAIL(PC_BAD, "zero normal determinant");
-            global = d < 0 ? 0 : 1;                /* 1: whole orientation must flip */
+            if (c2 == 0x7fffffff || !na) PC_FAIL(PC_BAD, "edge without c'/a");
+            for (int p = 0; p < np && global < 0; p++) {   /* any a works; first evaluable */
+                if (!(PC_B(u)[p >> 6] >> (p & 63) & 1) || (PC_B(v)[p >> 6] >> (p & 63) & 1)) continue;
+                int d = pc_ndet(G, pl[p], c, c2);
+                if (d == 2) continue;
+                if (!d) PC_FAIL(PC_BAD, "zero normal determinant");
+                global = d < 0 ? 0 : 1;            /* 1: whole orientation must flip */
+            }
         }
     }
     if (global < 0) PC_FAIL(PC_BAD, "no evaluable orientation sign");
@@ -363,7 +476,7 @@ static int pcomb_build(const s_point *pts, const s_vlabel *labels, int n,
 out:
 #undef PC_B
 #undef PC_FAIL
-    free(inc); free(pl); free(gstart); free(mem); free(deg); free(flip);
+    free(inc); free(cpool); free(pl); free(gstart); free(mem); free(deg); free(flip);
     free(eown); free(queue); free(bits); free(adj);
     return P->status;
 }
