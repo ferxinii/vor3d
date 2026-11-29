@@ -10,20 +10,26 @@
 
 /* ---- Cells and diagram ---- */
 
+/* One connected component of a cell's boundary. */
+typedef struct vcell_surface {
+    s_trimesh  mesh;        /* closed, outward-oriented */
+    int       *nbr;         /* length mesh.Nf: index (in vd.seeds) of the cell across
+                               each triangle, -1 = domain boundary */
+} s_vcell_surface;
+
 /* A Voronoi cell is represented as an array of convex pieces: 1 piece in a
- * convex domain, >= 1 in a non-convex one. An EMPTY cell (seed outside the
- * domain whose cell misses it, or a weighted seed dominated everywhere in the
- * domain) keeps its slot with N_pieces = 0, pieces = NULL, volume = 0 and no
- * surface. */
+ * convex domain, >= 1 in a non-convex one, plus its boundary surface. An EMPTY
+ * cell (seed outside the domain whose cell misses it, or a weighted seed
+ * dominated everywhere in the domain) keeps its slot with N_pieces = 0,
+ * pieces = NULL, volume = 0 and no surface. */
 typedef struct vcell {
-    int        seed_id;
-    s_convh   *pieces;
-    int        N_pieces;
-    double     volume;
-    s_trimesh *surface;     /* array of the cell's boundary meshes, one per connected
-                               component (a non-convex cell straddling a domain fold can
-                               pinch into >1 lobe). NULL/0 if extraction failed. */
-    int        N_surface;   /* number of surface components */
+    int              seed_id;
+    s_convh         *pieces;
+    int              N_pieces;
+    double           volume;
+    s_vcell_surface *surface;   /* one per connected component (a non-convex cell
+                                   straddling a domain fold can pinch into >1 lobe) */
+    int              N_surface; /* number of surface components */
 } s_vcell;
 
 typedef struct vdiagram {
@@ -108,12 +114,11 @@ bool vor3d_domain_contains(const s_vor3d_domain *d, s_point p, double tol_bdry);
  *   input seed i in vd.seeds / vd.vcells, or -1 if it has no cell slot
  *   (duplicate seed, or power-redundant weighted seed). Empty cells KEEP their
  *   slot (N_pieces = 0, volume = 0). On failure every entry is -1.
- * want_surface: also build each cell's boundary trimesh(es) (vcell.surface).
+ * Every non-empty cell gets its boundary surface(s) (vcell.surface).
  * merge_orphans (non-convex only; convex cells are always connected):
  *   reassign each disconnected cell component ("orphan", cut off across a
  *   concavity) to a neighbouring seed so every seed owns one connected region
- *   (see MERGING_ORPHANS.md). Needs the surface machinery, so it forces
- *   want_surface on.
+ *   (see MERGING_ORPHANS.md).
  * opts (nullable): tol_dup (seed duplicates), randd01/rctx (seed-DT walk
  *   order; the diagram does not depend on it).
  *
@@ -122,7 +127,7 @@ bool vor3d_domain_contains(const s_vor3d_domain *d, s_point p, double tol_bdry);
 s_vdiagram vor3d_diagram(const s_points *seeds, const double *weights,
                          const s_vor3d_domain *domain,
                          const s_vor3d_opts *opts, int *out_kept_idx,
-                         bool want_surface, bool merge_orphans);
+                         bool merge_orphans);
 
 /* False iff vd is the zeroed failure result (vcells == NULL). */
 bool vdiagram_is_valid(const s_vdiagram *vd);

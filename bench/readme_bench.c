@@ -66,7 +66,7 @@ static double run(const s_vor3d_domain *d, int N, double *err)
         if (vor3d_domain_contains(d, p, 0)) S.p[S.N++] = p;
     }
     double t0 = cpu_now();
-    s_vdiagram vd = vor3d_diagram(&S, NULL, d, &(s_vor3d_opts){ .tol_dup = 1e-12 }, NULL, false, false);
+    s_vdiagram vd = vor3d_diagram(&S, NULL, d, &(s_vor3d_opts){ .tol_dup = 1e-12 }, NULL, false);
     double t = cpu_now() - t0;
     if (!vdiagram_is_valid(&vd) || vd.seeds.N != N) { fprintf(stderr, "diagram failed (N = %d)\n", N); exit(1); }
     *err = vd.vol_rel_err;

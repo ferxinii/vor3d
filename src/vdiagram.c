@@ -19,7 +19,10 @@ void free_vcell(s_vcell *c)
 {
     for (int i = 0; i < c->N_pieces; i++) free_convhull(&c->pieces[i]);
     free(c->pieces);
-    for (int i = 0; i < c->N_surface; i++) free_trimesh(&c->surface[i]);
+    for (int i = 0; i < c->N_surface; i++) {
+        free_trimesh(&c->surface[i].mesh);
+        free(c->surface[i].nbr);
+    }
     free(c->surface);
     memset(c, 0, sizeof(s_vcell));
 }

@@ -41,7 +41,7 @@ static s_vor3d_domain dom_mesh(const s_trimesh *m, double s)
 { return vor3d_domain_from_trimesh(m, &(s_vor3d_opts){ .tol_dup = TOL * s }, 0); }
 static s_vdiagram diagram(const s_points *seeds, const double *w,
                           const s_vor3d_domain *d, double s, int *kept)
-{ return vor3d_diagram(seeds, w, d, &(s_vor3d_opts){ .tol_dup = TOL * s }, kept, true, false); }
+{ return vor3d_diagram(seeds, w, d, &(s_vor3d_opts){ .tol_dup = TOL * s }, kept, false); }
 static s_tetmesh cdt(const s_trimesh *m, double s)
 { return tetrahedralize_trimesh(m, &(s_vor3d_opts){ .tol_dup = TOL * s }); }
 static s_tetmesh dt(const s_points *p, const double *w, double s, int *kept)
@@ -135,7 +135,7 @@ static void digest_diagram(s_digest *g, const s_vdiagram *vd, const int *kept, i
     for (int i = 0; i < vd->seeds.N; i++) {
         const s_vcell *c = &vd->vcells[i];
         push_i(g, c->seed_id); push_i(g, c->N_pieces); push_i(g, c->N_surface);
-        for (int j = 0; j < c->N_surface; j++) { push_i(g, c->surface[j].points.N); push_i(g, c->surface[j].Nf); }
+        for (int j = 0; j < c->N_surface; j++) { push_i(g, c->surface[j].mesh.points.N); push_i(g, c->surface[j].mesh.Nf); }
         push_d(g, c->volume, 3, s, mag);
     }
 }

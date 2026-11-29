@@ -22,6 +22,7 @@
 
 #include "points.h"
 #include "trimesh.h"
+#include "vor3d.h"     /* s_vcell_surface */
 #include "hlibs/dynarray.h"
 #include "hlibs/hash.h"
 #include "hlibs/UF.h"
@@ -66,10 +67,12 @@ typedef struct surf_vtx {
 typedef enum { PK_BIS = 0, PK_FACE } e_pkind;
 typedef struct pkey { int32_t tag, a, b, c; } s_pkey;   /* 16 bytes, no padding */
 
-/* One facet-fan triangle emitted to the accumulator: supporting plane + 3 corners. */
+/* One facet-fan triangle emitted to the accumulator: supporting plane, 3 corners
+ * and the cell across it (bisector partner, -1 = domain boundary). */
 typedef struct surf_tri {
     s_pkey     plane;
     s_surf_vtx v[3];
+    int32_t    nbr;
 } s_surf_tri;
 
 
@@ -241,7 +244,7 @@ static inline bool e2t_equals(const void *a, const void *b)
 /* Triangle cancellation bucket: (plane, sorted vertex ids) -> net orientation
  * (+1 for an even permutation of the sorted ids, -1 odd) and one representative. */
 typedef struct tkey { s_pkey plane; int32_t v[3]; } s_tkey;         /* 28B, no pad */
-typedef struct tval { s_tkey k; int32_t net; int32_t tri[3]; } s_tval;
+typedef struct tval { s_tkey k; int32_t net; int32_t tri[3]; int32_t nbr; } s_tval;
 
 static inline size_t tkey_hash(const void *k)
 {
@@ -261,7 +264,7 @@ static inline bool tkey_equals(const void *a, const void *b)
  * array) and *out_n (>= 1). Returns 1 (built), 0 (empty), -1 (alloc, or a component
  * that is not a closed manifold: printed, the caller fails the whole diagram). */
 static inline int build_cell_surface(const s_dynarray *tris, int cell_seed,
-                                     s_trimesh **out_meshes, int *out_n)
+                                     s_vcell_surface **out_meshes, int *out_n)
 {
     *out_meshes = NULL; *out_n = 0;
     size_t Ntri = tris->N;
@@ -303,10 +306,10 @@ static inline int build_cell_surface(const s_dynarray *tris, int cell_seed,
         key.plane = tr->plane; key.v[0] = s0; key.v[1] = s1; key.v[2] = s2;
         s_tval *r = (s_tval *)hash_get_or_create(&th, &key);
         if (!r) { err = 1; break; }
-        if (r->net == 0) { r->k = key; r->tri[0] = a; r->tri[1] = b; r->tri[2] = c; }
+        if (r->net == 0) { r->k = key; r->tri[0] = a; r->tri[1] = b; r->tri[2] = c; r->nbr = tr->nbr; }
         r->net += par;
         if (r->net != 0 && (r->net > 0) != (par > 0)) {  /* keep a representative of the sign */
-            r->tri[0] = a; r->tri[1] = b; r->tri[2] = c;
+            r->tri[0] = a; r->tri[1] = b; r->tri[2] = c; r->nbr = tr->nbr;
         }
     }
     free(tid);
@@ -317,17 +320,20 @@ static inline int build_cell_surface(const s_dynarray *tris, int cell_seed,
     hash_to_array(&th, tv);
     hash_free(&th);
     s_dynarray faces = dynarray_initialize(sizeof(int) * 3, 64);
-    if (!faces.items) { free(tv); free(coords); return -1; }
+    s_dynarray fnbr  = dynarray_initialize(sizeof(int), 64);
+    if (!faces.items || !fnbr.items) { dynarray_free(&faces); dynarray_free(&fnbr); free(tv); free(coords); return -1; }
     for (size_t i = 0; i < nk && !err; i++) {
         int n = tv[i].net < 0 ? -tv[i].net : tv[i].net;
-        for (int q = 0; q < n && !err; q++) if (!dynarray_push(&faces, tv[i].tri)) err = 1;
+        for (int q = 0; q < n && !err; q++)
+            if (!dynarray_push(&faces, tv[i].tri) || !dynarray_push(&fnbr, &tv[i].nbr)) err = 1;
     }
     free(tv);
-    if (err) { dynarray_free(&faces); free(coords); return -1; }
+    if (err) { dynarray_free(&faces); dynarray_free(&fnbr); free(coords); return -1; }
 
     int Nf = (int)faces.N;
-    if (Nf == 0) { dynarray_free(&faces); free(coords); return 0; }
+    if (Nf == 0) { dynarray_free(&faces); dynarray_free(&fnbr); free(coords); return 0; }
     const int *F = (const int *)faces.items;
+    const int *FN = (const int *)fnbr.items;
 
     /* 3. Split into connected components. Union triangles across every edge
      *    shared by EXACTLY two triangles (a manifold edge); pinch edges (3+
@@ -337,14 +343,14 @@ static inline int build_cell_surface(const s_dynarray *tris, int cell_seed,
     int *rank   = (int *)malloc(sizeof(int) * Nf);
     int *labels = (int *)malloc(sizeof(int) * Nf);
     if (!parent || !rank || !labels) {
-        free(parent); free(rank); free(labels); dynarray_free(&faces); free(coords); return -1;
+        free(parent); free(rank); free(labels); dynarray_free(&faces); dynarray_free(&fnbr); free(coords); return -1;
     }
     UF_initialize(Nf, parent, rank);
 
     s_hash_table e2h;
     if (!hash_init(&e2h, sizeof(s_e2tkey), sizeof(s_e2tval), 2 * 3 * Nf + 1, 3 * Nf,
                    e2t_hash, e2t_equals, NULL)) {
-        free(parent); free(rank); free(labels); dynarray_free(&faces); free(coords); return -1;
+        free(parent); free(rank); free(labels); dynarray_free(&faces); dynarray_free(&fnbr); free(coords); return -1;
     }
     int herr = 0;
     for (int t = 0; t < Nf && !herr; t++) for (int k = 0; k < 3; k++) {
@@ -368,19 +374,20 @@ static inline int build_cell_surface(const s_dynarray *tris, int cell_seed,
         }
     }
     hash_free(&e2h);
-    if (herr) { free(parent); free(rank); free(labels); dynarray_free(&faces); free(coords); return -1; }
+    if (herr) { free(parent); free(rank); free(labels); dynarray_free(&faces); dynarray_free(&fnbr); free(coords); return -1; }
 
     int ncomp = UF_count_sets_and_label(Nf, parent, labels);
     free(parent); free(rank);
 
     /* 4. Build one trimesh per component (compacting its vertices). */
-    s_trimesh *meshes = (s_trimesh *)malloc(sizeof(s_trimesh) * ncomp);
+    s_vcell_surface *meshes = (s_vcell_surface *)malloc(sizeof(s_vcell_surface) * ncomp);
     s_point   *cc     = (s_point *)malloc(sizeof(s_point) * Nv);
     int       *cf     = (int *)malloc(sizeof(int) * 3 * Nf);
+    int       *cn     = (int *)malloc(sizeof(int) * Nf);
     int       *l2     = (int *)malloc(sizeof(int) * (Nv ? Nv : 1));
-    if (!meshes || !cc || !cf || !l2) {
-        free(meshes); free(cc); free(cf); free(l2); free(labels);
-        dynarray_free(&faces); free(coords); return -1;
+    if (!meshes || !cc || !cf || !cn || !l2) {
+        free(meshes); free(cc); free(cf); free(cn); free(l2); free(labels);
+        dynarray_free(&faces); dynarray_free(&fnbr); free(coords); return -1;
     }
     for (int i = 0; i < Nv; i++) l2[i] = -1;
     int nmesh = 0;
@@ -393,24 +400,30 @@ static inline int build_cell_surface(const s_dynarray *tris, int cell_seed,
                 if (l2[g] < 0) { l2[g] = nv; cc[nv] = coords[g]; nv++; }
                 cf[3*nf+k] = l2[g];
             }
+            cn[nf] = FN[t];
             nf++;
         }
-        s_trimesh m = trimesh_from_arrays(cc, nv, cf, nf);
-        if (!trimesh_is_valid(&m)) {     /* never return output known to be wrong */
+        s_trimesh m = trimesh_from_arrays(cc, nv, cf, nf);   /* keeps face order */
+        int *mn = (int *)malloc(sizeof(int) * nf);
+        if (mn) memcpy(mn, cn, sizeof(int) * nf);
+        if (!trimesh_is_valid(&m) || !mn) {     /* never return output known to be wrong */
             fprintf(stderr, "vor3d_diagram: surface of cell %d: component %d (%d triangles) "
                             "is not closed (or out of memory); no diagram returned\n",
                     cell_seed, c, nf);
-            for (int q = 0; q < nmesh; q++) free_trimesh(&meshes[q]);
-            free(meshes); free(cc); free(cf); free(l2); free(labels);
-            dynarray_free(&faces); free(coords);
+            free_trimesh(&m); free(mn);
+            for (int q = 0; q < nmesh; q++) { free_trimesh(&meshes[q].mesh); free(meshes[q].nbr); }
+            free(meshes); free(cc); free(cf); free(cn); free(l2); free(labels);
+            dynarray_free(&faces); dynarray_free(&fnbr); free(coords);
             return -1;
         }
-        meshes[nmesh++] = m;
+        meshes[nmesh].mesh = m;
+        meshes[nmesh].nbr  = mn;
+        nmesh++;
         for (int t = 0; t < Nf; t++) if (labels[t] == c) /* reset only touched l2 entries */
             for (int k = 0; k < 3; k++) l2[F[3*t+k]] = -1;
     }
-    free(cc); free(cf); free(l2); free(labels);
-    dynarray_free(&faces); free(coords);
+    free(cc); free(cf); free(cn); free(l2); free(labels);
+    dynarray_free(&faces); dynarray_free(&fnbr); free(coords);
 
     *out_meshes = meshes;
     *out_n = nmesh;

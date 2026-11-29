@@ -691,7 +691,7 @@ static inline void vor3d_plot_add_vcell(r3d_scene *S, const s_vdiagram *vd, int 
 {
     const s_vcell *c = &vd->vcells[i];
     if (!vd->is_convex && c->N_surface > 0)
-        for (int k = 0; k < c->N_surface; k++) vor3d_plot_add_trimesh(S, &c->surface[k], st);
+        for (int k = 0; k < c->N_surface; k++) vor3d_plot_add_trimesh(S, &c->surface[k].mesh, st);
     else
         for (int p = 0; p < c->N_pieces; p++) vor3d_plot_add_convh(S, &c->pieces[p], st);
 }

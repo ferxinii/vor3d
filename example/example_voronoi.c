@@ -42,7 +42,7 @@ int main(void)
     for (int i = 0; i < N; i++) p[i] = random_point_uniform_3D(rnd01, &rng, corners[0], corners[7]);
     s_points seeds = { N, p };
 
-    s_vdiagram vd = vor3d_diagram(&seeds, NULL, &cube, &opts, NULL, true, false);
+    s_vdiagram vd = vor3d_diagram(&seeds, NULL, &cube, &opts, NULL, false);
     if (!vdiagram_is_valid(&vd)) { fprintf(stderr, "voronoi failed\n"); return 1; }
     report("voronoi", &vd);
     vor3d_plot_vdiagram(&vd, &cube, "voronoi.png", (r3d_view){ 60, 30, 0 }, 1000);
@@ -54,7 +54,7 @@ int main(void)
     double w[N];
     for (int i = 0; i < N; i++) w[i] = 0.02 * random_uniform_double(&rng);
     int kept[N];
-    vd = vor3d_diagram(&seeds, w, &cube, &opts, kept, true, false);
+    vd = vor3d_diagram(&seeds, w, &cube, &opts, kept, false);
     if (!vdiagram_is_valid(&vd)) { fprintf(stderr, "power failed\n"); return 1; }
     report("power", &vd);
     vor3d_plot_vdiagram(&vd, &cube, "power.png", (r3d_view){ 60, 30, 0 }, 1000);
@@ -75,7 +75,7 @@ int main(void)
         s_point q = random_point_uniform_3D(rnd01, &rng, torus.bbox_min, torus.bbox_max);
         if (vor3d_domain_contains(&torus, q, 0)) p[inside.N++] = q;
     }
-    vd = vor3d_diagram(&inside, NULL, &torus, &opts, NULL, true, true);
+    vd = vor3d_diagram(&inside, NULL, &torus, &opts, NULL, true);
     if (!vdiagram_is_valid(&vd)) { fprintf(stderr, "nonconvex failed\n"); return 1; }
     report("nonconvex", &vd);
     vor3d_plot_vdiagram(&vd, &torus, "nonconvex.png", (r3d_view){ 60, 30, 0 }, 1000);

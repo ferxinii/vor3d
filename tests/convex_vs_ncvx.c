@@ -81,8 +81,8 @@ static void compare(const char *tag, const s_vor3d_domain *dc, const s_vor3d_dom
 {
     int N = seeds->N;
     int *kc = malloc(sizeof(int) * (size_t)N), *kn = malloc(sizeof(int) * (size_t)N);
-    s_vdiagram vc = vor3d_diagram(seeds, w, dc, &(s_vor3d_opts){ .tol_dup = TOL }, kc, true, false);
-    s_vdiagram vn = vor3d_diagram(seeds, w, dn, &(s_vor3d_opts){ .tol_dup = TOL }, kn, false, false);
+    s_vdiagram vc = vor3d_diagram(seeds, w, dc, &(s_vor3d_opts){ .tol_dup = TOL }, kc, false);
+    s_vdiagram vn = vor3d_diagram(seeds, w, dn, &(s_vor3d_opts){ .tol_dup = TOL }, kn, false);
 
     CHECK(vdiagram_is_valid(&vc), "%s: convex route failed", tag);
     CHECK(vdiagram_is_valid(&vn), "%s: ncvx route failed", tag);
@@ -120,7 +120,7 @@ static void compare(const char *tag, const s_vor3d_domain *dc, const s_vor3d_dom
         if (vc.vcells[i].N_pieces > 0) {
             if (vc.vcells[i].N_surface != 1) sbad++;
             else {
-                double sv = volume_trimesh(&vc.vcells[i].surface[0]);
+                double sv = volume_trimesh(&vc.vcells[i].surface[0].mesh);
                 if (fabs(sv - vc.vcells[i].volume) > 1e-9 * V) sbad++;
             }
         }

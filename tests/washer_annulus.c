@@ -11,7 +11,10 @@
  *   3. volumes: sum of cell volumes == domain volume, and each surface
  *      trimesh volume == its cell volume;
  *   4. tetrahedralize_domain_flagged builds on the cell surface and its
- *      interior tet volume matches the surface volume.
+ *      interior tet volume matches the surface volume;
+ *   5. per-face neighbour labels (vcell_surface.nbr): every label is -1 or a
+ *      DT neighbour, area(i->j) == area(j->i), and the -1 area is the domain
+ *      surface area -- also after merge_orphans on a U-shaped domain.
  * Exit 0 = all pass. */
 
 #include <stdio.h>
@@ -149,6 +152,45 @@ static int count_two_sided_overlaps(const s_trimesh *m)
     return nbad;
 }
 
+static double tri_area(const s_trimesh *m, int f)
+{
+    s_point A = m->points.p[m->faces[3*f]], B = m->points.p[m->faces[3*f+1]];
+    s_point C = m->points.p[m->faces[3*f+2]];
+    s_point n = cross_prod(subtract_points(B, A), subtract_points(C, A));
+    return 0.5 * sqrt(dot_prod(n, n));
+}
+
+/* Check 5: number of label problems in vd (0 = all good). */
+static int check_nbr(const s_vdiagram *vd, const s_trimesh *domain_surface)
+{
+    int N = vd->seeds.N, bad = 0;
+    double *A = calloc((size_t)N * N, sizeof(double));   /* A[i*N+j] = area(i->j) */
+    double wall = 0, dom = 0;
+    for (int f = 0; f < domain_surface->Nf; f++) dom += tri_area(domain_surface, f);
+    for (int i = 0; i < N; i++)
+        for (int k = 0; k < vd->vcells[i].N_surface; k++) {
+            const s_vcell_surface *S = &vd->vcells[i].surface[k];
+            if (!S->nbr) { bad++; continue; }
+            for (int f = 0; f < S->mesh.Nf; f++) {
+                int j = S->nbr[f], adj = 0;
+                double a = tri_area(&S->mesh, f);
+                if (j == -1) { wall += a; continue; }
+                for (int q = vd->adj_offset[i]; q < vd->adj_offset[i+1]; q++)
+                    if (vd->adj_neighbor[q] == j) adj = 1;
+                if (j < 0 || j >= N || j == i || !adj) { bad++; continue; }
+                A[i*N + j] += a;
+            }
+        }
+    for (int i = 0; i < N; i++)
+        for (int j = i + 1; j < N; j++) {
+            double a = A[i*N + j], b = A[j*N + i];
+            if (fabs(a - b) > 1e-9 * fmax(a, b)) bad++;
+        }
+    if (fabs(wall - dom) > 1e-9 * dom) bad++;
+    free(A);
+    return bad;
+}
+
 static double interior_volume(const s_scplx *cdt)
 {
     double v = 0.0;
@@ -181,7 +223,7 @@ int main(void)
     s_point sp[2] = { {{{ 1.52, 0.013, -0.487 }}}, {{{ 1.47, -0.019, 0.509 }}} };
     s_points seeds = { 2, sp };
 
-    s_vdiagram vd = vor3d_diagram(&seeds, NULL, &domain, &(s_vor3d_opts){ .tol_dup = TOL }, NULL, true, false);
+    s_vdiagram vd = vor3d_diagram(&seeds, NULL, &domain, &(s_vor3d_opts){ .tol_dup = TOL }, NULL, false);
     if (vd.seeds.N != 2) { printf("voronoi FAILED (N=%d)\n", vd.seeds.N); return 1; }
 
     double vsum = 0;
@@ -189,10 +231,10 @@ int main(void)
         s_vcell *c = &vd.vcells[i];
         vsum += c->volume;
         printf("cell %d: vol=%.6f, %d surface component(s)\n", i, c->volume, c->N_surface);
-        if (c->N_surface != 1 || !trimesh_is_valid(&c->surface[0])) {
+        if (c->N_surface != 1 || !trimesh_is_valid(&c->surface[0].mesh)) {
             printf("  FAIL: bad surface\n"); n_fail++; continue;
         }
-        s_trimesh *s = &c->surface[0];
+        s_trimesh *s = &c->surface[0].mesh;
 
         int nbad = count_two_sided_overlaps(s);
         double vs = volume_trimesh(s);
@@ -234,7 +276,7 @@ int main(void)
             rs[i] = (s_point){{{ r*cos(a), r*sin(a), z }}};
         }
         s_points rseeds = { N, rs };
-        s_vdiagram v2 = vor3d_diagram(&rseeds, NULL, &domain, &(s_vor3d_opts){ .tol_dup = TOL }, NULL, true, false);
+        s_vdiagram v2 = vor3d_diagram(&rseeds, NULL, &domain, &(s_vor3d_opts){ .tol_dup = TOL }, NULL, false);
         if (v2.seeds.N != N) { printf("iter %d: voronoi FAILED\n", it); n_fail++; continue; }
         double sum = 0;
         int bad = 0;
@@ -244,17 +286,17 @@ int main(void)
             double vs = 0;
             int overlaps = 0;
             for (int k = 0; k < c->N_surface; k++) {
-                if (!trimesh_is_valid(&c->surface[k])) { bad++; continue; }
-                vs += volume_trimesh(&c->surface[k]);
-                overlaps += count_two_sided_overlaps(&c->surface[k]);
+                if (!trimesh_is_valid(&c->surface[k].mesh)) { bad++; continue; }
+                vs += volume_trimesh(&c->surface[k].mesh);
+                overlaps += count_two_sided_overlaps(&c->surface[k].mesh);
                 signal(SIGALRM, on_alarm);
                 alarm(60);
-                s_scplx cdt = tetrahedralize_domain_flagged(&c->surface[k], 1e-9);
+                s_scplx cdt = tetrahedralize_domain_flagged(&c->surface[k].mesh, 1e-9);
                 alarm(0);
                 if (!cdt.head) { printf("  iter %d cell %d comp %d: CDT EMPTY\n", it, i, k); bad++; }
                 else {
                     double vc = interior_volume(&cdt);
-                    double vk = volume_trimesh(&c->surface[k]);
+                    double vk = volume_trimesh(&c->surface[k].mesh);
                     if (fabs(vc - vk) > 1e-9 * vk) { printf("  iter %d cell %d: cdt vol mismatch\n", it, i); bad++; }
                     free_complex(&cdt);
                 }
@@ -268,6 +310,8 @@ int main(void)
         double rel = fabs(sum - domain.volume) / domain.volume;
         printf("iter %d: %d seeds, vol sum rel err %.3g, %d cell problems %s\n",
                it, N, rel, bad, (rel < 1e-9 && !bad) ? "[OK]" : "[FAIL]");
+        int nb = check_nbr(&v2, &domain.surface);
+        if (nb) { printf("iter %d: %d neighbour-label problems [FAIL]\n", it, nb); n_fail++; }
         if (rel >= 1e-9 || bad) n_fail++;
         free_vdiagram(&v2);
     }
@@ -281,18 +325,18 @@ int main(void)
     {
         s_point sp2[2] = { {{{ 1.5, 0.0, -0.5 }}}, {{{ 1.5, 0.0, 0.5 }}} };
         s_points seeds2 = { 2, sp2 };
-        s_vdiagram v3 = vor3d_diagram(&seeds2, NULL, &domain, &(s_vor3d_opts){ .tol_dup = TOL }, NULL, true, false);
+        s_vdiagram v3 = vor3d_diagram(&seeds2, NULL, &domain, &(s_vor3d_opts){ .tol_dup = TOL }, NULL, false);
         int bad = 0;
         if (v3.seeds.N != 2) bad++;
         for (int i = 0; i < v3.seeds.N; i++) {
             s_vcell *c = &v3.vcells[i];
-            if (c->N_surface != 1 || !trimesh_is_valid(&c->surface[0])) { bad++; continue; }
-            double vs = volume_trimesh(&c->surface[0]);
+            if (c->N_surface != 1 || !trimesh_is_valid(&c->surface[0].mesh)) { bad++; continue; }
+            double vs = volume_trimesh(&c->surface[0].mesh);
             if (fabs(vs - c->volume) > 1e-6 * c->volume) bad++;
-            if (count_two_sided_overlaps(&c->surface[0])) bad++;
+            if (count_two_sided_overlaps(&c->surface[0].mesh)) bad++;
             signal(SIGALRM, on_alarm);
             alarm(60);
-            s_scplx cdt = tetrahedralize_domain_flagged(&c->surface[0], 1e-9);
+            s_scplx cdt = tetrahedralize_domain_flagged(&c->surface[0].mesh, 1e-9);
             alarm(0);
             if (!cdt.head) bad++;
             else {
@@ -303,6 +347,37 @@ int main(void)
         printf("symmetric seeds: %d problems %s\n", bad, bad ? "[FAIL]" : "[OK]");
         if (bad) n_fail++;
         free_vdiagram(&v3);
+    }
+
+    /* Phase 4: neighbour labels after merge_orphans. 12 seeds in the U-shape
+     * leave orphan components (checked), which the merge reassigns. */
+    {
+        s_trimesh u = trimesh_from_obj("example/meshes/ushape.obj");
+        s_vor3d_domain ud = vor3d_domain_from_trimesh(&u, NULL, 0);
+        int N = 12, n = 0, orphans = 0, bad = 0;
+        s_point up[12];
+        srand(1);
+        while (n < N) {
+            s_point q = {{{ ud.bbox_min.x + (ud.bbox_max.x - ud.bbox_min.x) * rand() / RAND_MAX,
+                            ud.bbox_min.y + (ud.bbox_max.y - ud.bbox_min.y) * rand() / RAND_MAX,
+                            ud.bbox_min.z + (ud.bbox_max.z - ud.bbox_min.z) * rand() / RAND_MAX }}};
+            if (vor3d_domain_contains(&ud, q, 0)) up[n++] = q;
+        }
+        s_points useeds = { N, up };
+        for (int mo = 0; mo < 2; mo++) {
+            s_vdiagram vu = vor3d_diagram(&useeds, NULL, &ud, NULL, NULL, mo);
+            if (!vdiagram_is_valid(&vu)) { bad++; continue; }
+            for (int i = 0; i < vu.seeds.N; i++)
+                if (vu.vcells[i].N_surface > 1) { if (mo) bad++; else orphans++; }
+            bad += check_nbr(&vu, &ud.surface);
+            free_vdiagram(&vu);
+        }
+        if (!orphans) bad++;   /* the case must exercise the merge */
+        printf("ushape merge_orphans: %d orphans before merge, %d problems %s\n",
+               orphans, bad, bad ? "[FAIL]" : "[OK]");
+        if (bad) n_fail++;
+        free_vor3d_domain(&ud);
+        free_trimesh(&u);
     }
 
     free_vor3d_domain(&domain);

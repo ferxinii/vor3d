@@ -137,8 +137,7 @@ static void bench_vor_box(const char *name)
     s_random_context rc = random_initialize(BENCH_SEED);
     bool rng = strstr(name, "rng") != NULL;
     double t0 = wall();
-    s_vdiagram vd = vor3d_diagram(&seeds, NULL, &dom, &(s_vor3d_opts){ .tol_dup = TOL, .randd01 = rng ? rnd01 : NULL, .rctx = &rc }, NULL,
-                                  false, false);
+    s_vdiagram vd = vor3d_diagram(&seeds, NULL, &dom, &(s_vor3d_opts){ .tol_dup = TOL, .randd01 = rng ? rnd01 : NULL, .rctx = &rc }, NULL, false);
     double el = wall() - t0;
 
     char d[128];
@@ -213,7 +212,7 @@ static void bench_ncvx(const s_trimesh *mesh)
     }
     s_points seeds = { .N = NS, .p = sp };
     t0 = wall();
-    s_vdiagram vd = vor3d_diagram(&seeds, NULL, &domain, &(s_vor3d_opts){ .tol_dup = TOL }, NULL, true, false);
+    s_vdiagram vd = vor3d_diagram(&seeds, NULL, &domain, &(s_vor3d_opts){ .tol_dup = TOL }, NULL, false);
     double el = wall() - t0;
 
     char d[128];

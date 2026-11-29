@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "points.h"
+#include "convh.h"
 #include "lp.h"
 #include "predicates_lp.h"
 #include "predicates_basic.h"
@@ -52,6 +53,36 @@ typedef struct {
     int *fv;                       /* outward (CCW) cycles, local vertex ids, min key first */
     double volume;                 /* fan volume from the representatives' coordinates */
 } s_pcomb;
+
+/* The piece as an s_convh: the lattice vertices (representative coordinates) and
+ * the outward facet fans; fnormals are the per-triangle cross products (as
+ * volume_convhull expects). Returns 1 OK, 0 allocation error (*out zeroed). */
+static inline int pcomb_to_convh(const s_pcomb *P, const s_point *pts, s_convh *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->points.p = (s_point *)malloc(sizeof(s_point) * (size_t)(P->nv ? P->nv : 1));
+    out->faces    = (int *)malloc(sizeof(int) * 3 * (size_t)(P->ntri ? P->ntri : 1));
+    out->fnormals = (s_point *)malloc(sizeof(s_point) * (size_t)(P->ntri ? P->ntri : 1));
+    if (!out->points.p || !out->faces || !out->fnormals) {
+        free(out->points.p); free(out->faces); free(out->fnormals);
+        memset(out, 0, sizeof(*out));
+        return 0;
+    }
+    out->points.N = P->nv;
+    for (int v = 0; v < P->nv; v++) out->points.p[v] = pts[P->vrep[v]];
+    int t = 0;
+    for (int f = 0; f < P->nf; f++) {
+        int o = P->foff[f], k = P->foff[f+1] - o;
+        for (int i = 1; i + 1 < k; i++, t++) {
+            int a = P->fv[o], b = P->fv[o+i], c = P->fv[o+i+1];
+            out->faces[3*t] = a; out->faces[3*t+1] = b; out->faces[3*t+2] = c;
+            s_point A = out->points.p[a], B = out->points.p[b], C = out->points.p[c];
+            out->fnormals[t] = cross_prod(subtract_points(B, A), subtract_points(C, A));
+        }
+    }
+    out->Nf = t;
+    return 1;
+}
 
 static inline void pcomb_free(s_pcomb *P)
 {
@@ -134,21 +165,6 @@ static int pc_inc_cmp(const void *A, const void *B)
     if (a->n != b->n) return a->n < b->n ? -1 : 1;
     for (int i = 0; i < a->n; i++) if (a->c[i] != b->c[i]) return a->c[i] < b->c[i] ? -1 : 1;
     return (a->cand > b->cand) - (a->cand < b->cand);
-}
-
-/* 1 iff the candidates span no full-dimensional piece: there are none, or all
- * share a plane class (the PC_FLAT rule of pcomb_build, without the lattice). */
-static inline int pcomb_is_flat(const s_vlabel *labels, int n, const s_pc_geom *G)
-{
-    if (n == 0) return 1;
-    int acc[PC_MAXC], na = pc_classes(&labels[0], G, acc);
-    for (int i = 1; i < n && na; i++) {
-        int c[PC_MAXC], nc = pc_classes(&labels[i], G, c), m = 0;
-        for (int x = 0; x < na; x++)
-            for (int y = 0; y < nc; y++) if (acc[x] == c[y]) { acc[m++] = acc[x]; break; }
-        na = m;
-    }
-    return na > 0;
 }
 
 static inline int pc_popc(const uint64_t *x, int nw)

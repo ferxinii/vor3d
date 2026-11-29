@@ -79,8 +79,7 @@ static s_points random_seeds_in(const s_vor3d_domain *dom, int N)
 static s_vdiagram diagram(const s_points *seeds, const double *w, const s_vor3d_domain *dom,
                           int *kept, bool merge_orphans)
 {
-    s_vdiagram vd = vor3d_diagram(seeds, w, dom, &(s_vor3d_opts){ .tol_dup = TOL }, kept, !dom->is_convex,
-                                  merge_orphans);
+    s_vdiagram vd = vor3d_diagram(seeds, w, dom, &(s_vor3d_opts){ .tol_dup = TOL }, kept, merge_orphans);
     if (!vd.vcells) { fprintf(stderr, "vor3d_diagram failed\n"); exit(1); }
     printf("  diagram: %d cells, vol_rel_err %.2e\n", vd.seeds.N, vd.vol_rel_err);
     return vd;
@@ -288,7 +287,7 @@ static double orphan_volume(const s_vcell *c)
     if (c->N_surface < 2) return 0.0;
     double vmax = 0.0, sum = 0.0;
     for (int k = 0; k < c->N_surface; k++) {
-        double v = fabs(volume_trimesh(&c->surface[k]));
+        double v = fabs(volume_trimesh(&c->surface[k].mesh));
         sum += v;
         vmax = fmax(vmax, v);
     }
@@ -306,7 +305,7 @@ static void fig_orphans(void)
     double best_v = 0.0;
     for (int attempt = 0; attempt < 150; attempt++) {
         s_points seeds = random_seeds_in(&d, 8);
-        s_vdiagram raw = vor3d_diagram(&seeds, NULL, &d, &(s_vor3d_opts){ .tol_dup = TOL }, NULL, true, false);
+        s_vdiagram raw = vor3d_diagram(&seeds, NULL, &d, &(s_vor3d_opts){ .tol_dup = TOL }, NULL, false);
         double v = 0.0;
         for (int i = 0; raw.vcells && i < raw.seeds.N; i++) v = fmax(v, orphan_volume(&raw.vcells[i]));
         free_vdiagram(&raw);
