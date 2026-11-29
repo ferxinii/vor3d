@@ -1,7 +1,16 @@
-example/plots/
-example/example
-example/virtual_population/*
-.clangd
-.cache
+# Build trees
 build/
+build-*/
+example/build/
+
+# Outputs of the examples and benchmarks
+example/*.png
 example/*.vtk
+bench_results/
+
+# Editor / tooling
+.cache
+.clangd
+
+# Personal notes
+TODO.txt

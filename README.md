@@ -7,17 +7,13 @@ provides Delaunay / regular triangulations, constrained tetrahedralizations, alp
 medial axes and the volume of a union of balls.
 
 <p align="center">
-<img src="docs/img/torus.gif" alt="Voronoi diagram of 110 random seeds in a torus, spinning" width="480">
-</p>
-
-<p align="center">
-<img src="docs/img/cube.png" alt="Voronoi diagram in a cube" width="260">
-<img src="docs/img/sphere.png" alt="Voronoi diagram in a sphere" width="260">
-<img src="docs/img/torus.png" alt="Voronoi diagram in a torus" width="260">
+<img src="docs/img/cube.gif" alt="Voronoi diagram in a cube" width="260">
+<img src="docs/img/sphere.gif" alt="Voronoi diagram in a sphere" width="260">
+<img src="docs/img/torus.gif" alt="Voronoi diagram in a torus" width="260">
 <br>
-<img src="docs/img/cross.png" alt="Voronoi diagram in a 3D cross" width="260">
-<img src="docs/img/trefoil.png" alt="Voronoi diagram in a trefoil knot" width="260">
-<img src="docs/img/hollow_sphere.png" alt="Voronoi diagram in a hollow half sphere" width="260">
+<img src="docs/img/cross.gif" alt="Voronoi diagram in a 3D cross" width="260">
+<img src="docs/img/trefoil.gif" alt="Voronoi diagram in a trefoil knot" width="260">
+<img src="docs/img/hollow_sphere.gif" alt="Voronoi diagram in a hollow half sphere" width="260">
 </p>
 
 Random seeds in six domains (70 to 110 cells each). In all of them the cell volumes add up to the
@@ -77,9 +73,9 @@ set. You do not choose a method: building the domain tests convexity exactly and
 picks the clip kernel by itself.
 
 - **Convex domains** take the fast path: each cell is clipped directly against the domain's
-  faces, with no tetrahedralization. In the [benchmark](#performance), the sphere is 2x faster
-  than the flat-faced, non-convex cross and 17-110x faster than the curved non-convex domains
-  (torus, trefoil, hollow sphere).
+  faces, with no tetrahedralization. In the [benchmark](#performance), the convex sphere is
+  about 2x faster than the cross (non-convex, 108 boundary triangles), and 17-110x faster than
+  the torus, trefoil and hollow sphere (non-convex, 4k-10k boundary triangles).
 - **Non-convex domains** are tetrahedralized when the domain is built (an exact constrained
   Delaunay tetrahedralization after Diazzi et al. 2023, also available on its own as
   `tetrahedralize_trimesh`), and cells are clipped against those tets.
@@ -142,15 +138,15 @@ up to the union volume.
 
 ## Performance
 
-Voronoi diagrams of N uniformly random seeds in the six gallery domains (`bench/readme_bench.c`,
-run with `bench/readme_bench.sh`). Seeds are drawn in the bounding box and rejected until
+Voronoi diagrams of N uniformly random seeds in the six gallery domains (`tests/bench/readme_bench.c`,
+run with `tests/bench/readme_bench.sh`). Seeds are drawn in the bounding box and rejected until
 exactly N lie inside the domain, so every diagram has exactly N cells. Time is the CPU time of `vor3d_diagram` alone (the domain is
 built once beforehand), on one core of an Apple M2 Pro, default build (`-O3`, LTO, asserts on),
 every cell with its pieces, surface and neighbours, no orphan merging.
 
 <p align="center">
-<img src="docs/img/perf_time.png" alt="CPU time against number of cells, log-log" width="420">
-<img src="docs/img/perf_error.png" alt="Relative volume error against number of cells, log-log" width="420">
+<img src="docs/img/perf_time.png" alt="CPU time against number of cells, log-log" width="49%">
+<img src="docs/img/perf_error.png" alt="Relative volume error against number of cells, log-log" width="49%">
 </p>
 
 | CPU time (s) | 1k | 3k | 10k | 30k | 100k |

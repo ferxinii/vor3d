@@ -1,14 +1,14 @@
 #!/bin/bash
 # Build (optimized, asserts ON) and run the performance suite.
-# Usage: bench/bench.sh <label> [filter-substring]
+# Usage: tests/bench/bench.sh <label> [filter-substring]
 # Results are appended to bench_results/<label>.txt and echoed.
 # Uses the CMake default build (-O3 + LTO, asserts ON) plus -g for profiling.
 # Asserts in this codebase are load-bearing (e.g. id_where_equal_int falls
 # through to a bogus index if compiled out) -- never add -DNDEBUG here.
 set -e
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 
-LABEL="${1:?usage: bench/bench.sh <label> [filter]}"
+LABEL="${1:?usage: tests/bench/bench.sh <label> [filter]}"
 FILTER="$2"
 
 cmake -B build-bench -DCMAKE_C_FLAGS="-g" -DCMAKE_CXX_FLAGS="-g" \
@@ -16,7 +16,7 @@ cmake -B build-bench -DCMAKE_C_FLAGS="-g" -DCMAKE_CXX_FLAGS="-g" \
 cmake --build build-bench -j 8 > /dev/null
 
 G=build-bench/external/geometry/external
-cc -O3 -flto=thin -g -o build-bench/bench_suite bench/bench_suite.c \
+cc -O3 -flto=thin -g -o build-bench/bench_suite tests/bench/bench_suite.c \
     -Iinclude -Iexternal/geometry/include -Iexternal/geometry/external/robust_predicates \
     -Isrc -Isrc/hlibs \
     -DGEOMETRY_COMPILE_LP -DGEOMETRY_COMPILE_TESTS_IMPLICIT -DGEOMETRY_COMPILE_TESTS_POWER \

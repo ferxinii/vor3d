@@ -1,15 +1,15 @@
 #!/bin/bash
-# Build (CMake default: -O3 + LTO, asserts ON) and run bench/readme_bench.c, which prints the
+# Build (CMake default: -O3 + LTO, asserts ON) and run tests/bench/readme_bench.c, which prints the
 # README performance tables and writes perf_time.png / perf_error.png.
-# Usage: bench/readme_bench.sh [OUT_DIR=docs/img] [N_max=100000]
+# Usage: tests/bench/readme_bench.sh [OUT_DIR=docs/img] [N_max=100000]
 set -e
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 
 cmake -B build-bench -DCMAKE_BUILD_TYPE= > /dev/null
 cmake --build build-bench -j 8 > /dev/null
 
 G=build-bench/external/geometry/external
-cc -O3 -flto=thin -o build-bench/readme_bench bench/readme_bench.c \
+cc -O3 -flto=thin -o build-bench/readme_bench tests/bench/readme_bench.c \
     -Iinclude -Iexternal/geometry/include \
     -DGEOMETRY_COMPILE_LP -DGEOMETRY_COMPILE_TESTS_IMPLICIT -DGEOMETRY_COMPILE_TESTS_POWER \
     -DMESH_DIR="\"$PWD/example/meshes\"" \

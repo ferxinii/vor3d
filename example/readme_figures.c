@@ -28,6 +28,9 @@
 
 static const double TOL     = 1e-12;
 #define FIG_SIZE 800    /* PNG side, pixels */
+#define GIF_SIZE 300    /* gallery GIF side, pixels */
+#define GIF_FRAMES 60   /* frames per full turn */
+#define GIF_FPS 10      /* GIF_FRAMES / GIF_FPS = seconds per turn */
 
 static s_random_context RNG;
 static double rnd(void) { return random_uniform_double(&RNG); }
@@ -103,8 +106,8 @@ static void save_png(const r3d_scene *S, const char *name, r3d_view v)
  * Figures
  * ------------------------------------------------------------------------ */
 
-/* Voronoi diagram of N_seeds random seeds in dom (takes ownership of dom). */
-static void fig_diagram(const char *name, s_vor3d_domain dom, int N_seeds, r3d_view v, bool gif)
+/* Voronoi diagram of N_seeds random seeds in dom (takes ownership of dom), as a spinning GIF. */
+static void fig_diagram(const char *name, s_vor3d_domain dom, int N_seeds, r3d_view v)
 {
     printf("%s\n", name);
     s_points seeds = random_seeds_in(&dom, N_seeds);
@@ -112,13 +115,10 @@ static void fig_diagram(const char *name, s_vor3d_domain dom, int N_seeds, r3d_v
     unsigned *rgb = vor3d_plot_color_vcells(&vd);
     r3d_scene S = {0};
     vor3d_plot_add_vdiagram(&S, &vd, rgb, NULL);
-    save_png(&S, name, v);
-    if (gif) {
-        char path[512];
-        snprintf(path, sizeof path, "%s/%s.gif", FIG_DIR, name);
-        r3d_spin_gif(&S, path, v, 60, 480, 20);
-        printf("  wrote %s\n", path);
-    }
+    char path[512];
+    snprintf(path, sizeof path, "%s/%s.gif", FIG_DIR, name);
+    r3d_spin_gif(&S, path, v, GIF_FRAMES, GIF_SIZE, GIF_FPS);
+    printf("  wrote %s\n", path);
     r3d_scene_free(&S);
     free(rgb);
     free_vdiagram(&vd);
@@ -129,14 +129,14 @@ static void fig_diagram(const char *name, s_vor3d_domain dom, int N_seeds, r3d_v
 static void fig_gallery(void)
 {
     r3d_view v = { 62, 32, 0.86 };
-    fig_diagram("torus", load_domain("torus"), 110, (r3d_view){ 58, 30, 0.86 }, true);
-    fig_diagram("cube", box_domain(P3(0, 0, 0), P3(1, 1, 1)), 70, v, false);
+    fig_diagram("torus", load_domain("torus"), 110, (r3d_view){ 58, 30, 0.86 });
+    fig_diagram("cube", box_domain(P3(0, 0, 0), P3(1, 1, 1)), 70, v);
     s_points sp = r3d_icosphere(P3(0, 0, 0), 1.0, 3, NULL, NULL);   /* convex point set */
-    fig_diagram("sphere", vor3d_domain_from_points(&sp), 70, v, false);
+    fig_diagram("sphere", vor3d_domain_from_points(&sp), 70, v);
     free_points(&sp);
-    fig_diagram("cross", load_domain("cross"), 90, v, false);
-    fig_diagram("trefoil", load_domain("trefoil"), 110, (r3d_view){ 20, 20, 0.86 }, false);
-    fig_diagram("hollow_sphere", load_domain("bowl"), 80, (r3d_view){ 50, 30, 0.86 }, false);
+    fig_diagram("cross", load_domain("cross"), 90, v);
+    fig_diagram("trefoil", load_domain("trefoil"), 110, (r3d_view){ 20, 20, 0.86 });
+    fig_diagram("hollow_sphere", load_domain("bowl"), 80, (r3d_view){ 50, 30, 0.86 });
 }
 
 /* Same seeds, unweighted vs power: thin slab seen from above. Seeds are dots; the

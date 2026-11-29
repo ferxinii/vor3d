@@ -8,7 +8,7 @@
  * Output: two Markdown tables on stdout (time, error), and perf_time.png / perf_error.png
  * (log-log, needs gnuplot) in OUT_DIR. ~10 min for the full sweep on an Apple M-series.
  *
- * Usage: bench/readme_bench.sh [OUT_DIR=docs/img] [N_max=100000] */
+ * Usage: tests/bench/readme_bench.sh [OUT_DIR=docs/img] [N_max=100000] */
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>

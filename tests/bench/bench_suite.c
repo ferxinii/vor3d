@@ -1,6 +1,6 @@
 /* Performance baseline harness for the whole library (MEDAX_SPEEDUP_PLAN.md
  * refactor).  Times every pipeline with deterministic inputs so speed-ups can
- * be measured after each optimization step.  Run via bench/bench.sh <label>.
+ * be measured after each optimization step.  Run via tests/bench/bench.sh <label>.
  *
  * Benchmarks:
  *   winding_10k    : 10k inside/outside queries on the mesh (Fix 1 target)
@@ -15,7 +15,7 @@
  *
  * Usage: bench_suite <mesh.obj> [filter-substring]
  * Output: one "BENCH <name> <seconds> <detail>" line per benchmark on stdout.
- * Deterministic: srand(BENCH_SEED) before every benchmark.  bench/bench.sh
+ * Deterministic: srand(BENCH_SEED) before every benchmark.  tests/bench/bench.sh
  * passes example/meshes/trefoil.obj.
  */
 
