@@ -965,9 +965,10 @@ static int clip_vcell_clip_tet_lp(int seed_id, const s_points *seeds,
         double wt1 = seed_weights ? seed_weights[j1] : 0.0;
         double wt2 = seed_weights ? seed_weights[j2] : 0.0;
         s_point n1 = subtract_points(t1, s);
-        double d1 = 0.5*(dot_prod(t1,t1) - dot_prod(s,s)) + 0.5*(s_w - wt1);
+        /* solved for X - s: absolute |t|^2 - |s|^2 loses eps*|x|^2 */
+        double d1 = 0.5*dot_prod(n1,n1) + 0.5*(s_w - wt1);
         s_point n2 = subtract_points(t2, s);
-        double d2 = 0.5*(dot_prod(t2,t2) - dot_prod(s,s)) + 0.5*(s_w - wt2);
+        double d2 = 0.5*dot_prod(n2,n2) + 0.5*(s_w - wt2);
         for (int f = 0; f < 4; f++) {
             s_cid3 a = FC[f], b = { LP3_SEED, j1 }, c = { LP3_SEED, j2 };
             int keep = 1;
@@ -1003,14 +1004,14 @@ static int clip_vcell_clip_tet_lp(int seed_id, const s_points *seeds,
                               s.x,s.y,s.z, t1.x,t1.y,t1.z, t2.x,t2.y,t2.z) == 0)
                     continue;
                 s_point nf = cross_prod(subtract_points(Q,A), subtract_points(R,A));
-                double df = dot_prod(nf, A);
+                double df = dot_prod(nf, subtract_points(A, s));
                 double M[3][3] = {{n1.x,n1.y,n1.z},{n2.x,n2.y,n2.z},{nf.x,nf.y,nf.z}};
                 double rhs[3] = { d1, d2, df }, x[3];
                 /* Relative pivot test: numerical backstop. solve_3x3_ppivot
                  * returns the failing column (<3) with x unwritten on a bad pivot,
                  * so success is == 3 (all three pivots usable), not merely non-zero. */
                 if (solve_3x3_ppivot(M, rhs, x) == 3) {
-                    s_point Pt = { .x = x[0], .y = x[1], .z = x[2] };
+                    s_point Pt = { .x = s.x + x[0], .y = s.y + x[1], .z = s.z + x[2] };
                     /* Incidence: faces f + zf; bisectors = every partner through the
                      * point, by where it sits on the Voronoi edge:
                      *   zcap  == 0 -> ON the Voronoi vertex {s,j1,j2,zcap}: its
@@ -1640,7 +1641,7 @@ static int nface_face_crossings(const s_convh *ch, int fi, int seed_id,
     s_point s = seeds->p[seed_id];
     double s_w = seed_weights ? seed_weights[seed_id] : 0.0;
     s_point nf = cross_prod(subtract_points(Qq,Aq), subtract_points(Rq,Aq));
-    double df = dot_prod(nf, Aq);
+    double df = dot_prod(nf, subtract_points(Aq, s));   /* solved for X - s */
     for (int ei = 0; ei < n_edge; ei++) {
         int j1 = ve[4*ei+0], j2 = ve[4*ei+1];
         int cap[2] = { ve[4*ei+2], ve[4*ei+3] };
@@ -1695,13 +1696,13 @@ static int nface_face_crossings(const s_convh *ch, int fi, int seed_id,
             if (D->vc_off[v+1] - D->vc_off[v] > 1) continue;
         }
         s_point n1 = subtract_points(t1, s);
-        double d1 = 0.5*(dot_prod(t1,t1) - dot_prod(s,s)) + 0.5*(s_w - wt1);
+        double d1 = 0.5*dot_prod(n1,n1) + 0.5*(s_w - wt1);
         s_point n2 = subtract_points(t2, s);
-        double d2 = 0.5*(dot_prod(t2,t2) - dot_prod(s,s)) + 0.5*(s_w - wt2);
+        double d2 = 0.5*dot_prod(n2,n2) + 0.5*(s_w - wt2);
         double M[3][3] = {{n1.x,n1.y,n1.z},{n2.x,n2.y,n2.z},{nf.x,nf.y,nf.z}};
         double rhs[3] = { d1, d2, df }, x[3];
         if (solve_3x3_ppivot(M, rhs, x) != 3) continue;
-        s_point Pt = { .x = x[0], .y = x[1], .z = x[2] };
+        s_point Pt = { .x = s.x + x[0], .y = s.y + x[1], .z = s.z + x[2] };
         int32_t Bc[SV_NBIS]; int nb = 0, ndrop = 0;
         if (degen_s) nb = canonical_edge_cluster(seed_id, j1, j2, seeds, seed_weights,
                                                  nbr, NB, Bc, &ndrop);
@@ -2261,11 +2262,10 @@ static int clip_convex_hull(const s_convh *bp, s_point center, const s_points *r
                 s_point u = cross_prod(subtract_points(t1, s), subtract_points(t2, s));
                 s_point n1 = subtract_points(t1, s), n2 = subtract_points(t2, s);
                 double M[3][3] = {{n1.x,n1.y,n1.z},{n2.x,n2.y,n2.z},{u.x,u.y,u.z}};
-                double rhs[3] = { 0.5*(dot_prod(t1,t1) - dot_prod(s,s)) + 0.5*(s_w - wt1),
-                                  0.5*(dot_prod(t2,t2) - dot_prod(s,s)) + 0.5*(s_w - wt2),
-                                  dot_prod(u, s) }, x[3];
+                double rhs[3] = { 0.5*dot_prod(n1,n1) + 0.5*(s_w - wt1),   /* for X - s */
+                                  0.5*dot_prod(n2,n2) + 0.5*(s_w - wt2), 0.0 }, x[3];
                 if (solve_3x3_ppivot(M, rhs, x) != 3) continue;
-                s_point p0 = { .x = x[0], .y = x[1], .z = x[2] };
+                s_point p0 = { .x = s.x + x[0], .y = s.y + x[1], .z = s.z + x[2] };
                 nface_seed_line(bp, &geom, p0, u, -1e30, 1e30,
                                 fstamp, face_stamp, &fqueue, &seed_ok);
             }
