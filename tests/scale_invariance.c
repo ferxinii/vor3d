@@ -9,6 +9,13 @@
  *     |q(s)/s^k - q(1)| <= 1e-9 * mag  (mag = size of that quantity at s = 1).
  * Tolerances the caller sets are distances, so they are passed as TOL*s.
  *
+ * Translation: the box and trefoil diagrams are also built at s = 2^-10 shifted
+ * by dy = 4096 and compared against dy = 0 (same combinatorics, volumes within
+ * 1e-7). Their inputs are snapped to a dyadic grid so the shift is exact. The
+ * trefoil skips piece / surface counts: the CDT's Steiner points are rounded
+ * floats, so its tets may differ after the shift (cell volumes may not). Float vertex solves must work relative to a nearby point: an absolute
+ * |t|^2 - |s|^2 form loses eps*|x|^2 and fails this by orders of magnitude.
+ *
  * Scenes: convex box diagram (unweighted + weighted), non-convex trefoil diagram,
  * CDT of a closed mesh, delaunay_3d (unweighted + weighted), alpha shape (auto
  * alpha) + alpha complex, medial axis (vertices only, and scattered samples),
@@ -89,26 +96,33 @@ static void push_d(s_digest *g, double q, int k, double s, double mag) {
 static void free_digest(s_digest *g) { free(g->iv); free(g->dv); free(g->mag); memset(g, 0, sizeof *g); }
 
 static int n_fail = 0, n_cmp = 0;
-static void compare(const char *scene, double s, const s_digest *ref, const s_digest *g)
+static void compare_tol(const char *scene, const char *lbl, const s_digest *ref,
+                        const s_digest *g, double tol)
 {
     n_cmp++;
     int bad = 0;
-    if (ref->ni != g->ni) { printf("  FAIL %-14s s=2^%-3d int count %d vs %d\n", scene, (int)log2(s), g->ni, ref->ni); bad = 1; }
+    if (ref->ni != g->ni) { printf("  FAIL %-14s %-6s int count %d vs %d\n", scene, lbl, g->ni, ref->ni); bad = 1; }
     else for (int i = 0; i < g->ni; i++) if (g->iv[i] != ref->iv[i]) {
-        printf("  FAIL %-14s s=2^%-3d int[%d] = %d vs %d   context:", scene, (int)log2(s), i, g->iv[i], ref->iv[i]);
+        printf("  FAIL %-14s %-6s int[%d] = %d vs %d   context:", scene, lbl, i, g->iv[i], ref->iv[i]);
         for (int j = (i > 6 ? i - 6 : 0); j < i + 4 && j < g->ni; j++) printf(" %d/%d", g->iv[j], ref->iv[j]);
         printf("\n"); bad = 1; break;
     }
     double worst = 0;
-    if (!bad && ref->nd != g->nd) { printf("  FAIL %-14s s=2^%-3d double count %d vs %d\n", scene, (int)log2(s), g->nd, ref->nd); bad = 1; }
+    if (!bad && ref->nd != g->nd) { printf("  FAIL %-14s %-6s double count %d vs %d\n", scene, lbl, g->nd, ref->nd); bad = 1; }
     if (!bad) for (int i = 0; i < g->nd; i++) {
         double a = g->dv[i], b = ref->dv[i], m = ref->mag[i] > 0 ? ref->mag[i] : 1;
         double e = (isnan(a) && isnan(b)) ? 0 : fabs(a - b) / m;
         if (!(e <= worst)) worst = isnan(e) ? INFINITY : e;
     }
-    if (!bad && worst > 1e-9) { printf("  FAIL %-14s s=2^%-3d max rel deviation %.3g\n", scene, (int)log2(s), worst); bad = 1; }
-    if (!bad) printf("  ok   %-14s s=2^%-3d (%d ints, %d doubles, max rel dev %.3g)\n", scene, (int)log2(s), g->ni, g->nd, worst);
+    if (!bad && worst > tol) { printf("  FAIL %-14s %-6s max rel deviation %.3g\n", scene, lbl, worst); bad = 1; }
+    if (!bad) printf("  ok   %-14s %-6s (%d ints, %d doubles, max rel dev %.3g)\n", scene, lbl, g->ni, g->nd, worst);
     n_fail += bad;
+}
+
+static void compare(const char *scene, double s, const s_digest *ref, const s_digest *g)
+{
+    char lbl[16]; snprintf(lbl, sizeof lbl, "s=2^%d", (int)log2(s));
+    compare_tol(scene, lbl, ref, g, 1e-9);
 }
 
 static s_points scaled_points(const s_point *p, int N, double s) {
@@ -123,7 +137,10 @@ static s_trimesh scaled_mesh(const s_trimesh *m, double s) {
     return out;
 }
 
-static void digest_diagram(s_digest *g, const s_vdiagram *vd, const int *kept, int Nin, double s, double mag) {
+/* mesh_counts = 0 drops the piece / surface-mesh counts (they follow the CDT,
+ * whose float Steiner points are not translation invariant). */
+static void digest_diagram(s_digest *g, const s_vdiagram *vd, const int *kept, int Nin, double s,
+                           double mag, int mesh_counts) {
     push_i(g, vdiagram_is_valid(vd));
     if (!vdiagram_is_valid(vd)) return;
     push_iv(g, kept, Nin);
@@ -134,8 +151,11 @@ static void digest_diagram(s_digest *g, const s_vdiagram *vd, const int *kept, i
     push_d(g, vd->vol_rel_err, 0, s, 1);
     for (int i = 0; i < vd->seeds.N; i++) {
         const s_vcell *c = &vd->vcells[i];
-        push_i(g, c->seed_id); push_i(g, c->N_pieces); push_i(g, c->N_surface);
-        for (int j = 0; j < c->N_surface; j++) { push_i(g, c->surface[j].mesh.points.N); push_i(g, c->surface[j].mesh.Nf); }
+        push_i(g, c->seed_id);
+        if (mesh_counts) {
+            push_i(g, c->N_pieces); push_i(g, c->N_surface);
+            for (int j = 0; j < c->N_surface; j++) { push_i(g, c->surface[j].mesh.points.N); push_i(g, c->surface[j].mesh.Nf); }
+        }
         push_d(g, c->volume, 3, s, mag);
     }
 }
@@ -149,8 +169,12 @@ static void digest_tetmesh(s_digest *g, const s_tetmesh *t, double s, double mag
 
 /* ---- scenes: each fills a digest for scale s ---- */
 
-static void scene_box(s_digest *g, double s, int weighted) {
-    s_point k[8]; for (int i = 0; i < 8; i++) k[i] = (s_point){{{ (i & 1) * s, (i >> 1 & 1) * s, (i >> 2 & 1) * s }}};
+/* Snap x to the grid s*2^-30: commutes with power-of-two scaling, and keeps
+ * x + dy exact for |dy| <= 2^22 s, so a translated scene is an exact translate. */
+static double snap(double x, double s) { return ldexp(nearbyint(ldexp(x / s, 30)), -30) * s; }
+
+static void scene_box(s_digest *g, double s, int weighted, double dy) {
+    s_point k[8]; for (int i = 0; i < 8; i++) k[i] = (s_point){{{ (i & 1) * s, (i >> 1 & 1) * s + dy, (i >> 2 & 1) * s }}};
     s_points kp = { 8, k };
     s_vor3d_domain d = dom_points(&kp, s);
     push_i(g, vor3d_domain_is_valid(&d));
@@ -158,12 +182,13 @@ static void scene_box(s_digest *g, double s, int weighted) {
     s_point sd[N]; double w[N];
     rseed(11 + weighted);
     for (int i = 0; i < N; i++) {
-        sd[i] = (s_point){{{ rnd(.05, .95) * s, rnd(.05, .95) * s, rnd(.05, .95) * s }}};
+        sd[i] = (s_point){{{ snap(rnd(.05, .95) * s, s), snap(rnd(.05, .95) * s, s) + dy,
+                             snap(rnd(.05, .95) * s, s) }}};
         w[i] = rnd(0, 0.02) * s * s;
     }
     s_points sp = { N, sd }; int kept[N];
     s_vdiagram vd = diagram(&sp, weighted ? w : NULL, &d, s, kept);
-    digest_diagram(g, &vd, kept, N, s, 1.0);
+    digest_diagram(g, &vd, kept, N, s, 1.0, 1);
     free_vdiagram(&vd); free_vor3d_domain(&d);
 }
 
@@ -177,8 +202,14 @@ static double bbox_diag(const s_trimesh *m, s_point *lo, s_point *hi) {
     return sqrt(pow(hi->x - lo->x, 2) + pow(hi->y - lo->y, 2) + pow(hi->z - lo->z, 2));
 }
 
-static void scene_trefoil(s_digest *g, double s) {
-    s_trimesh m = scaled_mesh(&g_trefoil, s);
+static void scene_trefoil(s_digest *g, double s, double dy, int mesh_counts) {
+    s_points mp = scaled_points(g_trefoil.points.p, g_trefoil.points.N, s);
+    for (int i = 0; i < mp.N; i++) {
+        for (int k = 0; k < 3; k++) mp.p[i].coords[k] = snap(mp.p[i].coords[k], s);
+        mp.p[i].y += dy;
+    }
+    s_trimesh m = mesh_from_arrays(mp.p, mp.N, g_trefoil.faces, g_trefoil.Nf);
+    free_points(&mp);
     push_i(g, trimesh_is_valid(&m));
     s_vor3d_domain d = dom_mesh(&m, s);
     push_i(g, vor3d_domain_is_valid(&d));
@@ -189,10 +220,10 @@ static void scene_trefoil(s_digest *g, double s) {
     s_point sd[N];
     rseed(21);
     for (int i = 0; i < N; i++) for (int k = 0; k < 3; k++)
-        sd[i].coords[k] = rnd(lo.coords[k], hi.coords[k]) * s;
+        sd[i].coords[k] = snap(rnd(lo.coords[k], hi.coords[k]) * s, s) + (k == 1 ? dy : 0);
     s_points sp = { N, sd }; int kept[N];
     s_vdiagram vd = diagram(&sp, NULL, &d, s, kept);
-    digest_diagram(g, &vd, kept, N, s, mag);
+    digest_diagram(g, &vd, kept, N, s, mag, mesh_counts);
     free_vdiagram(&vd); free_vor3d_domain(&d); free_trimesh(&m);
 }
 
@@ -321,9 +352,9 @@ int main(void)
         free_digest(&ref);                                                \
     } while (0)
 
-    RUN("box",            scene_box(g, s, 0));
-    RUN("box_weighted",   scene_box(g, s, 1));
-    RUN("trefoil_ncvx",   scene_trefoil(g, s));
+    RUN("box",            scene_box(g, s, 0, 0));
+    RUN("box_weighted",   scene_box(g, s, 1, 0));
+    RUN("trefoil_ncvx",   scene_trefoil(g, s, 0, 1));
     RUN("cdt_cross",      scene_cdt(g, s));
     RUN("dt",             scene_dt(g, s, 0));
     RUN("dt_weighted",    scene_dt(g, s, 1));
@@ -331,6 +362,18 @@ int main(void)
     RUN("medax_verts",    scene_medax(g, s, 0));
     RUN("medax_scatter",  scene_medax(g, s, 1));
     RUN("volsph",         scene_volsph(g, s));
+
+    /* translation: dy = 0 vs dy = 4096 at s = 2^-10 */
+#define RUN_T(name, call) do {                                            \
+        double s = 0x1p-10, dy; s_digest ref = {0}, cur = {0}, *g;        \
+        dy = 0;    g = &ref; call;                                        \
+        dy = 4096; g = &cur; call;                                        \
+        compare_tol(name, "dy=4096", &ref, &cur, 1e-7);                   \
+        free_digest(&ref); free_digest(&cur);                             \
+    } while (0)
+    RUN_T("box",          scene_box(g, s, 0, dy));
+    RUN_T("box_weighted", scene_box(g, s, 1, dy));
+    RUN_T("trefoil_ncvx", scene_trefoil(g, s, dy, 0));
 
     free_trimesh(&g_trefoil); free_trimesh(&g_torus); free_trimesh(&g_cross);
     printf("scale_invariance: %d/%d comparisons agree\n", n_cmp - n_fail, n_cmp);
