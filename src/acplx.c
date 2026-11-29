@@ -12,10 +12,10 @@
 
 
 /* Test for every simplex: return true if simplex satisfies radius and conflict conditions */
-bool acplx_tet_in(const s_scplx *scplx, const s_ncell *nc, double alpha, bool has_big_tetra)
+bool acplx_tet_in(const s_scplx *scplx, const s_ncell *nc, double alpha)
 {   /* Always conflict free, so only check radius condition */
-    if (has_big_tetra && (nc->vertex_id[0] < 4 || nc->vertex_id[1] < 4 ||
-                          nc->vertex_id[2] < 4 || nc->vertex_id[3] < 4 )) {
+    if (nc->vertex_id[0] < 4 || nc->vertex_id[1] < 4 ||
+        nc->vertex_id[2] < 4 || nc->vertex_id[3] < 4) {
         return false;
     }
 
@@ -26,12 +26,10 @@ bool acplx_tet_in(const s_scplx *scplx, const s_ncell *nc, double alpha, bool ha
 
 
 static bool face_test(const s_scplx *scplx, const s_ncell *nc, int face_localid,
-                      double alpha, bool has_big_tetra)
+                      double alpha)
 {
-    if (has_big_tetra) {
-        int fid[3]; extract_ids_face(nc, 2, &face_localid, fid);
-        if (fid[0] < 4 || fid[1] < 4 || fid[2] < 4) return false;
-    }
+    int fid[3]; extract_ids_face(nc, 2, &face_localid, fid);
+    if (fid[0] < 4 || fid[1] < 4 || fid[2] < 4) return false;
 
     /* 1) Radius condition. */
     s_point p[3]; double w[3];
@@ -41,7 +39,7 @@ static bool face_test(const s_scplx *scplx, const s_ncell *nc, int face_localid,
     /* 2) Conflict condition. */
     /* Vertex opposite in nc */
     int vid1 = nc->vertex_id[face_localid];
-    if (!has_big_tetra || vid1 >= 4)   
+    if (vid1 >= 4)
         if (test_orthosphere(3, p, w, scplx->points.p[vid1], 
                              scplx->weights ? scplx->weights[vid1] : 0.0) > 0)
             return false;
@@ -52,7 +50,7 @@ static bool face_test(const s_scplx *scplx, const s_ncell *nc, int face_localid,
         int opp_local;
         face_localid_of_adjacent_ncell(nc, 2, &face_localid, face_localid, &opp_local);
         int vid2 = opp->vertex_id[opp_local];
-        if (!has_big_tetra || vid2 >= 4)
+        if (vid2 >= 4)
             if (test_orthosphere(3, p, w, scplx->points.p[vid2], 
                                  scplx->weights ? scplx->weights[vid2] : 0.0) > 0)
                 return false;
@@ -65,7 +63,6 @@ static bool face_test(const s_scplx *scplx, const s_ncell *nc, int face_localid,
 typedef struct {
     s_scplx *scplx;
     int gid0, gid1;
-    bool has_big_tetra;
     s_point edge_p[2];
     double edge_w[2];
     bool empty_ball_ok;   /* output */
@@ -77,7 +74,7 @@ static bool AUX_check_edge_acplx(void *C, const s_ncell *nc)
     if (ctx->empty_ball_ok) {
         for (int v = 0; v < 4; ++v) {
             int vid = nc->vertex_id[v];
-            if (ctx->has_big_tetra && vid < 4) continue;
+            if (vid < 4) continue;
             if (vid == ctx->gid0 || vid == ctx->gid1) continue;
             
             s_point pv = ctx->scplx->points.p[vid];
@@ -92,11 +89,11 @@ static bool AUX_check_edge_acplx(void *C, const s_ncell *nc)
 }
 
 static bool edge_test(s_scplx *scplx, const s_ncell *nc, const int edge_endpoints[2],
-                      double alpha, bool has_big_tetra)
+                      double alpha)
 {
     int gid0 = nc->vertex_id[edge_endpoints[0]];
     int gid1 = nc->vertex_id[edge_endpoints[1]];
-    if (has_big_tetra && (gid0 < 4 || gid1 < 4)) return false;
+    if (gid0 < 4 || gid1 < 4) return false;
 
     int omitted[2];  /* The other two local ids */
     for (int k=0, i=0; i<4; i++) if (i != edge_endpoints[0] && i != edge_endpoints[1])
@@ -112,7 +109,6 @@ static bool edge_test(s_scplx *scplx, const s_ncell *nc, const int edge_endpoint
     edge_test_ctx ctx = {
         .scplx = scplx,
         .gid0 = gid0, .gid1 = gid1,
-        .has_big_tetra = has_big_tetra,
         .edge_p[0] = p[0], .edge_p[1] = p[1],
         .edge_w[0] = w[0], .edge_w[1] = w[1],
         .empty_ball_ok = true,
@@ -123,10 +119,10 @@ static bool edge_test(s_scplx *scplx, const s_ncell *nc, const int edge_endpoint
 
 
 static bool vertex_test(s_scplx *scplx, s_ncell *nc, int v_localid, double alpha,
-                        bool has_big_tetra, s_dynarray *buff_ncellPTR)
+                        s_dynarray *buff_ncellPTR)
 {
     int vid = nc->vertex_id[v_localid];
-    if (has_big_tetra && (vid < 4)) return false;
+    if (vid < 4) return false;
 
     /* 1) Radius condition */
     s_point pi_pt = scplx->points.p[vid];
@@ -155,7 +151,7 @@ static bool vertex_test(s_scplx *scplx, s_ncell *nc, int v_localid, double alpha
         for (int j = 0; j < 4; j++) {
             int vjd = (*tc)->vertex_id[j];
             if (vjd == vid) continue;
-            if (has_big_tetra && vjd < 4) continue;
+            if (vjd < 4) continue;
             s_point pj = scplx->points.p[vjd];
             double  wj = scplx->weights ? scplx->weights[vjd] : 0.0;
             if (test_orthosphere(1, &pi_pt, &pi_wt, pj, wj) > 0) return false;
@@ -315,7 +311,7 @@ static int mark_recursive_ncell(s_ncell *nc, s_hash_table *ht_faces,
 }
 
 
-int alpha_complex_mark(s_scplx *scplx, bool has_big_tetra, double alpha, s_dynarray *buff_ncellPTR,
+int alpha_complex_mark(s_scplx *scplx, double alpha, s_dynarray *buff_ncellPTR,
                        s_hash_table *out_faces, s_hash_table *out_edges,
                        bool *out_vertices)
 {
@@ -335,7 +331,7 @@ int alpha_complex_mark(s_scplx *scplx, bool has_big_tetra, double alpha, s_dynar
 
     /* Detect ncells */
     for (s_ncell *nc = scplx->head; nc; nc = nc->next) {
-        if (acplx_tet_in(scplx, nc, alpha, has_big_tetra))
+        if (acplx_tet_in(scplx, nc, alpha))
             if (!mark_recursive_ncell(nc, &ht_faces, &ht_edges, vmark)) goto fail;
     }
 
@@ -343,7 +339,7 @@ int alpha_complex_mark(s_scplx *scplx, bool has_big_tetra, double alpha, s_dynar
     for (s_ncell *nc = scplx->head; nc; nc = nc->next) for (int i=0; i<4; i++) {
         int face_vid[3]; extract_ids_face(nc, 2, &i, face_vid); sort3(face_vid);
         if (!hash_get(&ht_faces, face_vid)) { 
-            if (face_test(scplx, nc, i, alpha, has_big_tetra)) {
+            if (face_test(scplx, nc, i, alpha)) {
                 if (!mark_recursive_face(face_vid, &ht_faces, &ht_edges, vmark)) goto fail;
             } else {
                 if (!hash_insert(&ht_faces, face_vid, &f)) goto fail;
@@ -356,7 +352,7 @@ int alpha_complex_mark(s_scplx *scplx, bool has_big_tetra, double alpha, s_dynar
         for (int i=0; i<3; i++) for (int j=i+1; j<4; j++) {
             int edge_vid[2] = {nc->vertex_id[i], nc->vertex_id[j]}; sort2(edge_vid);
             if (!hash_get(&ht_edges, edge_vid)) {
-                if (edge_test(scplx, nc, (int[2]){i,j}, alpha, has_big_tetra)) {
+                if (edge_test(scplx, nc, (int[2]){i,j}, alpha)) {
                     if (!mark_recursive_edge(edge_vid, &ht_edges, vmark)) goto fail;
                 } else {
                     if (!hash_insert(&ht_edges, edge_vid, &f)) goto fail;
@@ -370,7 +366,7 @@ int alpha_complex_mark(s_scplx *scplx, bool has_big_tetra, double alpha, s_dynar
         for (int i=0; i<4; i++) {
             int vid = nc->vertex_id[i];
             if (!vmark[vid].seen) {
-                if (vertex_test(scplx, nc, i, alpha, has_big_tetra, buff_ncellPTR)) {
+                if (vertex_test(scplx, nc, i, alpha, buff_ncellPTR)) {
                     vmark[vid].in_acplx = true;
                     vmark[vid].seen = true;
                 } else {
@@ -487,7 +483,7 @@ s_alpha_complex alpha_complex_3d(const s_vor3d_opts *opts, const s_points *pts,
     bool *vin = malloc(dt.points.N * sizeof(bool));
     s_dynarray buff = dynarray_initialize(sizeof(s_ncell *), 64);
     if (!vin || !buff.items) goto fail;
-    if (!alpha_complex_mark(&dt, true, alpha, &buff, &ht_faces, &ht_edges, vin)) goto fail;
+    if (!alpha_complex_mark(&dt, alpha, &buff, &ht_faces, &ht_edges, vin)) goto fail;
     marked = true;
 
     /* 3. Compact the vertices of K: DT vid -> K index (monotone in vid). */

@@ -278,7 +278,7 @@ static int nearest_seed(s_scplx *seed_dt, const s_points *rs, const double *seed
     return cur;
 }
 
-/* 2a: exact owner cell of every CDT vertex, precomputed once (indexed by dense
+/* Exact owner cell of every CDT vertex, precomputed once (indexed by dense
  * cdt point id). owner[v] = the seed whose Voronoi cell contains cdt point v
  * (== the nearest seed; by the Voronoi-cell theorem, "closer to s than every
  * neighbour of s" == "closer to s than every seed"). tie[v] = 1 iff v is
@@ -820,7 +820,7 @@ static int clip_vcell_clip_tet_lp(int seed_id, const s_points *seeds,
         }
     }
 
-    /* ---- (b) tet vertices inside the cell (2a: owner[] memo) ---- */
+    /* ---- (b) tet vertices inside the cell (owner[] memo) ---- */
     for (int j = 0; j < 4; j++) {
         int V = tet_vids[j];
         int keep = 1;
@@ -915,7 +915,7 @@ static int clip_vcell_clip_tet_lp(int seed_id, const s_points *seeds,
         /* A DT-dual circumcentre is a Voronoi vertex, so by the empty-sphere
          * property it is inside every bisector -- only the 4 tet faces need
          * testing (no O(N) bisector filter).
-         * 2b: a Voronoi vertex is strictly inside exactly one tet. resolved_vtx[vi]
+         * A Voronoi vertex is strictly inside exactly one tet. resolved_vtx[vi]
          * caches that tet (0 = unresolved). Resolved elsewhere -> skip, no
          * predicates; resolved here -> keep, no predicates; else test the 4 faces
          * and memoize only on strict containment (a dual ON a face is in 2 tets,
@@ -1056,7 +1056,7 @@ err:
     return -1;
 }
 
-/* Part II: emit an INTERIOR cell as its whole convex Voronoi cell -- the lattice
+/* Emit an INTERIOR cell as its whole convex Voronoi cell -- the lattice
  * of its dual circumcentres (Voronoi vertices). Valid because an interior cell
  * lies entirely inside the domain, so it is not carved by any tet. pc_out: exact
  * face lattice, as in clip_vcell_clip_tet_lp. Returns 1 (pc_out filled), -1
@@ -2821,13 +2821,6 @@ cleanup:
     return rc;
 }
 
-/* Inverse (tet-outer) clip of the whole domain. For each interior CDT tet, find
- * the Voronoi cells that carve it (seed-DT point location of the tet centroid +
- * vertices, then a flood fill over Voronoi adjacency, keeping neighbours of any
- * cell whose clip is non-empty) and clip each, scattering the pieces into
- * per-cell accumulators. Fills vcells[0..N-1]. No AABBs, no candidate lists.
- * The domain CDT may be interior-only or flagged (exterior pockets are skipped).
- * Returns 1 on success, 0 on allocation error. */
 /* Keep one piece of cell i from its exact lattice pc (cb holds its candidates):
  * the public piece, its outward facet triangles in surf_i, its volume in *vol_i.
  * An exactly non-flat piece whose float volume is <= 0 (sub-ulp sliver) is kept
@@ -2856,6 +2849,13 @@ static int keep_lattice_piece(const s_pcomb *pc, const struct ncvx_cellbuf *cb, 
     return 1;
 }
 
+/* Inverse (tet-outer) clip of the whole domain. For each interior CDT tet, find
+ * the Voronoi cells that carve it (seed-DT point location of the tet centroid +
+ * vertices, then a flood fill over Voronoi adjacency, keeping neighbours of any
+ * cell whose clip is non-empty) and clip each, scattering the pieces into
+ * per-cell accumulators. Fills vcells[0..N-1]. No AABBs, no candidate lists.
+ * The domain CDT may be interior-only or flagged (exterior pockets are skipped).
+ * Returns 1 on success, 0 on allocation error. */
 static int clip_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
                        s_scplx *seed_dt, const struct ncvx_cell_adjacency *adj,
                        bool merge_orphans,
@@ -2863,10 +2863,10 @@ static int clip_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
 {
     int N = real_seeds->N;
     const double *seed_weights = seed_dt->weights;        /* NULL = unweighted */
-    int  *owner    = NULL;                                /* 2a: per-CDT-vertex owner cell */
+    int  *owner    = NULL;                                /* per-CDT-vertex owner cell */
     char *tie      = NULL;
-    int  *resolved = NULL;                                /* 2b: per-dual containing tet id */
-    char *cellkind = NULL;                                /* Part II: 0 interior, 1 boundary */
+    int  *resolved = NULL;                                /* per-dual containing tet id */
+    char *cellkind = NULL;                                /* 0 interior, 1 boundary */
     s_dynarray *pcs   = calloc((size_t)N, sizeof(s_dynarray));
     s_dynarray *surf  = calloc((size_t)N, sizeof(s_dynarray));
     /* merge_orphans: per-cell s_mo_slot array. One slot per piece that
@@ -2895,7 +2895,7 @@ static int clip_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
     cb.adj = adj;
     if (!(cb.degen = seed_degenerate_flags(seed_dt, real_seeds, seed_weights, N))) goto err;
 
-    /* Part II classification. A cell is BOUNDARY if it is unbounded (an unbounded
+    /* Cell classification. A cell is BOUNDARY if it is unbounded (an unbounded
      * Voronoi edge -> apex == -1) or it can reach the domain surface; otherwise
      * INTERIOR (its whole convex Voronoi cell lies inside the domain and is emitted
      * directly, skipping all per-tet clips). The reach test uses the one-sided

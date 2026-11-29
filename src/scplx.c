@@ -135,39 +135,6 @@ void free_complex(s_scplx *scplx)
 }
 
 
-void assert_point2tet(const s_scplx *scplx)
-{
-    if (!scplx->point2tet) return;
-
-    /* Every tet's vertices must have a non-NULL entry that contains that vertex. */
-    for (const s_ncell *c = scplx->head; c; c = c->next) {
-        for (int k = 0; k < 4; k++) {
-            int v = c->vertex_id[k];
-            if (!scplx->point2tet[v]) {
-                fprintf(stderr, "assert_point2tet: vertex %d in tet %p has NULL point2tet\n",
-                        v, (const void *)c);
-                assert(scplx->point2tet[v]);
-            }
-        }
-    }
-
-    /* Every non-NULL entry must point to a tet that contains that vertex. */
-    for (int v = 0; v < scplx->points.N; v++) {
-        s_ncell *t = scplx->point2tet[v];
-        if (!t) continue;
-        int found = 0;
-        for (int k = 0; k < 4; k++) found |= (t->vertex_id[k] == v);
-        if (!found) {
-            fprintf(stderr, "assert_point2tet: point2tet[%d] = %p does not contain vertex %d"
-                    " (has %d %d %d %d)\n",
-                    v, (void *)t,
-                    v, t->vertex_id[0], t->vertex_id[1], t->vertex_id[2], t->vertex_id[3]);
-            assert(found);
-        }
-    }
-}
-
-
 // void write_ncell3d_file(const s_scplx *scplx, const s_ncell *ncell, FILE *file)
 // {
 //     fprintf(file, "%f %f %f\n", scplx->points.p[ncell->vertex_id[0]].x,

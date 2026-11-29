@@ -122,11 +122,6 @@ s_scplx dt_builder_end(s_dt_builder *b, bool keep_big_tetra, int *out_Nreal,
 
 
 
-int N_ncells_not_big_tetra(s_scplx *scplx);  /* Only makes sense if scplx has kept big_tetra */
-
-
-
-
 /* Build a Constrained Delaunay Tetrahedralization of the interior of a closed
  * trimesh, using only the mesh boundary vertices (plus any Steiner midpoints
  * inserted on edges that are missing from the initial DT).
@@ -146,11 +141,6 @@ s_scplx tetrahedralize_interior_trimesh(const s_trimesh *mesh, double TOL);
  * Returns an empty s_scplx ({0}) on error. */
 s_scplx tetrahedralize_domain_flagged(const s_trimesh *mesh, double TOL);
 
-
-
-/* Insert a single point into an existing (sentinel-stripped) DT via Bowyer-Watson.
- * Returns the new point index on success, -1 on failure or near-duplicate. */
-int scplx_insert_point(s_scplx *dt, s_point p, double TOL);
 
 
 #endif

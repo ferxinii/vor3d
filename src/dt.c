@@ -1900,29 +1900,6 @@ static int insert_one_point(s_scplx *scplx, int point_id, s_dstack *stack, doubl
     return flip_cascade(scplx, point_id, stack, ignored);
 }
 
-int scplx_insert_point(s_scplx *dt, s_point p, double TOL)
-{
-    int new_id = dt->points.N;
-    s_point *tmp = realloc(dt->points.p, (size_t)(new_id + 1) * sizeof(s_point));
-    if (!tmp) return -1;
-    dt->points.p = tmp;
-    dt->points.p[new_id] = p;
-    dt->points.N = new_id + 1;
-
-    bool *ignored = calloc((size_t)(new_id + 1), sizeof(bool));
-    if (!ignored) { dt->points.N--; return -1; }
-
-    s_dstack stack = stack_create();
-    if (!stack.entry) { free(ignored); dt->points.N--; return -1; }
-
-    int res = insert_one_point(dt, new_id, &stack, TOL, ignored);
-    stack_free(&stack);
-    free(ignored);
-
-    if (res <= 0) { dt->points.N--; return -1; }
-    return new_id;
-}
-
 /*
  * kept_idx, if non-NULL, is composed in place: for each i in [0, N_kept_idx),
  * if kept_idx[i] is a valid index into the pre-compaction "real seed" range
@@ -2343,7 +2320,6 @@ s_scplx dt_builder_end(s_dt_builder *b, bool keep_big_tetra, int *out_Nreal,
     b->_l2g_ids = NULL;
     b->dt.l2g_ids = NULL;
 
-    // assert_point2tet(&b->dt);
     return b->dt;
 }
 
@@ -2390,23 +2366,5 @@ s_scplx construct_dt_3d(const s_points *points, const double *weights,
     if (out_Nreal != NULL && *out_Nreal <= points->N)
         b._N_original = *out_Nreal;
     return dt_builder_end(&b, keep_big_tetra, out_Nreal, NULL, 0);
-}
-
-
-
-
-int N_ncells_not_big_tetra(s_scplx *scplx)
-{
-    int N_remove = 0;
-
-    s_ncell *current = scplx->head;
-    while (current) {
-        for (int ii=0; ii<4; ii++) if (current->vertex_id[ii] < 4) {
-            N_remove++;
-            break;
-        }
-        current = current->next;
-    }
-    return scplx->N_ncells - N_remove;
 }
 

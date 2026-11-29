@@ -55,7 +55,7 @@ static int mark_by_alpha(s_scplx *dt, double alpha)
 {
     int count = 0;
     for (s_ncell *nc = dt->head; nc; nc = nc->next) {
-        nc->mask_alpha = acplx_tet_in(dt, nc, alpha, /*has_big_tetra=*/true);
+        nc->mask_alpha = acplx_tet_in(dt, nc, alpha);
         if (nc->mask_alpha) count++;
     }
     return count;

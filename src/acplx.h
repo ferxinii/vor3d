@@ -16,9 +16,9 @@
 #include "./hlibs/dynarray.h"
 
 /* Tet predicate: true iff the tet's orthoball has squared radius <= alpha
- * (tets of a regular triangulation are always conflict-free).  With
- * has_big_tetra, sentinel-touching tets (any vertex id < 4) are never in. */
-bool acplx_tet_in(const s_scplx *scplx, const s_ncell *nc, double alpha, bool has_big_tetra);
+ * (tets of a regular triangulation are always conflict-free).  scplx still has
+ * its sentinels: sentinel-touching simplices (any vertex id < 4) are never in. */
+bool acplx_tet_in(const s_scplx *scplx, const s_ncell *nc, double alpha);
 
 /* Mark the alpha complex K of scplx.
  *   - nc->mask_alpha = true for every tet in K (left untouched otherwise, so
@@ -32,7 +32,7 @@ bool acplx_tet_in(const s_scplx *scplx, const s_ncell *nc, double alpha, bool ha
  * Returns 1 on success, 0 on allocation failure; on 0 nothing is left
  * allocated in out_faces / out_edges and out_vertices is unspecified.  On 1 the
  * caller frees both tables with hash_free. */
-int alpha_complex_mark(s_scplx *scplx, bool has_big_tetra, double alpha, s_dynarray *buff_ncellPTR,
+int alpha_complex_mark(s_scplx *scplx, double alpha, s_dynarray *buff_ncellPTR,
                        s_hash_table *out_faces, s_hash_table *out_edges,
                        bool *out_vertices);
 

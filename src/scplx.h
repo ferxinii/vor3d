@@ -76,7 +76,6 @@ s_tetmesh tetmesh_from_scplx(s_scplx *C, int *vid_map);
  * mask_alpha_only (neighbors outside the exported set -> -1). Resets every
  * mark_token to 0. */
 s_tetmesh tetmesh_from_scplx_cells(s_scplx *C, bool mask_alpha_only, int *vid_map);
-void assert_point2tet(const s_scplx *scplx);
 
 
 int test_point_in_ncell(const s_scplx *scplx, const s_ncell *ncell, s_point query);

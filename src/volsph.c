@@ -665,8 +665,8 @@ static double union_core(const s_points *centers, const double radii[],
 
     s_hash_table ht_faces, ht_edges;
     bool *vertex_mark = malloc(dt.points.N * sizeof(bool));
-    if (!vertex_mark || !alpha_complex_mark(&dt, true, 0, buff_ncellPTR,
-                                            &ht_faces, &ht_edges, vertex_mark)) {
+    if (!vertex_mark || !alpha_complex_mark(&dt, 0, buff_ncellPTR,
+                                      &ht_faces, &ht_edges, vertex_mark)) {
         free(weights); free(ball_of_point); free(ball_of_vid);
         free_complex(&dt); free(vertex_mark);
         return NAN;
