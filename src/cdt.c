@@ -71,9 +71,9 @@ static void half_cavity_free(s_half_cavity *c)
 
 /* Memory buffers used throughout */
 typedef struct {
-    s_dynarray ring;      /* s_ncell* -- face_in_dt, find_region_R_boundary seed, edge_in_dt */
+    s_dynarray ring;      /* s_ncell* -- face_in_dt, find_region_R seed, edge_in_dt */
     s_dynarray out_ids;   /* int      -- edge_in_dt neighbor ids */
-    s_dynarray stack;     /* s_ncell* -- find_region_R_boundary BFS */
+    s_dynarray stack;     /* s_ncell* -- find_region_R BFS */
     s_dynarray in_R;      /* s_ncell* -- build_half_cavities */
     s_dynarray queue;     /* s_ncell* -- classify_interior_exterior */
     s_dynarray new_tets;  /* s_ncell* -- commit_cavity_expansion, gift_wrap_face */
@@ -1020,12 +1020,9 @@ static int find_region_R(s_scplx *dt,
 static int build_half_cavities(s_scplx *dt,
                                 int va_dt, int vb_dt, int vc_dt,
                                 const s_dynarray *ring,
-                                s_hash_table *constrained,
                                 s_half_cavity *C1, s_half_cavity *C2,
                                 s_cdt_scratch *sc)
 {
-    (void)constrained; /* region growth is bounded by the blocker test alone */
-
     dynarray_clear(&sc->in_R);
 
     if (!find_region_R(dt, va_dt, vb_dt, vc_dt, ring, &sc->in_R, sc))
@@ -2591,37 +2588,30 @@ s_scplx cdt_tetrahedralize(const s_trimesh *mesh, double TOL, bool keep_exterior
     s_trimesh working = copy_trimesh(mesh);
     if (!trimesh_is_valid(&working)) return (s_scplx){0};
 
-    s_cdt_scratch sc = {0};
-    sc.ring     = dynarray_initialize(sizeof(s_ncell *),   16);
-    sc.out_ids  = dynarray_initialize(sizeof(int),         16);
-    sc.stack    = dynarray_initialize(sizeof(s_ncell *),   64);
-    sc.in_R     = dynarray_initialize(sizeof(s_ncell *),   64);
-    sc.queue    = dynarray_initialize(sizeof(s_ncell *),   64);
-    sc.new_tets = dynarray_initialize(sizeof(s_ncell *),   64);
-    sc.orig_bnd = dynarray_initialize(sizeof(int[3]),      32);
-    sc.usable   = dynarray_initialize(sizeof(int),         32);
-    sc.active   = dynarray_initialize(sizeof(int[3]),      16);
-    sc.lnc_info = dynarray_initialize(sizeof(s_lnc_info),  64);
-    sc.comm_cur = dynarray_initialize(sizeof(int[3]),      16);
-    sc.segs         = dynarray_initialize(sizeof(s_seg),      64);
-    sc.miss         = dynarray_initialize(sizeof(int),        64);
-    sc.orig_edges   = dynarray_initialize(sizeof(int[2]),     64);
-    sc.face_edges   = dynarray_initialize(sizeof(int[3]),     64);
-    sc.edge_steiner = dynarray_initialize(sizeof(s_dynarray), 64);
-    sc.f_ring       = dynarray_initialize(sizeof(int),        16);
-    sc.f_lines      = dynarray_initialize(sizeof(int),        16);
-    sc.f_cover      = dynarray_initialize(sizeof(int[3]),     16);
-    sc.fl1          = dynarray_initialize(sizeof(s_ncell *),  64);
-    sc.fl2          = dynarray_initialize(sizeof(s_ncell *),  64);
-    if (!sc.ring.items || !sc.out_ids.items || !sc.stack.items || !sc.in_R.items ||
-        !sc.queue.items || !sc.new_tets.items || !sc.orig_bnd.items || !sc.usable.items ||
-        !sc.active.items || !sc.lnc_info.items || !sc.comm_cur.items ||
-        !sc.segs.items || !sc.miss.items || !sc.orig_edges.items ||
-        !sc.face_edges.items || !sc.edge_steiner.items ||
-        !sc.f_ring.items || !sc.f_lines.items || !sc.f_cover.items ||
-        !sc.fl1.items || !sc.fl2.items) {
-        cdt_scratch_free(&sc); free_trimesh(&working); return (s_scplx){0};
-    }
+    /* Lazy: each array allocates on its first push. */
+    s_cdt_scratch sc = {
+        .ring         = { .item_size = sizeof(s_ncell *) },
+        .out_ids      = { .item_size = sizeof(int) },
+        .stack        = { .item_size = sizeof(s_ncell *) },
+        .in_R         = { .item_size = sizeof(s_ncell *) },
+        .queue        = { .item_size = sizeof(s_ncell *) },
+        .new_tets     = { .item_size = sizeof(s_ncell *) },
+        .orig_bnd     = { .item_size = sizeof(int[3]) },
+        .usable       = { .item_size = sizeof(int) },
+        .active       = { .item_size = sizeof(int[3]) },
+        .lnc_info     = { .item_size = sizeof(s_lnc_info) },
+        .comm_cur     = { .item_size = sizeof(int[3]) },
+        .segs         = { .item_size = sizeof(s_seg) },
+        .miss         = { .item_size = sizeof(int) },
+        .orig_edges   = { .item_size = sizeof(int[2]) },
+        .face_edges   = { .item_size = sizeof(int[3]) },
+        .edge_steiner = { .item_size = sizeof(s_dynarray) },
+        .f_ring       = { .item_size = sizeof(int) },
+        .f_lines      = { .item_size = sizeof(int) },
+        .f_cover      = { .item_size = sizeof(int[3]) },
+        .fl1          = { .item_size = sizeof(s_ncell *) },
+        .fl2          = { .item_size = sizeof(s_ncell *) },
+    };
 
     /* Steiner-split retry loop: if one face resists recovery (near-degenerate
      * local configuration), split it at its centroid -- a new point ON the
@@ -2670,6 +2660,136 @@ s_tetmesh tetrahedralize_trimesh(const s_vor3d_opts *opts, const s_trimesh *mesh
     return tetmesh_from_scplx(&C, NULL);
 }
 
+/* Recover one missing facet (corners va,vb,vc; boundary vertices ring): cavity
+ * expansion when the two half local DTs agree on the middle wall, a mixed commit
+ * when they do not, gift-wrapping when an expansion fails. On success the DT
+ * faces now tiling the facet are marked constrained. Returns 1 on success, 0 on
+ * failure (the caller abandons the attempt). */
+static int recover_facet(s_scplx *dt, s_hash_table *constrained,
+                         int va, int vb, int vc, const s_dynarray *ring,
+                         s_cdt_scratch *sc)
+{
+    int ok = 0;
+    s_half_cavity C1 = {0}, C2 = {0};
+    s_scplx ldt1 = {0}, ldt2 = {0};
+    int *l2g1 = NULL, *l2g2 = NULL, n1 = 0, n2 = 0;
+    int ok1 = 0, ok2 = 0;
+    bool walls_agree = false;
+    s_dynarray onp = {0};
+
+    if (!build_half_cavities(dt, va, vb, vc, ring, &C1, &C2, sc)) goto done;
+
+    /* Expansion + wall-agreement loop.  The two half local DTs induce
+     * the same middle wall iff they triangulate the SAME on-plane
+     * vertex set in the same (global, sorted) order: expansion can add
+     * an on-plane vertex to one half only, making the walls disagree
+     * legitimately.  When that happens, inject the union of on-plane
+     * vertices into both pristine halves and re-expand: both 2D point
+     * sets then match and the tie-breaking (sorted l2g + symbolic
+     * insphere) is identical, so the walls must agree. */
+    onp = dynarray_initialize(sizeof(int), 16);
+    if (!onp.items) goto done;
+    for (int sync_try = 0; sync_try < 3; sync_try++) {
+        if (sync_try > 0) {
+            /* fresh pristine cavities + the on-plane union */
+            if (ldt1.head) { free_complex(&ldt1); ldt1 = (s_scplx){0}; }
+            if (ldt2.head) { free_complex(&ldt2); ldt2 = (s_scplx){0}; }
+            free(l2g1); l2g1 = NULL;
+            free(l2g2); l2g2 = NULL;
+            half_cavity_free(&C1); half_cavity_free(&C2);
+            if (!build_half_cavities(dt, va, vb, vc, ring, &C1, &C2, sc)) goto done;
+            for (unsigned q = 0; q < onp.N; q++) {
+                int v; dynarray_get_value(&onp, q, &v);
+                if (!iarr_contains(&C1.verts, v) && !dynarray_push(&C1.verts, &v)) goto done;
+                if (!iarr_contains(&C2.verts, v) && !dynarray_push(&C2.verts, &v)) goto done;
+            }
+        }
+
+        ok1 = try_cavity_expansion(dt, &C1, va, vb, vc, +1, constrained,
+                                   &ldt1, &l2g1, &n1, sc);
+        ok2 = ok1 ? try_cavity_expansion(dt, &C2, va, vb, vc, -1, constrained,
+                                         &ldt2, &l2g2, &n2, sc)
+                  : 0;
+        if (!(ok1 && ok2)) break;
+
+        /* Prune each local DT to its inside-the-cavity tets; failure
+         * here means the walls do not close (treat like a failed
+         * expansion -> gift-wrap path). */
+        if (!ldt_cavity_tets(&ldt1, l2g1, &C1, &sc->fl1) ||
+            !ldt_cavity_tets(&ldt2, l2g2, &C2, &sc->fl2)) {
+            ok2 = 0;
+            break;
+        }
+
+        walls_agree = middle_walls_agree(dt->pred_reg, &sc->fl1, l2g1, &sc->fl2, l2g2,
+                                         &C1, &C2, va, vb, vc);
+        if (walls_agree) break;
+
+        /* Collect the on-plane union; if it grew, sync and retry. */
+        bool grew = false;
+        for (int half = 0; half < 2; half++) {
+            const int *l2g = half ? l2g2 : l2g1;
+            const int  n  = half ? n2 : n1;
+            for (int q = 0; q < n; q++) {
+                int v = l2g[q];
+                if (itest_orient3d(dt->pred_reg, va, vb, vc, v) != 0) continue;
+                if (iarr_contains(&onp, v)) continue;
+                if (!dynarray_push(&onp, &v)) goto done;
+                /* growth only counts if the OTHER half lacks it */
+                const s_dynarray *other = half ? &C1.verts : &C2.verts;
+                if (!iarr_contains(other, v)) grew = true;
+            }
+        }
+        if (!grew) break;   /* sets already equal: give up to mixed commit */
+    }
+    dynarray_free(&onp);
+
+    int face_ok;
+    if (ok1 && ok2 && walls_agree) {
+        face_ok = commit_cavity_expansion(dt, &C1, &sc->fl1, l2g1,
+                                          &C2, &sc->fl2, l2g2, sc);
+    } else if (ok1 && ok2) {
+        /* On failure the cavity is already removed; abandoning the whole
+         * attempt is the only sound continuation. */
+        face_ok = commit_mixed(dt, &C1, &sc->fl1, l2g1, &C2, -1, va, vb, vc, sc);
+    } else {
+        /* try_cavity_expansion GROWS C1/C2 in place (appends verts/tets,
+         * rebuilds boundary) -- so after a partial success (e.g. ok1=1,
+         * ok2=0) they no longer hold the original Tf region gift_wrap_face
+         * expects; an expansion that crossed a mesh-surface face even
+         * pulls a ghost/sentinel vertex into the usable set and dead-ends
+         * the gift-wrap.  Rebuild the pristine half-cavities first. */
+        half_cavity_free(&C1); half_cavity_free(&C2);
+        if (!build_half_cavities(dt, va, vb, vc, ring, &C1, &C2, sc)) goto done;
+        face_ok = gift_wrap_face(dt, &C1, &C2, va, vb, vc, sc);
+    }
+    if (ldt1.head) free_complex(&ldt1);
+    free(l2g1); l2g1 = NULL;
+    if (ldt2.head) free_complex(&ldt2);
+    free(l2g2); l2g2 = NULL;
+    if (!face_ok) goto done;
+
+    /* Safety net: a "successful" recovery that did not actually produce the
+     * facet would make the outer loop retry the same cavity forever. */
+    bool conforms = false;
+    if (!facet_conforming(dt, ring, sc, &conforms) || !conforms) goto done;
+
+    /* facet_conforming just refilled f_cover with the DT faces tiling the facet. */
+    for (unsigned ci = 0; ci < sc->f_cover.N; ci++) {
+        const int *t = (const int *)dynarray_get_ptr(&sc->f_cover, ci);
+        mark_constrained_face(constrained, t[0], t[1], t[2]);
+    }
+    ok = 1;
+
+done:
+    if (ldt1.head) free_complex(&ldt1);
+    if (ldt2.head) free_complex(&ldt2);
+    free(l2g1); free(l2g2);
+    dynarray_free(&onp);
+    half_cavity_free(&C1); half_cavity_free(&C2);
+    return ok;
+}
+
 /* One full CDT attempt (all three stages) on the given working mesh.  On failure
  * returns an empty complex; if the failure is pinned to one constraint face,
  * *fail_fi is set to its index in working->faces (else left at -1).
@@ -2678,6 +2798,9 @@ s_tetmesh tetrahedralize_trimesh(const s_vor3d_opts *opts, const s_trimesh *mesh
 static s_scplx cdt_attempt(s_trimesh *working, double TOL,
                             s_cdt_scratch *sc, int *fail_fi, bool keep_exterior)
 {
+    s_scplx dt = {0};
+    s_hash_table constrained = {0};
+
     /* DT + segment recovery, in exact-id mode -- ONE exact geometry
      * end-to-end.  The builder and facet recovery (blocker test, cavity expansion,
      * gift-wrap) all reason on a s_implicit_pred_reg by vertex id, over
@@ -2688,8 +2811,8 @@ static s_scplx cdt_attempt(s_trimesh *working, double TOL,
     if (!b._stack) return (s_scplx){0};
 
     if (!segment_recovery(&b, working, TOL, sc)) {
-        s_scplx tmp = dt_builder_end(&b, false, NULL, NULL, 0);
-        itest_registry_destroy(tmp.pred_reg); free_complex(&tmp); return (s_scplx){0};
+        dt = dt_builder_end(&b, false, NULL, NULL, 0);
+        goto fail;
     }
 
     /* Keep the big tetra: the CDT relies on sentinels staying at indices 0-3
@@ -2697,15 +2820,15 @@ static s_scplx cdt_attempt(s_trimesh *working, double TOL,
      * for the classification's ghost-tet detection (vertex_id < 4).  Building with
      * keep_big_tetra=false would compact point indices to 0-based and shrink
      * point2tet, making every +4 access out of bounds. */
-    s_scplx dt = dt_builder_end(&b, true, NULL, NULL, 0);
-    if (!dt.head) { itest_registry_destroy(dt.pred_reg); return (s_scplx){0}; }
+    dt = dt_builder_end(&b, true, NULL, NULL, 0);
+    if (!dt.head) goto fail;
 
     /* Sync working->points with the DT point set (0-based: skip sentinels),
      * so faces indices stay aligned and segment-recovery Steiner coords are present. */
     {
         int n_real = dt.points.N - 4;
         s_point *p = malloc((size_t)n_real * sizeof(s_point));
-        if (!p) { itest_registry_destroy(dt.pred_reg); free_complex(&dt); return (s_scplx){0}; }
+        if (!p) goto fail;
         memcpy(p, dt.points.p + 4, (size_t)n_real * sizeof(s_point));
         free(working->points.p);
         working->points.p = p;
@@ -2713,20 +2836,10 @@ static s_scplx cdt_attempt(s_trimesh *working, double TOL,
     }
 
     /* Facet recovery: the paper's Algorithm 2 outer loop. */
-    s_hash_table constrained;
     if (!hash_init(&constrained, sizeof(int[3]), sizeof(int),
                    (size_t)(working->Nf * 4 + 1), (size_t)(working->Nf * 2),
-                   face_triple_hash, face_triple_eq, NULL)) {
-        itest_registry_destroy(dt.pred_reg); free_complex(&dt); return (s_scplx){0};
-    }
-
-#define FACET_RECOVERY_ABORT() do { \
-        half_cavity_free(&C1); half_cavity_free(&C2); \
-        *fail_fi = fi; \
-        hash_free(&constrained); \
-        itest_registry_destroy(dt.pred_reg); free_complex(&dt); \
-        return (s_scplx){0}; \
-    } while (0)
+                   face_triple_hash, face_triple_eq, NULL))
+        goto fail;
 
     int pass = 0;
     bool any_missing = true;
@@ -2743,43 +2856,30 @@ static s_scplx cdt_attempt(s_trimesh *working, double TOL,
                                   working->faces[fi*3+2] + 4 };
                 if (!facet_ring(sc, fi, corner)) continue;
                 bool conf = false;
-                if (!facet_conforming(&dt, &sc->f_ring, sc, &conf)) conf = false;
-                if (!conf) {
+                if (!facet_conforming(&dt, &sc->f_ring, sc, &conf) || !conf) {
                     *fail_fi = fi;
                     break;
                 }
             }
-            hash_free(&constrained);
-            itest_registry_destroy(dt.pred_reg); free_complex(&dt);
-            return (s_scplx){0};
+            goto fail;
         }
 
         for (int fi = 0; fi < working->Nf; fi++) {
             /* working->faces is 0-based; DT vertex indices are +4 (sentinels at 0-3). */
-            int va = working->faces[fi*3]   + 4;
-            int vb = working->faces[fi*3+1] + 4;
-            int vc = working->faces[fi*3+2] + 4;
+            int corner[3] = { working->faces[fi*3]   + 4,
+                              working->faces[fi*3+1] + 4,
+                              working->faces[fi*3+2] + 4 };
 
             /* The constraint unit is the FACET: this triangle plus the Steiners
              * segment recovery put on its edges.  Its region is still exactly
-             * (va,vb,vc), but in the DT it may be tiled by several faces, and
+             * the triangle, but in the DT it may be tiled by several faces, and
              * ANY tiling is acceptable (membership below), so no tiling is
              * prescribed anywhere -- the recovery walls emerge from the fills. */
-            int corner[3] = { va, vb, vc };
-            if (!facet_ring(sc, fi, corner)) {
-                *fail_fi = fi;
-                hash_free(&constrained);
-                itest_registry_destroy(dt.pred_reg); free_complex(&dt);
-                return (s_scplx){0};
-            }
-            const s_dynarray *ring = &sc->f_ring;
-
             bool conforms = false;
-            if (!facet_conforming(&dt, ring, sc, &conforms)) {
+            if (!facet_ring(sc, fi, corner) ||
+                !facet_conforming(&dt, &sc->f_ring, sc, &conforms)) {
                 *fail_fi = fi;
-                hash_free(&constrained);
-                itest_registry_destroy(dt.pred_reg); free_complex(&dt);
-                return (s_scplx){0};
+                goto fail;
             }
             if (conforms) {
                 for (unsigned ci = 0; ci < sc->f_cover.N; ci++) {
@@ -2789,154 +2889,24 @@ static s_scplx cdt_attempt(s_trimesh *working, double TOL,
                 continue;
             }
             any_missing = true;
-
-
-
-            s_half_cavity C1 = {0}, C2 = {0};
-            if (!build_half_cavities(&dt, va, vb, vc, ring, &constrained, &C1, &C2, sc))
-                FACET_RECOVERY_ABORT();
-
-            s_scplx ldt1 = {0}, ldt2 = {0};
-            int *l2g1 = NULL, *l2g2 = NULL, n1 = 0, n2 = 0;
-            int ok1 = 0, ok2 = 0;
-            bool walls_agree = false;
-
-            /* Expansion + wall-agreement loop.  The two half local DTs induce
-             * the same middle wall iff they triangulate the SAME on-plane
-             * vertex set in the same (global, sorted) order: expansion can add
-             * an on-plane vertex to one half only, making the walls disagree
-             * legitimately.  When that happens, inject the union of on-plane
-             * vertices into both pristine halves and re-expand: both 2D point
-             * sets then match and the tie-breaking (sorted l2g + symbolic
-             * insphere) is identical, so the walls must agree. */
-            s_dynarray onp = dynarray_initialize(sizeof(int), 16);
-            if (!onp.items) { half_cavity_free(&C1); half_cavity_free(&C2); FACET_RECOVERY_ABORT(); }
-            for (int sync_try = 0; sync_try < 3; sync_try++) {
-                if (sync_try > 0) {
-                    /* fresh pristine cavities + the on-plane union */
-                    if (ldt1.head) { free_complex(&ldt1); ldt1 = (s_scplx){0}; }
-                    if (ldt2.head) { free_complex(&ldt2); ldt2 = (s_scplx){0}; }
-                    free(l2g1); l2g1 = NULL;
-                    free(l2g2); l2g2 = NULL;
-                    half_cavity_free(&C1); half_cavity_free(&C2);
-                    C1 = (s_half_cavity){0}; C2 = (s_half_cavity){0};
-                    if (!build_half_cavities(&dt, va, vb, vc, ring, &constrained,
-                                             &C1, &C2, sc)) {
-                        dynarray_free(&onp);
-                        FACET_RECOVERY_ABORT();
-                    }
-                    for (unsigned q = 0; q < onp.N; q++) {
-                        int v; dynarray_get_value(&onp, q, &v);
-                        if (!iarr_contains(&C1.verts, v) && !dynarray_push(&C1.verts, &v))
-                            { dynarray_free(&onp); FACET_RECOVERY_ABORT(); }
-                        if (!iarr_contains(&C2.verts, v) && !dynarray_push(&C2.verts, &v))
-                            { dynarray_free(&onp); FACET_RECOVERY_ABORT(); }
-                    }
-                }
-
-                ok1 = try_cavity_expansion(&dt, &C1, va, vb, vc, +1, &constrained,
-                                           &ldt1, &l2g1, &n1, sc);
-                ok2 = ok1
-                          ? try_cavity_expansion(&dt, &C2, va, vb, vc, -1, &constrained,
-                                                 &ldt2, &l2g2, &n2, sc)
-                          : 0;
-                if (!(ok1 && ok2)) break;
-
-                /* Prune each local DT to its inside-the-cavity tets; failure
-                 * here means the walls do not close (treat like a failed
-                 * expansion -> gift-wrap path). */
-                if (!ldt_cavity_tets(&ldt1, l2g1, &C1, &sc->fl1) ||
-                    !ldt_cavity_tets(&ldt2, l2g2, &C2, &sc->fl2)) {
-                    ok2 = 0;
-                    break;
-                }
-
-                walls_agree = middle_walls_agree(dt.pred_reg, &sc->fl1, l2g1, &sc->fl2, l2g2,
-                                                 &C1, &C2, va, vb, vc);
-                if (walls_agree) break;
-
-                /* Collect the on-plane union; if it grew, sync and retry. */
-                bool grew = false;
-                for (int half = 0; half < 2; half++) {
-                    const int *l2g = half ? l2g2 : l2g1;
-                    const int  n  = half ? n2 : n1;
-                    for (int q = 0; q < n; q++) {
-                        int v = l2g[q];
-                        if (itest_orient3d(dt.pred_reg, va, vb, vc, v) != 0) continue;
-                        if (iarr_contains(&onp, v)) continue;
-                        if (!dynarray_push(&onp, &v)) { dynarray_free(&onp); FACET_RECOVERY_ABORT(); }
-                        /* growth only counts if the OTHER half lacks it */
-                        const s_dynarray *other = half ? &C1.verts : &C2.verts;
-                        if (!iarr_contains(other, v)) grew = true;
-                    }
-                }
-                if (!grew) break;   /* sets already equal: give up to mixed commit */
+            if (!recover_facet(&dt, &constrained, corner[0], corner[1], corner[2],
+                               &sc->f_ring, sc)) {
+                *fail_fi = fi;
+                goto fail;
             }
-            dynarray_free(&onp);
-
-            const bool both_ok = (ok1 && ok2);
-
-            bool face_ok;
-            if (both_ok && walls_agree) {
-                int commit_ok = commit_cavity_expansion(&dt,
-                                    &C1, &sc->fl1, l2g1,
-                                    &C2, &sc->fl2, l2g2, sc);
-                face_ok = commit_ok;
-            } else if (both_ok) {
-                /* On commit_mixed failure the cavity is already removed; the
-                 * face_ok=false path below FACET_RECOVERY_ABORTs the whole attempt,
-                 * which is the only sound continuation. */
-                face_ok = commit_mixed(&dt, &C1, &sc->fl1, l2g1, &C2, -1,
-                                       va, vb, vc, sc);
-            } else {
-                /* try_cavity_expansion GROWS C1/C2 in place (appends verts/tets,
-                 * rebuilds boundary) -- so after a partial success (e.g. ok1=1,
-                 * ok2=0) they no longer hold the original Tf region gift_wrap_face
-                 * expects; an expansion that crossed a mesh-surface face even
-                 * pulls a ghost/sentinel vertex into the usable set and dead-ends
-                 * the gift-wrap.  Rebuild the pristine half-cavities first. */
-                half_cavity_free(&C1); half_cavity_free(&C2);
-                C1 = (s_half_cavity){0}; C2 = (s_half_cavity){0};
-                if (!build_half_cavities(&dt, va, vb, vc, ring, &constrained, &C1, &C2, sc))
-                    FACET_RECOVERY_ABORT();
-                face_ok = gift_wrap_face(&dt, &C1, &C2, va, vb, vc, sc);
-            }
-            if (ldt1.head) free_complex(&ldt1); free(l2g1);
-            if (ldt2.head) free_complex(&ldt2); free(l2g2);
-            /* Safety net: a "successful" recovery that did not actually
-             * produce the face would make the outer loop retry the same
-             * cavity forever.  Abort loudly instead. */
-            if (face_ok) {
-                bool now_conforms = false;
-                if (!facet_conforming(&dt, ring, sc, &now_conforms))
-                    FACET_RECOVERY_ABORT();
-                if (!now_conforms) {
-                    face_ok = false;
-                }
-            }
-            if (face_ok) {
-                /* facet_conforming above just refilled f_cover with the DT
-                 * faces that now tile the facet. */
-                for (unsigned ci = 0; ci < sc->f_cover.N; ci++) {
-                    const int *t = (const int *)dynarray_get_ptr(&sc->f_cover, ci);
-                    mark_constrained_face(&constrained, t[0], t[1], t[2]);
-                }
-            } else {
-                FACET_RECOVERY_ABORT();
-            }
-
-            half_cavity_free(&C1);
-            half_cavity_free(&C2);
         }
     }
-
-#undef FACET_RECOVERY_ABORT
 
     /* Interior/exterior classification. */
     classify_interior_exterior(&dt, &constrained, sc, keep_exterior);
 
     hash_free(&constrained);
     itest_registry_destroy(dt.pred_reg);
-
     return dt;
+
+fail:
+    hash_free(&constrained);
+    itest_registry_destroy(dt.pred_reg);
+    free_complex(&dt);
+    return (s_scplx){0};
 }
