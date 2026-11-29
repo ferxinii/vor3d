@@ -1,6 +1,5 @@
 /* -----------------------------------------------------------------------------
- * volsph_contrib.c -- Phase 8 tests for per-ball union-volume contributions.
- * See PLAN_REGULAR_DT.md section 6 (Phase 8).
+ * volsph_contrib.c -- tests for per-ball union-volume contributions.
  *
  * Includes src/volsph.c directly so the tests can reach the static helper
  * tet_volume_split_power (the A.26 identity is the primary swap-catcher and
@@ -132,9 +131,9 @@ static void test_sum_and_nonneg(void)
                 r[i] = frand(0.8, 1.8);       /* overlapping balls */
             }
             s_points pts = { N, c };
-            double total = volume_union_spheres(&pts, r, &(s_vor3d_opts){ .tol_dup = TOL_DUP }, NULL);
+            double total = volume_union_spheres(&(s_vor3d_opts){ .tol_dup = TOL_DUP }, &pts, r, NULL);
             double *contrib = malloc(N * sizeof(double));
-            volume_union_spheres(&pts, r, &(s_vor3d_opts){ .tol_dup = TOL_DUP }, contrib);
+            volume_union_spheres(&(s_vor3d_opts){ .tol_dup = TOL_DUP }, &pts, r, contrib);
             double s = 0.0, minc = 0.0;
             for (int i = 0; i < N; i++) { s += contrib[i]; if (contrib[i] < minc) minc = contrib[i]; }
             double rel = fabs(s - total) / fmax(total, 1e-10);
@@ -162,7 +161,7 @@ static void test_isolated_hidden(void)
         double  r[4] = { 1.0, 1.3, 0.7, 1.1 };
         s_points pts = { 4, c };
         double contrib[4];
-        volume_union_spheres(&pts, r, &(s_vor3d_opts){ .tol_dup = TOL_DUP }, contrib);
+        volume_union_spheres(&(s_vor3d_opts){ .tol_dup = TOL_DUP }, &pts, r, contrib);
         for (int i = 0; i < 4; i++)
             CHECK(fabs(contrib[i] - volume_sphere(r[i])) < 1e-11,
                   "isolated ball %d: got %.15f want %.15f", i, contrib[i], volume_sphere(r[i]));
@@ -175,7 +174,7 @@ static void test_isolated_hidden(void)
         double  r[4] = { 3.0, 0.4, 1.0, 1.2 };
         s_points pts = { 4, c };
         double contrib[4];
-        volume_union_spheres(&pts, r, &(s_vor3d_opts){ .tol_dup = TOL_DUP }, contrib);
+        volume_union_spheres(&(s_vor3d_opts){ .tol_dup = TOL_DUP }, &pts, r, contrib);
         CHECK(fabs(contrib[1]) < 1e-11, "hidden ball contrib %.3e (want 0)", contrib[1]);
         CHECK(fabs(contrib[0] - volume_sphere(3.0)) < 1e-11,
               "container ball: got %.15f want %.15f", contrib[0], volume_sphere(3.0));
@@ -194,7 +193,7 @@ static void test_montecarlo(void)
     }
     s_points pts = { N, c };
     double contrib[8], mc[8];
-    volume_union_spheres(&pts, r, &(s_vor3d_opts){ .tol_dup = TOL_DUP }, contrib);
+    volume_union_spheres(&(s_vor3d_opts){ .tol_dup = TOL_DUP }, &pts, r, contrib);
     mc_contrib(&pts, r, N_MC, mc);
 
     double total = 0.0; for (int i = 0; i < N; i++) total += contrib[i];
@@ -221,8 +220,8 @@ static void test_small_n(void)
                              {{{ frand(-2,2), frand(-2,2), frand(-2,2) }}} };
             double  r[2] = { frand(0.6, 1.8), frand(0.6, 1.8) };
             s_points pts = { 2, c };
-            double total = volume_union_spheres(&pts, r, &(s_vor3d_opts){ .tol_dup = TOL_DUP }, NULL);
-            double ctr[2]; volume_union_spheres(&pts, r, &(s_vor3d_opts){ .tol_dup = TOL_DUP }, ctr);
+            double total = volume_union_spheres(&(s_vor3d_opts){ .tol_dup = TOL_DUP }, &pts, r, NULL);
+            double ctr[2]; volume_union_spheres(&(s_vor3d_opts){ .tol_dup = TOL_DUP }, &pts, r, ctr);
             double rel = fabs(ctr[0] + ctr[1] - total) / fmax(total, 1e-10);
             if (rel > worst2) worst2 = rel;
         }
@@ -233,8 +232,8 @@ static void test_small_n(void)
                              {{{ frand(-2,2), frand(-2,2), frand(-2,2) }}} };
             double  r[3] = { frand(0.8, 1.8), frand(0.8, 1.8), frand(0.8, 1.8) };
             s_points pts = { 3, c };
-            double total = volume_union_spheres(&pts, r, &(s_vor3d_opts){ .tol_dup = TOL_DUP }, NULL);
-            double ctr[3]; volume_union_spheres(&pts, r, &(s_vor3d_opts){ .tol_dup = TOL_DUP }, ctr);
+            double total = volume_union_spheres(&(s_vor3d_opts){ .tol_dup = TOL_DUP }, &pts, r, NULL);
+            double ctr[3]; volume_union_spheres(&(s_vor3d_opts){ .tol_dup = TOL_DUP }, &pts, r, ctr);
             double rel = fabs(ctr[0] + ctr[1] + ctr[2] - total) / fmax(total, 1e-10);
             if (rel > worst3) worst3 = rel;
         }
@@ -250,7 +249,7 @@ static void test_small_n(void)
         double  r[3] = { 1.2, 1.0, 1.1 };
         s_points pts = { 3, c };
         double ctr[3], mc[3];
-        volume_union_spheres(&pts, r, &(s_vor3d_opts){ .tol_dup = TOL_DUP }, ctr);
+        volume_union_spheres(&(s_vor3d_opts){ .tol_dup = TOL_DUP }, &pts, r, ctr);
         mc_contrib(&pts, r, 6000000, mc);
         double worst = 0.0;
         for (int i = 0; i < 3; i++) {
@@ -264,7 +263,7 @@ static void test_small_n(void)
 
 int main(void)
 {
-    printf("=== Phase 8 per-ball contribution tests ===\n");
+    printf("=== per-ball contribution tests ===\n");
     test_A26();
     test_small_n();
     test_sum_and_nonneg();

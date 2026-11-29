@@ -1,4 +1,4 @@
-/* Scale invariance (PLAN_EPS_TOL_WS.md, step 1e).
+/* Scale invariance.
  *
  * Every scene is built at scales s = 2^-20, 2^-10, 1, 2^10, 2^20 and compared
  * against s = 1.  Power-of-two scales are exact in floating point, so every
@@ -45,24 +45,24 @@ static s_trimesh mesh_from_arrays(const s_point *p, int Np, const int *f, int Nf
 static s_vor3d_domain dom_points(const s_points *p, double s)
 { (void)s; return vor3d_domain_from_points(p); }
 static s_vor3d_domain dom_mesh(const s_trimesh *m, double s)
-{ return vor3d_domain_from_trimesh(m, &(s_vor3d_opts){ .tol_dup = TOL * s }, 0); }
+{ return vor3d_domain_from_trimesh(&(s_vor3d_opts){ .tol_dup = TOL * s }, m); }
 static s_vdiagram diagram(const s_points *seeds, const double *w,
                           const s_vor3d_domain *d, double s, int *kept)
-{ return vor3d_diagram(seeds, w, d, &(s_vor3d_opts){ .tol_dup = TOL * s }, kept, false); }
+{ return vdiagram_from_seeds(&(s_vor3d_opts){ .tol_dup = TOL * s }, d, seeds, w, kept); }
 static s_tetmesh cdt(const s_trimesh *m, double s)
-{ return tetrahedralize_trimesh(m, &(s_vor3d_opts){ .tol_dup = TOL * s }); }
+{ return tetrahedralize_trimesh(&(s_vor3d_opts){ .tol_dup = TOL * s }, m); }
 static s_tetmesh dt(const s_points *p, const double *w, double s, int *kept)
-{ return delaunay_3d(p, w, &(s_vor3d_opts){ .tol_dup = TOL * s }, kept); }
+{ return delaunay_3d(&(s_vor3d_opts){ .tol_dup = TOL * s }, p, w, kept); }
 static s_alpha_shape ashape(const s_points *p, double alpha, double s, int *kept)
-{ return alpha_shape_3d(p, NULL, alpha, &(s_vor3d_opts){ .tol_dup = TOL * s }, kept, true); }
+{ return alpha_shape_3d(&(s_vor3d_opts){ .tol_dup = TOL * s, .alpha_shape_return_tets = true }, p, NULL, alpha, kept); }
 static s_alpha_complex acomplex(const s_points *p, double alpha, double s)
-{ return alpha_complex_3d(p, NULL, alpha, &(s_vor3d_opts){ .tol_dup = TOL * s }, NULL); }
+{ return alpha_complex_3d(&(s_vor3d_opts){ .tol_dup = TOL * s }, p, NULL, alpha, NULL); }
 static s_medax medax(const s_trimesh *m, double r_sample, double (*rnd)(void *),
                      void *rctx, double s)
-{ return medax_from_trimesh(m, r_sample, 0, 0, &(s_vor3d_opts){ .tol_dup = TOL * s, .randd01 = rnd, .rctx = rctx }, true); }
+{ return medax_from_trimesh(&(s_vor3d_opts){ .tol_dup = TOL * s, .randd01 = rnd, .rctx = rctx, .medax_sample_spacing = r_sample, .medax_return_graph = true }, m); }
 static double volsph(const s_points *c, const double *r, double s, double *contrib)
 {
-    double v = volume_union_spheres(c, r, &(s_vor3d_opts){ .tol_dup = TOL * s }, contrib);
+    double v = volume_union_spheres(&(s_vor3d_opts){ .tol_dup = TOL * s }, c, r, contrib);
     return v;
 }
 static double volsph3(const s_point c[3], const double r[3], double *contrib)

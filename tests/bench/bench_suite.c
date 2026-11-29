@@ -1,15 +1,15 @@
-/* Performance baseline harness for the whole library (MEDAX_SPEEDUP_PLAN.md
- * refactor).  Times every pipeline with deterministic inputs so speed-ups can
- * be measured after each optimization step.  Run via tests/bench/bench.sh <label>.
+/* Performance baseline harness for the whole library.  Times every pipeline
+ * with deterministic inputs so speed-ups can be measured after each
+ * optimization step.  Run via tests/bench/bench.sh <label>.
  *
  * Benchmarks:
- *   winding_10k    : 10k inside/outside queries on the mesh (Fix 1 target)
- *   dt_20k/dt_100k : unweighted incremental DT of random points (Fix 2 target)
+ *   winding_10k    : 10k inside/outside queries on the mesh
+ *   dt_20k/dt_100k : unweighted incremental DT of random points
  *   rt_20k         : weighted (regular) DT of random balls
  *   dt_100k_rng / vor_box_2k_rng : same with a walk RNG (indirect-call cost)
- *   vor_box_2k     : convex Voronoi (vor3d_diagram, convex domain) of 2k seeds in a cube
+ *   vor_box_2k     : convex Voronoi (vdiagram_from_seeds, convex domain) of 2k seeds in a cube
  *   cdt_mesh       : exact CDT (tetrahedralize_interior_trimesh) of the mesh
- *   medax_mesh     : medax_from_trimesh on the mesh (MEDAX_PROFILE=1 for stages)
+ *   medax_mesh     : medax_from_trimesh on the mesh
  *   ncvx_mesh_50   : nonconvex Voronoi, 50 seeds in the mesh (domain prebuilt)
  *   volsph_1k      : volume_union_spheres of 1000 random balls
  *
@@ -137,7 +137,7 @@ static void bench_vor_box(const char *name)
     s_random_context rc = random_initialize(BENCH_SEED);
     bool rng = strstr(name, "rng") != NULL;
     double t0 = wall();
-    s_vdiagram vd = vor3d_diagram(&seeds, NULL, &dom, &(s_vor3d_opts){ .tol_dup = TOL, .randd01 = rng ? rnd01 : NULL, .rctx = &rc }, NULL, false);
+    s_vdiagram vd = vdiagram_from_seeds(&(s_vor3d_opts){ .tol_dup = TOL, .randd01 = rng ? rnd01 : NULL, .rctx = &rc }, &dom, &seeds, NULL, NULL);
     double el = wall() - t0;
 
     char d[128];
@@ -178,8 +178,8 @@ static void bench_medax(const s_trimesh *mesh, double r_rel)
                        + (hi.z-lo.z)*(hi.z-lo.z));
 
     double t0 = wall();
-    s_medax ma = medax_from_trimesh(mesh, r_rel * diag,
-                                    0, 0, &(s_vor3d_opts){ .tol_dup = TOL, .randd01 = cb_randd01 }, true);
+    s_medax ma = medax_from_trimesh(&(s_vor3d_opts){ .tol_dup = TOL, .randd01 = cb_randd01, .medax_sample_spacing = r_rel * diag, .medax_return_graph = true },
+                                    mesh);
     double el = wall() - t0;
 
     char d[128];
@@ -193,7 +193,7 @@ static void bench_ncvx(const s_trimesh *mesh)
     srand(BENCH_SEED);
     /* Domain build == CDT (+copies); timed separately so the clip is isolated. */
     double t0 = wall();
-    s_vor3d_domain domain = vor3d_domain_from_trimesh(mesh, &(s_vor3d_opts){ .tol_dup = TOL }, 0);
+    s_vor3d_domain domain = vor3d_domain_from_trimesh(&(s_vor3d_opts){ .tol_dup = TOL }, mesh);
     double el_dom = wall() - t0;
     if (!vor3d_domain_is_valid(&domain)) {
         report("ncvx_domain", el_dom, "FAILED");
@@ -212,7 +212,7 @@ static void bench_ncvx(const s_trimesh *mesh)
     }
     s_points seeds = { .N = NS, .p = sp };
     t0 = wall();
-    s_vdiagram vd = vor3d_diagram(&seeds, NULL, &domain, &(s_vor3d_opts){ .tol_dup = TOL }, NULL, false);
+    s_vdiagram vd = vdiagram_from_seeds(&(s_vor3d_opts){ .tol_dup = TOL }, &domain, &seeds, NULL, NULL);
     double el = wall() - t0;
 
     char d[128];
@@ -232,7 +232,7 @@ static void bench_volsph(void)
     for (int i = 0; i < N; i++) radii[i] = rnd(0.05, 0.15);
 
     double t0 = wall();
-    double vol = volume_union_spheres(&centers, radii, &(s_vor3d_opts){ .tol_dup = TOL }, NULL);
+    double vol = volume_union_spheres(&(s_vor3d_opts){ .tol_dup = TOL }, &centers, radii, NULL);
     double el = wall() - t0;
 
     char d[128]; snprintf(d, sizeof d, "vol=%.6f", vol);

@@ -1,7 +1,7 @@
 /* Public delaunay.h API: delaunay_3d / tetrahedralize_trimesh -> s_tetmesh.
  * Checks: positive orientation (exact), neighbor symmetry (neighbors[4t+k] shares the
  * face opposite vertex k), volume == hull / mesh volume, out_kept_idx, points
- * compaction + order, failure results; alpha_shape_3d in-tets (want_tets).
+ * compaction + order, failure results; alpha_shape_3d in-tets (alpha_shape_return_tets).
  * Built and run by CTest (tests/CMakeLists.txt). */
 #include <stdio.h>
 #include <stdlib.h>
@@ -68,7 +68,7 @@ static void test_delaunay(int N, bool weighted, unsigned seed)
     if (weighted) { p[Nin] = (s_point){{{0.5, 0.5, 0.5}}}; w[Nin++] = -10.0; } /* redundant */
     s_points pts = { Nin, p };
     int *kept = malloc((size_t)Nin * sizeof(int));
-    s_tetmesh M = delaunay_3d(&pts, weighted ? w : NULL, &(s_vor3d_opts){ .tol_dup = 1e-12 }, kept);
+    s_tetmesh M = delaunay_3d(&(s_vor3d_opts){ .tol_dup = 1e-12 }, &pts, weighted ? w : NULL, kept);
     CHECK(tetmesh_is_valid(&M), "%s: invalid", tag);
     if (!tetmesh_is_valid(&M)) goto out;
     CHECK((M.weights != NULL) == weighted, "%s: weights presence", tag);
@@ -106,17 +106,17 @@ static void test_failures(void)
     s_point p[5] = { {{{0,0,0}}}, {{{1,0,0}}}, {{{0,1,0}}}, {{{1,1,0}}}, {{{2,3,0}}} };
     int kept[5] = { 7, 7, 7, 7, 7 };
     s_points three = { 3, p };
-    s_tetmesh M = delaunay_3d(&three, NULL, &(s_vor3d_opts){ .tol_dup = 1e-12 }, kept);
+    s_tetmesh M = delaunay_3d(&(s_vor3d_opts){ .tol_dup = 1e-12 }, &three, NULL, kept);
     CHECK(!tetmesh_is_valid(&M) && M.points.N == 0, "N=3 must fail");
     CHECK(kept[0] == -1 && kept[2] == -1, "N=3 kept must be -1");
     free_tetmesh(&M);
     s_points flat = { 5, p };
-    M = delaunay_3d(&flat, NULL, &(s_vor3d_opts){ .tol_dup = 1e-12 }, kept);
+    M = delaunay_3d(&(s_vor3d_opts){ .tol_dup = 1e-12 }, &flat, NULL, kept);
     CHECK(!tetmesh_is_valid(&M), "coplanar must fail");
     for (int i = 0; i < 5; i++) CHECK(kept[i] == -1, "coplanar kept[%d] = %d", i, kept[i]);
     free_tetmesh(&M);
     free_tetmesh(&M);  /* idempotent */
-    M = tetrahedralize_trimesh(&(s_trimesh){0}, &(s_vor3d_opts){ .tol_dup = 1e-12 });
+    M = tetrahedralize_trimesh(&(s_vor3d_opts){ .tol_dup = 1e-12 }, &(s_trimesh){0});
     CHECK(!tetmesh_is_valid(&M), "empty trimesh must fail");
     free_tetmesh(&M);
     printf("  failures ok\n");
@@ -127,7 +127,7 @@ static void test_trimesh(const char *name)
     char path[256]; snprintf(path, sizeof path, "example/meshes/%s.obj", name);
     s_trimesh T = trimesh_from_obj(path);
     if (!trimesh_is_valid(&T)) { n_fail++; printf("  FAIL: cannot load %s\n", path); return; }
-    s_tetmesh M = tetrahedralize_trimesh(&T, &(s_vor3d_opts){ .tol_dup = 1e-12 });
+    s_tetmesh M = tetrahedralize_trimesh(&(s_vor3d_opts){ .tol_dup = 1e-12 }, &T);
     CHECK(tetmesh_is_valid(&M), "%s: invalid", name);
     if (tetmesh_is_valid(&M)) {
         int nb; double vol = check_mesh(&M, &nb, name);
@@ -155,7 +155,7 @@ static void sort3(int *v)
         if (v[j] > v[j+1]) { int t = v[j]; v[j] = v[j+1]; v[j+1] = t; }
 }
 
-/* alpha_shape_3d(want_tets): in-tets tetrahedralize the shape, surface first. */
+/* alpha_shape_3d with alpha_shape_return_tets: in-tets tetrahedralize the shape, surface first. */
 static void test_alpha_tets(int N, bool weighted, double alpha, unsigned seed)
 {
     char tag[64]; snprintf(tag, sizeof tag, "ashape N=%d w=%d a=%g", N, weighted, alpha);
@@ -167,14 +167,14 @@ static void test_alpha_tets(int N, bool weighted, double alpha, unsigned seed)
         w[i] = weighted ? 0.001 * urand(&s) : 0.0;
     }
     s_points pts = { N, p };
-    s_alpha_shape off = alpha_shape_3d(&pts, weighted ? w : NULL, alpha, &(s_vor3d_opts){ .tol_dup = 1e-12 }, NULL, false);
-    s_alpha_shape as  = alpha_shape_3d(&pts, weighted ? w : NULL, alpha, &(s_vor3d_opts){ .tol_dup = 1e-12 }, NULL, true);
+    s_alpha_shape off = alpha_shape_3d(&(s_vor3d_opts){ .tol_dup = 1e-12 }, &pts, weighted ? w : NULL, alpha, NULL);
+    s_alpha_shape as  = alpha_shape_3d(&(s_vor3d_opts){ .tol_dup = 1e-12, .alpha_shape_return_tets = true }, &pts, weighted ? w : NULL, alpha, NULL);
     CHECK(alpha_shape_is_valid(&as), "%s: invalid", tag);
-    CHECK(!tetmesh_is_valid(&off.tets), "%s: tets set without want_tets", tag);
+    CHECK(!tetmesh_is_valid(&off.tets), "%s: tets set without alpha_shape_return_tets", tag);
     if (!alpha_shape_is_valid(&as)) goto out;
     CHECK(tetmesh_is_valid(&as.tets), "%s: no tets", tag);
     CHECK(off.surface.Nf == as.surface.Nf && off.volume == as.volume && off.alpha == as.alpha,
-          "%s: want_tets changed the shape", tag);
+          "%s: alpha_shape_return_tets changed the shape", tag);
     const s_tetmesh *M = &as.tets;
     CHECK((M->weights != NULL) == weighted, "%s: weights presence", tag);
 

@@ -42,7 +42,7 @@ int main(void)
     for (int i = 0; i < N; i++) p[i] = random_point_uniform_3D(rnd01, &rng, corners[0], corners[7]);
     s_points seeds = { N, p };
 
-    s_vdiagram vd = vor3d_diagram(&seeds, NULL, &cube, &opts, NULL, false);
+    s_vdiagram vd = vdiagram_from_seeds(&opts, &cube, &seeds, NULL, NULL);
     if (!vdiagram_is_valid(&vd)) { fprintf(stderr, "voronoi failed\n"); return 1; }
     report("voronoi", &vd);
     vor3d_plot_vdiagram(&vd, "voronoi.png", (r3d_view){ 60, 30, 0 }, 1000);
@@ -54,7 +54,7 @@ int main(void)
     double w[N];
     for (int i = 0; i < N; i++) w[i] = 0.02 * random_uniform_double(&rng);
     int kept[N];
-    vd = vor3d_diagram(&seeds, w, &cube, &opts, kept, false);
+    vd = vdiagram_from_seeds(&opts, &cube, &seeds, w, kept);
     if (!vdiagram_is_valid(&vd)) { fprintf(stderr, "power failed\n"); return 1; }
     report("power", &vd);
     vor3d_plot_vdiagram(&vd, "power.png", (r3d_view){ 60, 30, 0 }, 1000);
@@ -62,11 +62,11 @@ int main(void)
     free_vor3d_domain(&cube);
 
     /* 3. Non-convex domain from a closed OBJ mesh. Only seeds inside are kept.
-     *    merge_orphans gives each seed one connected region: without it, a
+     *    diagram_merge_stray_components gives each seed one connected region: without it, a
      *    cell cut by a concavity can split into disconnected pieces. */
     s_trimesh mesh = trimesh_from_obj(MESH_DIR "/torus.obj");
     if (!trimesh_is_valid(&mesh)) { fprintf(stderr, "cannot read torus.obj\n"); return 1; }
-    s_vor3d_domain torus = vor3d_domain_from_trimesh(&mesh, &opts, 0);
+    s_vor3d_domain torus = vor3d_domain_from_trimesh(&opts, &mesh);
     free_trimesh(&mesh);
     if (!vor3d_domain_is_valid(&torus)) { fprintf(stderr, "domain failed\n"); return 1; }
 
@@ -75,7 +75,8 @@ int main(void)
         s_point q = random_point_uniform_3D(rnd01, &rng, torus.bbox_min, torus.bbox_max);
         if (vor3d_domain_contains(&torus, q, 0)) p[inside.N++] = q;
     }
-    vd = vor3d_diagram(&inside, NULL, &torus, &opts, NULL, true);
+    opts.diagram_merge_stray_components = true;
+    vd = vdiagram_from_seeds(&opts, &torus, &inside, NULL, NULL);
     if (!vdiagram_is_valid(&vd)) { fprintf(stderr, "nonconvex failed\n"); return 1; }
     report("nonconvex", &vd);
     vor3d_plot_vdiagram(&vd, "nonconvex.png", (r3d_view){ 60, 30, 0 }, 1000);

@@ -133,7 +133,7 @@ static bool vertex_test(s_scplx *scplx, s_ncell *nc, int v_localid, double alpha
     double  pi_wt = scplx->weights ? scplx->weights[vid] : 0.0;
     if (test_orthosphere_w(1, &pi_pt, &pi_wt, alpha) > 0) return false;
 
-    /* 2) Conflict ("attached") condition (Finding C).  A vertex can be
+    /* 2) Conflict ("attached") condition.  A vertex can be
      * non-redundant in the RT (nonempty power cell) yet be buried inside a
      * bigger neighbouring ball, contributing nothing to the union; such a
      * vertex must be excluded from K.  Vertex a is "attached" to neighbour b iff
@@ -456,9 +456,8 @@ static int collect_true_keys(const s_hash_table *ht, int k, const int *k_of_vid,
     return n;
 }
 
-s_alpha_complex alpha_complex_3d(const s_points *pts, const double *weights,
-                                 double alpha, const s_vor3d_opts *opts,
-                                 int *out_kept_idx)
+s_alpha_complex alpha_complex_3d(const s_vor3d_opts *opts, const s_points *pts,
+                                 const double *weights, double alpha, int *out_kept_idx)
 {
     const s_vor3d_opts c = opts ? *opts : (s_vor3d_opts){0};
     const s_alpha_complex FAIL = { .alpha = NAN };

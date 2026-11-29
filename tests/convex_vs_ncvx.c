@@ -1,4 +1,4 @@
-/* Cross-validation of the two clip kernels behind vor3d_diagram.
+/* Cross-validation of the two clip kernels behind vdiagram_from_seeds.
  *
  * The same CONVEX closed mesh is turned into two domains:
  *   - vor3d_domain_from_trimesh -> detected convex -> convex kernel
@@ -54,13 +54,11 @@ static s_vor3d_domain forced_ncvx_domain(const s_trimesh *mesh)
     d.surface   = copy_trimesh(mesh);
     s_vor3d_domain hull = vor3d_domain_from_points(&mesh->points);
     d.convh            = hull.convh;              /* take the hull fields only */
-    d.convh_vertex_avg = hull.convh_vertex_avg;
     d.bbox_min         = hull.bbox_min;
     d.bbox_max         = hull.bbox_max;
     free_trimesh(&hull.surface);
     d.cdt       = malloc(sizeof *d.cdt);
     *d.cdt      = tetrahedralize_interior_trimesh(mesh, TOL);
-    d.cdt_has_exterior = false;
     for (s_ncell *nc = d.cdt->head; nc; nc = nc->next) {
         if (!nc->interior) continue;
         s_point v[4];
@@ -129,8 +127,8 @@ static void compare(const char *tag, const s_vor3d_domain *dc, const s_vor3d_dom
 {
     int N = seeds->N;
     int *kc = malloc(sizeof(int) * (size_t)N), *kn = malloc(sizeof(int) * (size_t)N);
-    s_vdiagram vc = vor3d_diagram(seeds, w, dc, &(s_vor3d_opts){ .tol_dup = TOL }, kc, false);
-    s_vdiagram vn = vor3d_diagram(seeds, w, dn, &(s_vor3d_opts){ .tol_dup = TOL }, kn, false);
+    s_vdiagram vc = vdiagram_from_seeds(&(s_vor3d_opts){ .tol_dup = TOL }, dc, seeds, w, kc);
+    s_vdiagram vn = vdiagram_from_seeds(&(s_vor3d_opts){ .tol_dup = TOL }, dn, seeds, w, kn);
 
     CHECK(vdiagram_is_valid(&vc), "%s: convex route failed", tag);
     CHECK(vdiagram_is_valid(&vn), "%s: ncvx route failed", tag);
@@ -261,7 +259,7 @@ static void run_domain(const char *name, const s_trimesh *mesh, const s_convh *c
 {
     printf("=== %s (Nf=%d)\n", name, mesh->Nf);
     s_vor3d_domain dc = cvx_ch ? vor3d_domain_from_convh(cvx_ch)
-                               : vor3d_domain_from_trimesh(mesh, &(s_vor3d_opts){ .tol_dup = TOL }, 0);
+                               : vor3d_domain_from_trimesh(&(s_vor3d_opts){ .tol_dup = TOL }, mesh);
     s_vor3d_domain dn = forced_ncvx_domain(mesh);
     CHECK(vor3d_domain_is_valid(&dc) && dc.is_convex, "%s: not detected convex", name);
     CHECK(vor3d_domain_is_valid(&dn), "%s: forced ncvx domain invalid", name);

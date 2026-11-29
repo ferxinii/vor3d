@@ -138,10 +138,10 @@ int main(void)
     double alphas[] = { 1e-6, 0.002, 0.005, 0.01, 0.05, 1e3 };
     for (int a = 0; a < 6; a++) {
         s_random_context r1 = random_initialize(3), r2 = random_initialize(3);
-        s_alpha_complex ac = alpha_complex_3d(&pts, NULL, alphas[a], &(s_vor3d_opts){ .tol_dup = 1e-12, .randd01 = rnd01, .rctx = &r1 }, kept);
+        s_alpha_complex ac = alpha_complex_3d(&(s_vor3d_opts){ .tol_dup = 1e-12, .randd01 = rnd01, .rctx = &r1 }, &pts, NULL, alphas[a], kept);
         CHECK(alpha_complex_is_valid(&ac) && ac.alpha == alphas[a], "complex alpha=%g failed", alphas[a]);
         check_complex(&ac, &pts, NULL, kept, "unweighted");
-        s_alpha_shape as = alpha_shape_3d(&pts, NULL, alphas[a], &(s_vor3d_opts){ .tol_dup = 1e-12, .randd01 = rnd01, .rctx = &r2 }, kept, false);
+        s_alpha_shape as = alpha_shape_3d(&(s_vor3d_opts){ .tol_dup = 1e-12, .randd01 = rnd01, .rctx = &r2 }, &pts, NULL, alphas[a], kept);
         double vk = complex_tet_volume(&ac);
         if (ac.N_tets == 0) CHECK(!alpha_shape_is_valid(&as), "empty in-set must fail the shape");
         else {
@@ -162,7 +162,7 @@ int main(void)
     double walphas[] = { -0.001, 0.0, 0.002, 1e3 };
     int N_nonredundant = -1;
     for (int a = 0; a < 4; a++) {
-        s_alpha_complex ac = alpha_complex_3d(&pts, w, walphas[a], &(s_vor3d_opts){ .tol_dup = 1e-12 }, kept);
+        s_alpha_complex ac = alpha_complex_3d(&(s_vor3d_opts){ .tol_dup = 1e-12 }, &pts, w, walphas[a], kept);
         CHECK(alpha_complex_is_valid(&ac), "weighted complex alpha=%g failed", walphas[a]);
         check_complex(&ac, &pts, w, kept, "weighted");
         printf("  alpha=%-6g V=%d E=%d F=%d T=%d\n", walphas[a], ac.points.N, ac.N_edges, ac.N_faces, ac.N_tets);
@@ -171,11 +171,11 @@ int main(void)
     }
     {
         int *kept_big = malloc(N * sizeof(int));
-        s_alpha_complex big = alpha_complex_3d(&pts, w, 1e3, &(s_vor3d_opts){ .tol_dup = 1e-12 }, kept_big);
-        s_alpha_complex ac0 = alpha_complex_3d(&pts, w, 0.0, &(s_vor3d_opts){ .tol_dup = 1e-12 }, kept);
+        s_alpha_complex big = alpha_complex_3d(&(s_vor3d_opts){ .tol_dup = 1e-12 }, &pts, w, 1e3, kept_big);
+        s_alpha_complex ac0 = alpha_complex_3d(&(s_vor3d_opts){ .tol_dup = 1e-12 }, &pts, w, 0.0, kept);
         double *rad = malloc(N * sizeof(double)), *contrib = malloc(N * sizeof(double));
         for (int i = 0; i < N; i++) rad[i] = sqrt(w[i]);
-        double Vu = volume_union_spheres(&pts, rad, &(s_vor3d_opts){ .tol_dup = 1e-12 }, contrib);
+        double Vu = volume_union_spheres(&(s_vor3d_opts){ .tol_dup = 1e-12 }, &pts, rad, contrib);
         int n_own = 0, n_bad_own = 0, n_bad_red = 0, n_bad_contrib = 0;
         for (int i = 0; i < N; i++) {
             /* centre in its own power cell: pi_j(p_i) >= pi_i(p_i) for all j */
@@ -190,7 +190,7 @@ int main(void)
         CHECK(n_bad_own == 0, "%d balls with centre in own power cell missing from K(0)", n_bad_own);
         CHECK(n_bad_red == 0, "%d redundant balls in K(0)", n_bad_red);
         CHECK(n_bad_contrib == 0, "%d balls outside K(0) with nonzero union contribution", n_bad_contrib);
-        s_alpha_shape as = alpha_shape_3d(&pts, w, 0.0, &(s_vor3d_opts){ .tol_dup = 1e-12 }, kept, false);
+        s_alpha_shape as = alpha_shape_3d(&(s_vor3d_opts){ .tol_dup = 1e-12 }, &pts, w, 0.0, kept);
         CHECK(alpha_shape_is_valid(&as), "weighted shape alpha=0 failed");
         CHECK(as.volume <= Vu, "shape vol %g > union %g", as.volume, Vu);
         check_shape_kept(&as, &pts, kept, "weighted");
@@ -205,7 +205,7 @@ int main(void)
     /* (5) NAN auto */
     printf("[auto] dropped points\n");
     {
-        s_alpha_shape as = alpha_shape_3d(&pts, w, NAN, &(s_vor3d_opts){ .tol_dup = 1e-12 }, kept, false);
+        s_alpha_shape as = alpha_shape_3d(&(s_vor3d_opts){ .tol_dup = 1e-12 }, &pts, w, NAN, kept);
         CHECK(alpha_shape_is_valid(&as), "weighted auto failed");
         CHECK(as.N_pts_dropped == N - N_nonredundant, "weighted auto dropped %d, redundant %d",
               as.N_pts_dropped, N - N_nonredundant);
@@ -218,7 +218,7 @@ int main(void)
         memcpy(pd, p, N * sizeof *pd);
         for (int i = 0; i < 5; i++) pd[N+i] = p[7*i];
         int *kd = malloc((N + 5) * sizeof(int));
-        as = alpha_shape_3d(&(s_points){ N + 5, pd }, NULL, NAN, &(s_vor3d_opts){ .tol_dup = 1e-12 }, kd, false);
+        as = alpha_shape_3d(&(s_vor3d_opts){ .tol_dup = 1e-12 }, &(s_points){ N + 5, pd }, NULL, NAN, kd);
         CHECK(alpha_shape_is_valid(&as) && as.N_pts_dropped == 5, "unweighted auto + 5 dups: dropped %d", as.N_pts_dropped);
         printf("  unweighted: alpha=%g dropped=%d (5 duplicates)\n", as.alpha, as.N_pts_dropped);
         free_alpha_shape(&as);
@@ -235,17 +235,17 @@ int main(void)
         const char *names[3] = { "N=3", "coplanar", "all duplicates" };
         for (int c = 0; c < 3; c++) {
             for (int i = 0; i < cases[c].N; i++) kept[i] = 123;
-            s_alpha_complex f = alpha_complex_3d(&cases[c], NULL, 1.0, &(s_vor3d_opts){ .tol_dup = 1e-12 }, kept);
+            s_alpha_complex f = alpha_complex_3d(&(s_vor3d_opts){ .tol_dup = 1e-12 }, &cases[c], NULL, 1.0, kept);
             CHECK(!alpha_complex_is_valid(&f) && f.points.N == 0 && !f.tets, "complex %s should fail", names[c]);
             for (int i = 0; i < cases[c].N; i++) CHECK(kept[i] == -1, "complex %s kept not -1", names[c]);
             free_alpha_complex(&f);
             for (int i = 0; i < cases[c].N; i++) kept[i] = 123;
-            s_alpha_shape fs = alpha_shape_3d(&cases[c], NULL, NAN, &(s_vor3d_opts){ .tol_dup = 1e-12 }, kept, false);
+            s_alpha_shape fs = alpha_shape_3d(&(s_vor3d_opts){ .tol_dup = 1e-12 }, &cases[c], NULL, NAN, kept);
             CHECK(!alpha_shape_is_valid(&fs) && fs.surface.points.N == 0, "shape %s should fail", names[c]);
             for (int i = 0; i < cases[c].N; i++) CHECK(kept[i] == -1, "shape %s kept not -1", names[c]);
             free_alpha_shape(&fs);
         }
-        s_alpha_complex f = alpha_complex_3d(&pts, NULL, NAN, &(s_vor3d_opts){ .tol_dup = 1e-12 }, NULL);
+        s_alpha_complex f = alpha_complex_3d(&(s_vor3d_opts){ .tol_dup = 1e-12 }, &pts, NULL, NAN, NULL);
         CHECK(!alpha_complex_is_valid(&f), "complex NaN alpha should fail");
         free_alpha_complex(&f);
     }
@@ -264,10 +264,10 @@ int main(void)
         for (int i = 0; i < 7; i++) wb[i] = r[i] * r[i];
         s_points balls = { 7, P };
         int kdt[7], kac[7];
-        s_tetmesh rt = delaunay_3d(&balls, wb, &(s_vor3d_opts){ .tol_dup = 1e-12 }, kdt);
+        s_tetmesh rt = delaunay_3d(&(s_vor3d_opts){ .tol_dup = 1e-12 }, &balls, wb, kdt);
         CHECK(tetmesh_is_valid(&rt) && kdt[1] >= 0, "buried ball should be kept by the RT");
         free_tetmesh(&rt);
-        s_alpha_complex ac = alpha_complex_3d(&balls, wb, 0.0, &(s_vor3d_opts){ .tol_dup = 1e-12 }, kac);
+        s_alpha_complex ac = alpha_complex_3d(&(s_vor3d_opts){ .tol_dup = 1e-12 }, &balls, wb, 0.0, kac);
         CHECK(alpha_complex_is_valid(&ac) && kac[1] == -1, "buried ball should not be in K");
         for (int i = 0; i < 7; i++)
             if (i != 1) CHECK(kac[i] >= 0, "ball %d should be in K", i);

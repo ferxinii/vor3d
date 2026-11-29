@@ -2,6 +2,7 @@
 #define VOR3D_SIMPLICAL_COMPLEX_H
 
 #include <stdio.h>
+#include <stdbool.h>
 #include "points.h"
 #include "delaunay.h"   /* s_tetmesh */
 
@@ -10,6 +11,7 @@ typedef struct simplical_complex {  // May in stack
     double *weights;  // size point.N, May be NULL if unweighted
     int N_ncells;
     struct ncell *head;  // Linked list of ncells
+    bool has_exterior;   // CDT only: exterior pockets of the hull kept (interior == false)
     int mark_stamp;
     int walk_stamp;      // in_ncell_walk loop-detection stamp; independent of mark_stamp
                          // so the walk never collides with CDT/other mark_token users.
@@ -24,10 +26,10 @@ typedef struct simplical_complex {  // May in stack
                     // Set only for CDT builds; must be zero for weighted.
     const int *l2g_ids;  // exact mode only: translate this scplx's local vertex id ->
                          // pred_reg registry id.  NULL = identity (the global CDT DT).
-                         // Non-NULL for Phase B local cavity DTs (their ids are local).
+                         // Non-NULL for the local cavity DTs of CDT facet recovery (local ids).
     struct implicit_predicate_registry *pred_reg;  // exact mode only (see gtests_implicit.h):
                     // caller-owned registry, no global state. The global CDT DT and its
-                    // Phase B local cavity DTs all SHARE one registry pointer (l2g_ids
+                    // local cavity DTs all SHARE one registry pointer (l2g_ids
                     // above translates between them); NULL when exact_ids == 0.
     struct ncell_pool *pool;  // slab allocator for this complex's ncells (scplx.c).
                               // Lazily created by malloc_ncell, so (s_scplx){0} stays a
@@ -75,8 +77,6 @@ s_tetmesh tetmesh_from_scplx(s_scplx *C, int *vid_map);
  * mark_token to 0. */
 s_tetmesh tetmesh_from_scplx_cells(s_scplx *C, bool mask_alpha_only, int *vid_map);
 void assert_point2tet(const s_scplx *scplx);
-void print_ncell(const s_ncell *ncell);
-void print_scomplex(const s_scplx *scplx);
 
 
 int test_point_in_ncell(const s_scplx *scplx, const s_ncell *ncell, s_point query);

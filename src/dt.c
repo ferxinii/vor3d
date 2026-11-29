@@ -5,7 +5,7 @@
 #include "scplx.h"
 #include "points.h"
 #include "gtests.h"
-#include "dt_predseam.h"  /* Phase 1: id-based predicate seam (dead exact branch until Phase 2) */
+#include "dt_predseam.h"  /* predicate seam: coordinate or exact-id predicates */
 #include "predicates_basic.h"  /* orient3d_dd for the sentinel regularity reductions */
 #include "hlibs/dynarray.h"     /* star enumeration in the edge-unsplit preconditions */
 #include <assert.h>
@@ -29,54 +29,10 @@ static int dd_pts(s_point a, s_point b, s_point c, s_point d, s_point e, s_point
                        d.x,d.y,d.z, e.x,e.y,e.z, f.x,f.y,f.z);
 }
 
-/* --- DT_TRACE=1: verbose insertion/flip tracing for tiny debug inputs ------ */
-static int dt_trace_on(void)
-{
-    static int cached = -1;
-    if (cached < 0) cached = getenv("DT_TRACE") != NULL;
-    return cached;
-}
-
-static int tet_orient_sign(const s_scplx *s, const s_ncell *nc)
-{
-    return or3_pts(s->points.p[nc->vertex_id[0]], s->points.p[nc->vertex_id[1]],
-                   s->points.p[nc->vertex_id[2]], s->points.p[nc->vertex_id[3]]);
-}
-
-static void trace_dump_tets(const s_scplx *s, const char *tag)
-{
-    if (!dt_trace_on()) return;
-    fprintf(stderr, "[trace] ---- tets %s ----\n", tag);
-    for (const s_ncell *nc = s->head; nc; nc = nc->next) {
-        int o = tet_orient_sign(s, nc);
-        fprintf(stderr, "[trace]   {%d,%d,%d,%d} orient=%+d%s\n",
-                nc->vertex_id[0], nc->vertex_id[1], nc->vertex_id[2],
-                nc->vertex_id[3], o, o == 0 ? "  <-- FLAT" : "");
-    }
-    /* Full non-regularity sweep, sentinel tets included (the returned complex
-     * drops them, so the test-side brute force cannot see these). */
-    int nbad = 0;
-    for (const s_ncell *nc = s->head; nc; nc = nc->next) {
-        for (int i = 0; i < 4; i++) {
-            if (!nc->opposite[i]) continue;
-            if (!are_locally_delaunay(s, nc, i, DELAUNAY_TEST_NONSTRICT)) {
-                nbad++;
-                fprintf(stderr, "[trace]   NON-REGULAR face {%d,%d,%d} of {%d,%d,%d,%d} (opp vtx %d)\n",
-                        nc->vertex_id[(i+1)%4], nc->vertex_id[(i+2)%4],
-                        nc->vertex_id[(i+3)%4],
-                        nc->vertex_id[0], nc->vertex_id[1], nc->vertex_id[2],
-                        nc->vertex_id[3], i);
-            }
-        }
-    }
-    fprintf(stderr, "[trace]   => %d non-regular half-faces %s\n", nbad, tag);
-}
-
-/* Phase 6: local regularity when ANY of the five points (four sphere-defining
+/* Local regularity when ANY of the five points (four sphere-defining
  * vertices def[0..3], or the query o) is a sentinel (id < 4).
  *
- * Derivation (PLAN_DE_PREDICATES.md; validated in exact rational arithmetic by
- * tests/validate_sentinel_reductions.py, 2400/2400):
+ * Derivation (validated in exact rational arithmetic):
  * Regularity is in1 = sign(D5(def, o)) * sign(orient3d(def)), where D5 is the
  * 5x5 lifted in-sphere determinant, rows [x, y, z, x^2+y^2+z^2 - w, 1].
  * Sentinels are points at infinity receding at the SAME RATE (the big-tetra
@@ -104,7 +60,7 @@ static void trace_dump_tets(const s_scplx *s, const char *tag)
  * Geometrically: the degenerate orthosphere is a halfspace bounded by the
  * plane through the finite definers parallel to the sentinel chord (D: s-t)
  * or to the sentinel face (E: plane(s,t,u)).  Sentinel coordinates enter only
- * robust orientation predicates (size-stable, Finding G); the orthosphere
+ * robust orientation predicates (independent of the sentinel radius); the orthosphere
  * itself never sees a sentinel.  Assumes the big tetra is present (ids 0..3
  * are sentinels), which holds during construction and for complexes kept with
  * keep_big_tetra.
@@ -118,8 +74,8 @@ static void trace_dump_tets(const s_scplx *s, const char *tag)
  * break ties of the symbolic reduction (leading R-term exactly zero, e.g. the
  * two finite definers of Case D collinear with the query).  On a tie the true
  * sign lives in the subleading R-orders; the robust finite determinant computes
- * ALL orders exactly at the actual sentinel radius.  Finding G blow-ups are not
- * a concern here: they affect configurations whose LEADING term is nonzero, and
+ * ALL orders exactly at the actual sentinel radius.  Precision loss from the
+ * large sentinel radius is not a concern here: it affects configurations whose LEADING term is nonzero, and
  * those never reach this fallback. */
 static int orthosphere_tiebreak(const s_scplx *scplx, const int def[4], int o_id)
 {
@@ -132,7 +88,7 @@ static int orthosphere_tiebreak(const s_scplx *scplx, const int def[4], int o_id
                             scplx->weights ? scplx->weights[o_id] : 0.0);
 }
 
-/* Ladder level L3 (Phase 6f): deterministic weight-SoS when the exact finite
+/* Ladder level L3: deterministic weight-SoS when the exact finite
  * determinant D5 of the 5 points (rows def[0..3], o) is itself zero, i.e. the
  * actual configuration is genuinely degenerate (weighted-cospherical).
  *
@@ -149,7 +105,7 @@ static int orthosphere_tiebreak(const s_scplx *scplx, const int def[4], int o_id
  * The predicate is in1 = sign(perturbed D5) * sign(orient3d(def)) as in the
  * master identity.  Validated in exact rational arithmetic against the
  * eps-perturbed determinant, incl. chain depth >= 2 and two-sided facet
- * consistency: tests/validate_sos.py (941/941). */
+ * consistency. */
 static int insphere_sos(const s_scplx *scplx, const int def[4], int o_id)
 {
     int ids[5] = { def[0], def[1], def[2], def[3], o_id };
@@ -234,9 +190,9 @@ bool are_locally_delaunay(const s_scplx *scplx, const s_ncell *ncell, int id_opp
 
     int in1;
     if (scplx->weights) {
-        /* Weighted (regular triangulation) path.  Phase 6: keep the orthosphere
+        /* Weighted (regular triangulation) path.  Keep the orthosphere
          * OFF the sentinels -- when the sphere-defining tet touches a sentinel,
-         * reduce to a robust ORIENTATION of the finite points (Finding G).  This
+         * reduce to a robust ORIENTATION of the finite points.  This
          * is what makes the RT tile the convex hull regardless of sentinel size. */
         int nsent = 0;
         for (int i = 0; i < 4; i++) if (v1[i] < 4) nsent++;
@@ -258,19 +214,16 @@ bool are_locally_delaunay(const s_scplx *scplx, const s_ncell *ncell, int id_opp
             in1 = insphere_sentinel(scplx, v1, opp_face_vertex_id);
         }
     } else if (!scplx->exact_ids) {
-        /* Unweighted (non-CDT) path.  Historically this used the finite
-         * insphere everywhere and tolerated two flaws on degenerate input
-         * (diagnosed 2026-07-13 via the intermittent example_basic "invalid
-         * volume" failures, seed-deterministic repro in tests/repro_basic.c):
-         *   (1) sentinel-touching tets judged with the FINITE insphere are
-         *       left in unfixable strict conflict near hull slivers (Finding
-         *       G), so the complex is non-Delaunay BEFORE later insertions --
-         *       voiding the star-insertion correctness lemma; and
-         *   (2) exact cosphericity ties (mirror-symmetric Voronoi point sets)
-         *       frozen as "regular" block the repair flips.
-         * Fix: same treatment as the weighted path -- symbolic sentinel
-         * reductions when any of the 5 points is a sentinel (weights read as
-         * 0), and the deterministic weight-SoS chain on exact ties. */
+        /* Unweighted (non-CDT) path: same treatment as the weighted path --
+         * symbolic sentinel reductions when any of the 5 points is a sentinel
+         * (weights read as 0), and the deterministic weight-SoS chain on exact
+         * ties.  The plain finite insphere is not enough on degenerate input:
+         *   (1) sentinel-touching tets judged with the FINITE insphere can be
+         *       left in unfixable strict conflict near hull slivers, so the
+         *       complex is non-Delaunay BEFORE later insertions -- voiding the
+         *       star-insertion correctness lemma; and
+         *   (2) exact cosphericity ties (mirror-symmetric point sets) frozen
+         *       as "regular" block the repair flips. */
         int nsent = 0;
         for (int i = 0; i < 4; i++) if (v1[i] < 4) nsent++;
 
@@ -330,8 +283,7 @@ static bool p_locally_redundant_in_ncell(const s_scplx *scplx, const s_ncell *nc
 {   /* In unweighted triangulation, all points are NON-redundant */
     if (!scplx->weights) return false;
 
-    /* Sentinel-touching container (PLAN_REGULAR_DT 6b, corrected against the
-     * references): route through insphere_sentinel's reduced predicates, same
+    /* Sentinel-touching container: route through insphere_sentinel's reduced predicates, same
      * +1 == in-conflict convention, so the criterion below (redundant iff NOT
      * in conflict) is unchanged.  A p STRICTLY inside any sentinel-touching
      * tet is strictly outside the finite hull, hence extremal, hence owns an
@@ -642,12 +594,11 @@ static int can_perform_flip32(const s_ncell *ncell, int opp_cell_id, int ridge_i
 {
     int m2, s2, m3, s3, m4, s4;
     s_ncell *n2 = next_ncell_ridge_cycle(ncell, opp_cell_id, ridge_id_2, &m2, &s2);
-    if (!n2) { if (dt_trace_on()) fprintf(stderr, "[trace]       f32: ring open at n2\n"); return 0; }
+    if (!n2) return 0;
     s_ncell *n3 = next_ncell_ridge_cycle(n2, m2, s2, &m3, &s3);
-    if (!n3) { if (dt_trace_on()) fprintf(stderr, "[trace]       f32: ring open at n3\n"); return 0; }
+    if (!n3) return 0;
     s_ncell *n4 = next_ncell_ridge_cycle(n3, m3, s3, &m4, &s4);
     if (n4 != ncell) {
-        if (dt_trace_on()) fprintf(stderr, "[trace]       f32: ridge degree > 3\n");
         return 0;
     }
     return 1;
@@ -745,14 +696,13 @@ static int can_perform_flip44(const s_scplx *scplx, const s_ncell *ncell, int op
     /* Expected: 1 or 2 edges coplanar with pd (ridge through edge or vertex). */
     assert((o0==0)+(o1==0)+(o2==0) >= 1 && (o0==0)+(o1==0)+(o2==0) <= 2);
 
-    /* NOTE (2026-07-18): TWO zero orients <=> a shared-face vertex r is
-     * COLLINEAR with p and d, strictly between them.  On the WEIGHTED path
-     * that sub-case is dispatched to the atomic edge-unsplit BEFORE flip44 is
-     * consulted (flip_tetrahedra CASE_FLAT; PLAN_UNSPLIT_EDGE.md) -- the old
-     * behavior of running flip44 there built tets around edge (p,d) THROUGH r
-     * (transient flat tets) and deadlocked in 26/120 fixture-D orders.  The
-     * unweighted path still reaches this function with 2 zeros and keeps the
-     * legacy behavior (the trigger never pops there in practice). */
+    /* NOTE: TWO zero orients <=> a shared-face vertex r is COLLINEAR with p
+     * and d, strictly between them.  On the WEIGHTED path that sub-case is
+     * dispatched to the atomic edge-unsplit BEFORE flip44 is consulted
+     * (flip_tetrahedra CASE_FLAT): running flip44 there builds tets around
+     * edge (p,d) THROUGH r (transient flat tets) and can deadlock.  The
+     * unweighted path still reaches this function with 2 zeros (the trigger
+     * never pops there in practice). */
 
     int AUX_ridge_id_2[2];  int k=0;
     if (o0 == 0) { AUX_ridge_id_2[k++] = id_where_equal_int(ncell->vertex_id, 4, face_vid[2]); }
@@ -790,12 +740,10 @@ static int can_perform_flip44(const s_scplx *scplx, const s_ncell *ncell, int op
                 if (nb && inarray(nb->vertex_id, 4, did)) would_dup = true;
             }
             if (would_dup) {
-                if (dt_trace_on()) fprintf(stderr, "[trace]       f44: candidate ridge would duplicate a tet\n");
                 continue;
             }
             return 1;
         }
-        if (dt_trace_on()) fprintf(stderr, "[trace]       f44: candidate ridge ring did not close in 4\n");
     }
     return 0;
 }
@@ -885,7 +833,7 @@ static int flip44(s_scplx *scplx, s_dstack *stack, s_ncell *ncell, int id_ridge_
 
 /* ==========================================================================
  * Edge-unsplit (2k -> k): atomic removal of a vertex r lying exactly ON the
- * segment between two vertices p and d.  See PLAN_UNSPLIT_EDGE.md.
+ * segment between two vertices p and d.
  *
  * Precondition (validated by can_perform_unsplit_edge): r's star is exactly
  * the "double fan"
@@ -964,7 +912,6 @@ static int can_perform_unsplit_edge(s_scplx *scplx, s_ncell *ncell, int opp_cell
     /* P1: ring around edge (r,p). */
     int k = unsplit_collect_ring(ncell, lid_x, lid_y, cfg->P, cfg->a);
     if (k < 3) {
-        if (dt_trace_on()) fprintf(stderr, "[trace]       unsplit: (r,p) ring open/degenerate (k=%d)\n", k);
         return 0;
     }
     cfg->k = k;
@@ -993,7 +940,6 @@ static int can_perform_unsplit_edge(s_scplx *scplx, s_ncell *ncell, int opp_cell
     int dseq[UNSPLIT_MAX_RING + 1];
     int kd = unsplit_collect_ring(dstart, dlid_x, dlid_y, cfg->D, dseq);
     if (kd != k) {
-        if (dt_trace_on()) fprintf(stderr, "[trace]       unsplit: ring mismatch k_p=%d k_d=%d\n", k, kd);
         return 0;
     }
     for (int i = 0; i < k; i++)
@@ -1003,7 +949,6 @@ static int can_perform_unsplit_edge(s_scplx *scplx, s_ncell *ncell, int opp_cell
     /* P3: identical link sequences ... */
     for (int i = 0; i <= k; i++)
         if (dseq[i] != cfg->a[i]) {
-            if (dt_trace_on()) fprintf(stderr, "[trace]       unsplit: link sequences differ\n");
             return 0;
         }
     /* ... and P_i really is glued to D_i across {r, a_i, a_i+1} (the face of
@@ -1011,7 +956,6 @@ static int can_perform_unsplit_edge(s_scplx *scplx, s_ncell *ncell, int opp_cell
     for (int i = 0; i < k; i++) {
         int lid_p = id_where_equal_int(cfg->P[i]->vertex_id, 4, cfg->p_vid);
         if (cfg->P[i]->opposite[lid_p] != cfg->D[i]) {
-            if (dt_trace_on()) fprintf(stderr, "[trace]       unsplit: fan mates not glued pairwise\n");
             return 0;
         }
     }
@@ -1037,7 +981,6 @@ static int can_perform_unsplit_edge(s_scplx *scplx, s_ncell *ncell, int opp_cell
         }
         dynarray_free(&star);
         if (!ok) {
-            if (dt_trace_on()) fprintf(stderr, "[trace]       unsplit: star of %d is not the double fan\n", r_vid);
             return 0;
         }
     }
@@ -1045,7 +988,6 @@ static int can_perform_unsplit_edge(s_scplx *scplx, s_ncell *ncell, int opp_cell
     /* P5: no replacement tet may be degenerate. */
     for (int i = 0; i < k; i++)
         if (dtp_orient(scplx, cfg->p_vid, d_vid, cfg->a[i], cfg->a[i + 1]) == 0) {
-            if (dt_trace_on()) fprintf(stderr, "[trace]       unsplit: replacement tet %d would be flat\n", i);
             return 0;
         }
 
@@ -1093,9 +1035,6 @@ static int unsplit_edge(s_scplx *scplx, s_dstack *stack, const s_unsplit_cfg *cf
 {   /* 0 ERROR, 1 OK (flip41 convention) */
     int k = cfg->k, r = cfg->r_vid, p = cfg->p_vid, d = cfg->d_vid;
 
-    if (dt_trace_on())
-        fprintf(stderr, "[trace]     -> unsplit_edge: remove %d on segment (%d,%d), ring k=%d\n",
-                r, p, d, k);
 
     /* S1: capture ALL outer neighbours before any rewrite (flip41 discipline).
      * X_i / Y_i contain no r, so they are never a P_j or D_j. */
@@ -1220,7 +1159,6 @@ static int can_perform_unsplit_face(s_scplx *scplx, s_ncell *ncell, int opp_cell
     /* F1: the fan around edge (r,u) is exactly 3 tets. */
     int lid_a = id_where_equal_int(ncell->vertex_id, 4, a_vid);
     if (!can_perform_flip32(ncell, opp_cell_id, lid_a)) {
-        if (dt_trace_on()) fprintf(stderr, "[trace]       unsplit_face: (r,u) ring not degree 3\n");
         return 0;
     }
     int m2, s2, m3, s3;
@@ -1239,7 +1177,6 @@ static int can_perform_unsplit_face(s_scplx *scplx, s_ncell *ncell, int opp_cell
         int apex = g->vertex_id[lid_apex];
         if (i == 0) cfg->u2 = apex;
         else if (apex != cfg->u2) {
-            if (dt_trace_on()) fprintf(stderr, "[trace]       unsplit_face: far side is not a single fan\n");
             return 0;
         }
         cfg->G[i] = g;
@@ -1266,7 +1203,6 @@ static int can_perform_unsplit_face(s_scplx *scplx, s_ncell *ncell, int opp_cell
         }
         dynarray_free(&star);
         if (!ok) {
-            if (dt_trace_on()) fprintf(stderr, "[trace]       unsplit_face: star of %d is not the double 3-fan\n", r_vid);
             return 0;
         }
     }
@@ -1275,7 +1211,6 @@ static int can_perform_unsplit_face(s_scplx *scplx, s_ncell *ncell, int opp_cell
     int ou  = dtp_orient(scplx, cfg->p, a_vid, d_vid, u_vid);
     int ou2 = dtp_orient(scplx, cfg->p, a_vid, d_vid, cfg->u2);
     if (ou == 0 || ou2 == 0 || ou == ou2) {
-        if (dt_trace_on()) fprintf(stderr, "[trace]       unsplit_face: replacement tet flat or same-side\n");
         return 0;
     }
     return 1;
@@ -1285,9 +1220,6 @@ static int unsplit_face(s_scplx *scplx, s_dstack *stack, const s_unsplit_face_cf
                         bool *ignored)
 {   /* 0 ERROR, 1 OK (flip41 convention) */
     int r = cfg->r, p = cfg->p, a = cfg->a, d = cfg->d, u = cfg->u, u2 = cfg->u2;
-    if (dt_trace_on())
-        fprintf(stderr, "[trace]     -> unsplit_face: remove %d inside triangle (%d,%d,%d), apexes %d/%d\n",
-                r, p, a, d, u, u2);
 
     /* S1: outer neighbours across the faces opposite r (they contain no r,
      * so they are never an F or a G). */
@@ -1367,9 +1299,8 @@ static int can_perform_flip41(const s_ncell *ncell, int r_localid)
 {
     int r_vid = ncell->vertex_id[r_localid];
 
-    /* Finding D: never flip away a big-tetra sentinel (id < 4). */
+    /* Never flip away a big-tetra sentinel (id < 4). */
     if (r_vid < 4) {
-        if (dt_trace_on()) fprintf(stderr, "[trace]       f41: redundant vid %d is a sentinel\n", r_vid);
         return 0;
     }
 
@@ -1380,7 +1311,6 @@ static int can_perform_flip41(const s_ncell *ncell, int r_localid)
         if (nb && inarray(nb->vertex_id, 4, r_vid)) star[k++] = nb;
     }
     if (k != 4) {
-        if (dt_trace_on()) fprintf(stderr, "[trace]       f41: star of %d has %d local tets (need 4)\n", r_vid, k);
         return 0;
     }
     int link[4], nl = 0;
@@ -1389,7 +1319,6 @@ static int can_perform_flip41(const s_ncell *ncell, int r_localid)
             int v = star[si]->vertex_id[m];
             if (v == r_vid || inarray(link, nl, v)) continue;
             if (nl == 4) {
-                if (dt_trace_on()) fprintf(stderr, "[trace]       f41: star of %d not a diamond (5+ link vertices)\n", r_vid);
                 return 0;
             }
             link[nl++] = v;
@@ -1493,7 +1422,7 @@ static int flip41(s_scplx *scplx, s_dstack *stack, s_ncell *ncell, int r_localid
     if (scplx->point2tet) scplx->point2tet[r_vid] = NULL;
     p2t_update(scplx, star[0]);
 
-    /* Finding E: same invariant hole as flip44 (see the comment in flip44).  The
+    /* Same invariant hole as flip44 (see the comment in flip44).  The
      * BW loop only re-checks the face opposite the inserted point, but flip41
      * rewired all four faces of the surviving tet star[0]; a face that changed
      * its incident-cell pair may be left non-regular and never re-examined.  Under
@@ -1583,7 +1512,7 @@ static int initialize_scplx(const s_points *points, const double *weights, s_scp
      * ulp; the old rand() jitter broke that premise at 1e-6 relative scale AND
      * made hull-adjacent topology nondeterministic.  Degeneracies between
      * sentinels and data are handled by the exact predicates' tie paths
-     * (orthosphere_tiebreak now; SoS in Phase 6f), not by randomness. */
+     * (orthosphere_tiebreak, then SoS), not by randomness. */
     regular_tetrahedron(centre, inradius, scplx_points.p);
 
     out->points.N = points->N + 4;
@@ -1620,7 +1549,7 @@ typedef enum type_union_tetra {
     CASE_ERROR
 } e_type_union_tetra;
 
-/* Exact id-only mirror of determine_case (CDT_REFACTOR.md Appendix A).  Goes
+/* Exact id-only mirror of determine_case.  Goes
  * through the dtp_* seam so ids are translated (local cavity DTs) and uses only
  * RELATIVE orient comparisons, so the genericPoint parity flip in dtp_orient is
  * irrelevant (the CASE result is invariant under a global sign flip). */
@@ -1710,11 +1639,6 @@ static int flip_tetrahedra(s_scplx *scplx, s_dstack *stack, s_ncell *ncell, int 
     int pid = ncell->vertex_id[opp_cell_id];
 
     e_type_union_tetra fcase = determine_case(scplx, face_ids[0], face_ids[1], face_ids[2], pid, opp_face_vertex_id);
-    if (dt_trace_on())
-        fprintf(stderr, "[trace]   flip? tet {%d,%d,%d,%d} face {%d,%d,%d} p=%d opp=%d case=%d\n",
-                ncell->vertex_id[0], ncell->vertex_id[1], ncell->vertex_id[2],
-                ncell->vertex_id[3], face_ids[0], face_ids[1], face_ids[2],
-                pid, opp_face_vertex_id, (int)fcase);
 
     /* Edelsbrunner-Shah case analysis of the pair {p,a,b,c} + {a,b,c,d}: let
      * x be where segment pd pierces the plane of the shared face.  Edge i of
@@ -1737,10 +1661,6 @@ static int flip_tetrahedra(s_scplx *scplx, s_dstack *stack, s_ncell *ncell, int 
         nreflex += reflex[i];
         nzero += zero[i];
     }
-    if (dt_trace_on())
-        fprintf(stderr, "[trace]     reflex edges: {%d,%d}=%d {%d,%d}=%d {%d,%d}=%d\n",
-                face_ids[0], face_ids[1], reflex[0], face_ids[1], face_ids[2], reflex[1],
-                face_ids[2], face_ids[0], reflex[2]);
 
     switch (fcase) {
         int ridge_id_2;
@@ -1751,7 +1671,6 @@ static int flip_tetrahedra(s_scplx *scplx, s_dstack *stack, s_ncell *ncell, int 
                     opp_cell_id, opp_face_vertex_id);
             return 0;
         case CASE_CONVEX:
-            if (dt_trace_on()) fprintf(stderr, "[trace]     -> flip23\n");
             if (!flip23(scplx, stack, ncell, opp_cell_id, opp_face_localid, NULL)) return -1;
             return 1;
         case CASE_NON_CONVEX:
@@ -1760,11 +1679,8 @@ static int flip_tetrahedra(s_scplx *scplx, s_dstack *stack, s_ncell *ncell, int 
                 int i = reflex[0] ? 0 : reflex[1] ? 1 : 2;
                 ridge_id_2 = id_where_equal_int(ncell->vertex_id, 4, face_ids[(i+2)%3]);
                 if (!can_perform_flip32(ncell, opp_cell_id, ridge_id_2)) {
-                    if (dt_trace_on()) fprintf(stderr, "[trace]     -> BLOCKED (non-convex: ridge not degree 3)\n");
                     return 0;
                 }
-                if (dt_trace_on())
-                    fprintf(stderr, "[trace]     -> flip32 on ridge {%d,%d}\n", face_ids[i], face_ids[(i+1)%3]);
                 if (!flip32(scplx, stack, ncell, opp_cell_id, ridge_id_2, opp_face_localid, NULL))
                     return -1;
                 return 1;
@@ -1778,14 +1694,11 @@ static int flip_tetrahedra(s_scplx *scplx, s_dstack *stack, s_ncell *ncell, int 
                 if (!scplx->weights) {
                     /* Unweighted: no vertex is ever redundant, so no 4->1; not
                      * transformable now (never observed in practice). */
-                    if (dt_trace_on()) fprintf(stderr, "[trace]     -> BLOCKED (non-convex beyond vertex %d, unweighted)\n", r_vid);
                     return 0;
                 }
                 if (!can_perform_flip41(ncell, r_localid)) {
-                    if (dt_trace_on()) fprintf(stderr, "[trace]     -> BLOCKED (non-convex: star of %d not a diamond yet)\n", r_vid);
                     return 0;
                 }
-                if (dt_trace_on()) fprintf(stderr, "[trace]     -> flip41 (remove vid %d)\n", r_vid);
                 if (!flip41(scplx, stack, ncell, r_localid, ignored)) return -1;
                 return 1;
             }
@@ -1807,15 +1720,11 @@ static int flip_tetrahedra(s_scplx *scplx, s_dstack *stack, s_ncell *ncell, int 
                     if (!unsplit_face(scplx, stack, &cfg, ignored)) return -1;
                     return 1;
                 }
-                if (dt_trace_on())
-                    fprintf(stderr, "[trace]     -> DEFERRED (unsplit_face of %d not applicable yet)\n", r_vid);
                 return 0;
             }
-            if (dt_trace_on())
-                fprintf(stderr, "[trace]     -> BLOCKED (non-convex: nreflex=%d nzero=%d)\n", nreflex, nzero);
             return 0;
         case CASE_FLAT:
-            /* Through-vertex sub-case (PLAN_UNSPLIT_EDGE.md): 2 of the 3
+            /* Through-vertex sub-case: 2 of the 3
              * (p, face-edge, d) orients zero <=> a shared-face vertex r is
              * collinear with, and strictly between, p and d.  In the weighted
              * RT the popped non-regular verdict certifies r locally redundant
@@ -1837,19 +1746,14 @@ static int flip_tetrahedra(s_scplx *scplx, s_dstack *stack, s_ncell *ncell, int 
                         if (!unsplit_edge(scplx, stack, &cfg, ignored)) return -1;
                         return 1;
                     }
-                    if (dt_trace_on())
-                        fprintf(stderr, "[trace]     -> DEFERRED (unsplit of %d not applicable yet)\n", r_vid);
                     return 0;
                 }
             }
             if (can_perform_flip44(scplx, ncell, opp_cell_id, &ridge_id_2)) {
-                if (dt_trace_on()) fprintf(stderr, "[trace]     -> flip44\n");
                 if (flip44(scplx, stack, ncell, opp_cell_id, ridge_id_2, NULL, ignored) == -1)
                     return -1;
                 return 1;
             } else {
-                if (dt_trace_on())
-                    fprintf(stderr, "[trace]     -> BLOCKED (flat: no flip44)\n");
                 return 0;
             }
         case CASE_P_IN_EDGE: {
@@ -1869,12 +1773,10 @@ static int flip_tetrahedra(s_scplx *scplx, s_dstack *stack, s_ncell *ncell, int 
                 }
             }
             if (ring3_ridge_id2 >= 0) {
-                if (dt_trace_on()) fprintf(stderr, "[trace]     -> flip32 (p-in-edge ring3)\n");
                 if (!flip32(scplx, stack, ncell, opp_cell_id, ring3_ridge_id2, opp_face_localid, NULL))
                     return -1;
                 return 1;
             }
-            if (dt_trace_on()) fprintf(stderr, "[trace]     -> flip23 (p-in-edge)\n");
             if (!flip23(scplx, stack, ncell, opp_cell_id, opp_face_localid,
                          NULL))
                 return -1;
@@ -1915,9 +1817,6 @@ static int take_over_vertex_star(s_scplx *scplx, s_ncell *cell, int lid_v, int n
     if (!star.items) return 0;
     if (!ncells_incident_face(scplx, cell, 0, omit, &star)) { dynarray_free(&star); return 0; }
     s_ncell **sc = star.items;
-    if (dt_trace_on())
-        fprintf(stderr, "[trace]   -> heavier coincident duplicate: %d takes over the %u-tet star of %d\n",
-                new_id, star.N, v);
     for (unsigned k = 0; k < star.N; k++)
         sc[k]->vertex_id[id_where_equal_int(sc[k]->vertex_id, 4, v)] = new_id;
     ignored[v] = true;
@@ -1954,19 +1853,11 @@ static int flip_cascade(s_scplx *scplx, int point_id, s_dstack *stack, bool *ign
                 on_boundary = (test_point_in_triangle_3D(face_pts, point, 0) == TEST_BOUNDARY);
             }
             if (on_boundary) {
-                if (dt_trace_on())
-                    fprintf(stderr, "[trace]   pop {%d,%d,%d,%d}: p ON opposite face -> forced flip\n",
-                            current->vertex_id[0], current->vertex_id[1],
-                            current->vertex_id[2], current->vertex_id[3]);
                 if (flip_tetrahedra(scplx, stack, current, opp_cell_id, ignored) == -1) return -1;
                 continue;
             }
         }
         if (!are_locally_delaunay(scplx, current, opp_cell_id, DELAUNAY_TEST_NONSTRICT)) {
-            if (dt_trace_on())
-                fprintf(stderr, "[trace]   pop {%d,%d,%d,%d}: NOT locally regular -> flip\n",
-                        current->vertex_id[0], current->vertex_id[1],
-                        current->vertex_id[2], current->vertex_id[3]);
             if (flip_tetrahedra(scplx, stack, current, opp_cell_id, ignored) == -1) return -1;
         }
     }
@@ -1978,29 +1869,6 @@ static int insert_one_point(s_scplx *scplx, int point_id, s_dstack *stack, doubl
     s_point point = scplx->points.p[point_id];
     s_ncell *container_ncell = in_ncell_walk_id(scplx, point_id);
 
-    if (scplx->exact_ids && getenv("CDT_CHECK_WALK")) {
-        /* Exact point-in-tet: for each face, the query must be on the same side
-         * as the opposite vertex (or on the face) -- robust to tet orientation. */
-        const int *V = container_ncell->vertex_id;
-        bool inside = true;
-        for (int i = 0; i < 4 && inside; i++) {
-            int f[3], k = 0;
-            for (int j = 0; j < 4; j++) if (j != i) f[k++] = V[j];
-            int oo = itest_orient3d(scplx->pred_reg, f[0], f[1], f[2], V[i]);
-            int oq = itest_orient3d(scplx->pred_reg, f[0], f[1], f[2], point_id);
-            if (oo != 0 && oq != 0 && oo != oq) inside = false;
-        }
-        if (!inside)
-            fprintf(stderr, "WALK BUG: container [%d,%d,%d,%d] does NOT contain point %d (exact)\n",
-                    V[0], V[1], V[2], V[3], point_id);
-    }
-
-    if (dt_trace_on())
-        fprintf(stderr, "[trace] INSERT %d (%.3g,%.3g,%.3g) container {%d,%d,%d,%d}\n",
-                point_id, point.x, point.y, point.z,
-                container_ncell->vertex_id[0], container_ncell->vertex_id[1],
-                container_ncell->vertex_id[2], container_ncell->vertex_id[3]);
-
     int close_lid = close_vertex_localid(scplx, container_ncell, point, TOL_dup);
     if (close_lid >= 0) {
         int v = container_ncell->vertex_id[close_lid];
@@ -2011,7 +1879,6 @@ static int insert_one_point(s_scplx *scplx, int point_id, s_dstack *stack, doubl
          * coincide exactly, otherwise by ordinary insertion as a distinct
          * point (see take_over_vertex_star). */
         if (!scplx->weights || v < 4 || scplx->weights[point_id] <= scplx->weights[v]) {
-            if (dt_trace_on()) fprintf(stderr, "[trace]   -> dropped (duplicate of vertex %d)\n", v);
             ignored[point_id] = true;
             return 0;
         }
@@ -2021,12 +1888,9 @@ static int insert_one_point(s_scplx *scplx, int point_id, s_dstack *stack, doubl
                 return -1;
             return flip_cascade(scplx, point_id, stack, ignored);
         }
-        if (dt_trace_on())
-            fprintf(stderr, "[trace]   -> heavier near-duplicate of vertex %d: inserting as a distinct point\n", v);
     }
 
     if (p_locally_redundant_in_ncell(scplx, container_ncell, point_id)) {
-        if (dt_trace_on()) fprintf(stderr, "[trace]   -> dropped (redundant)\n");
         ignored[point_id] = true;
         return 0;
     }
@@ -2205,10 +2069,6 @@ static s_dt_builder dt_builder_begin_impl(const s_points *seeds, const double *w
             if (exact && !l2g_real) itest_registry_destroy(b.dt.pred_reg);
             free_complex(&b.dt);
             return (s_dt_builder){0};
-        }
-        if (dt_trace_on()) {
-            char tag[64]; snprintf(tag, sizeof tag, "after insert %d", ii);
-            trace_dump_tets(&b.dt, tag);
         }
     }
 
@@ -2488,8 +2348,8 @@ s_scplx dt_builder_end(s_dt_builder *b, bool keep_big_tetra, int *out_Nreal,
 }
 
 
-s_tetmesh delaunay_3d(const s_points *pts, const double *weights,
-                      const s_vor3d_opts *opts, int *out_kept_idx)
+s_tetmesh delaunay_3d(const s_vor3d_opts *opts, const s_points *pts,
+                      const double *weights, int *out_kept_idx)
 {
     const s_vor3d_opts c = opts ? *opts : (s_vor3d_opts){0};
     int N_in = pts ? pts->N : 0;

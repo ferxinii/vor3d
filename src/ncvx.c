@@ -1,4 +1,3 @@
-/* WARNING: This was built with claude code */
 #include "vor3d.h"
 #include "dt.h"
 #include "scplx.h"
@@ -23,7 +22,7 @@
 
 /* ---------------------------------------------------------------------- */
 
-/* Cell adjacency (Delaunay dual), reserved for Step 3's canonical bisector cells:
+/* Cell adjacency (Delaunay dual):
  * cell i and cell j are adjacent iff {i,j} is a Delaunay edge in the seed DT,
  * i.e. they share a Voronoi face F_ij. CSR layout: cell i's neighbors are
  * neighbor[offset[i] .. offset[i+1]-1]. Real seeds occupy DT vertex ids
@@ -354,12 +353,12 @@ static double lp_bisval(s_point X, s_point s, s_point t, double ws, double wt)
 
 /* Exact sign(lam_j - lam_k) for two bisectors s->tj, s->tk that cross tet edge
  * AB, where lam_m = g_mA/(g_mA - g_mB) is the crossing parameter (g_mX the
- * bisector value at X). From lp3_predicates.tex:
+ * bisector value at X). Identity:
  *   sign(lam_j - lam_k) = -sign(det) * slope_j * slope_k
  * with det = lp3_det_TTS, slope = lp3_slope_TTS. Used by the (d) 1D-LP.
  * ws,wtj,wtk: real (zero-when-unweighted) weights -- det always dispatches
  * to the weighted power_lp3_det_TTS (identical to lp3_det_TTS at all-zero
- * weights, Phase 2). slope (lp3_slope_TTS) is weight-invariant (a_S
+ * weights). slope (lp3_slope_TTS) is weight-invariant (a_S
  * untouched: the same additive weight shift cancels identically between the
  * edge's two endpoints), so it stays unweighted, unchanged. */
 static int lp_cmp_lambda(s_point A, s_point B, s_point s, s_point tj, s_point tk,
@@ -373,7 +372,7 @@ static int lp_cmp_lambda(s_point A, s_point B, s_point s, s_point tj, s_point tk
 }
 
 /* ---------------------------------------------------------------------- */
-/* Surface extraction helpers (see SURFACE_EXTRACTION_PLAN.md)             */
+/* Surface extraction helpers                                              */
 /* ---------------------------------------------------------------------- */
 
 /* Exact incidence of a candidate vertex of (cell s) ^ tet: s_vlabel.fmask (the tet
@@ -742,20 +741,20 @@ static int pcomb_emit(const s_pcomb *C, const s_point *pts, const s_vlabel *L,
 }
 
 /* A piece whose exact lattice could not be built: surfaces would be wrong, so
- * the whole vor3d_diagram call fails (never return output known to be wrong). */
+ * the whole vdiagram_from_seeds call fails (never return output known to be wrong). */
 static void pcomb_fail_msg(const s_pcomb *C, int seed_id, const int *tet_vids)
 {
     const char *why = C->status == PC_INCOMPLETE ? "a vertex has more than SV_NBIS bisector partners"
                     : C->why ? C->why : "?";
     if (tet_vids)
-        fprintf(stderr, "vor3d_diagram: exact surface of cell %d in tet %d %d %d %d failed (%s); "
+        fprintf(stderr, "vdiagram_from_seeds: exact surface of cell %d in tet %d %d %d %d failed (%s); "
                 "no diagram returned\n", seed_id, tet_vids[0], tet_vids[1], tet_vids[2], tet_vids[3], why);
     else
-        fprintf(stderr, "vor3d_diagram: exact surface of interior cell %d failed (%s); "
+        fprintf(stderr, "vdiagram_from_seeds: exact surface of interior cell %d failed (%s); "
                 "no diagram returned\n", seed_id, why);
 }
 
-/* Tier-B exact clip of the Voronoi cell of seed `seed_id` against one tetrahedron.
+/* Exact clip of the Voronoi cell of seed `seed_id` against one tetrahedron.
  * Enumerates the four vertex categories of (cell ^ tet) directly on the constraint
  * set { 4 tet faces T ; neighbour bisectors S }, keeping each candidate iff it is
  * feasible (lp3_feasible) against every other constraint, and hulls the survivors:
@@ -1619,8 +1618,8 @@ static int convex_edge_walk(const s_points *seeds, const double *seed_weights,
 }
 
 /* Type 3: crossings of the cell's dual Voronoi edges with face fi's plane,
- * confined to the face triangle by the exact in-plane TRI constraints (Tier-A
- * lp_feasible_S_S_T*) and to the open Voronoi edge segment by its <=2 caps
+ * confined to the face triangle by the exact in-plane TRI constraints
+ * (lp_feasible_S_S_T*) and to the open Voronoi edge segment by its <=2 caps
  * (lp3_feasible_TSS_S). A crossing at a Voronoi vertex is a type-4 point; one on a
  * bp edge between two classes, or at a bp vertex with several classes, is a
  * type-2 / type-1 point: those are left to their producers (complete incidence
@@ -1949,7 +1948,7 @@ static int cvx_cell_lattice(s_vcell *vc, int i, const s_point *pts, const s_vlab
     int st = pcomb_build(pts, labs, n, G, &pc);
     int ok = st == PC_OK ? cvx_store_lattice(vc, i, &pc, pts) : st == PC_FLAT;
     if (!ok && st != PC_NOMEM)
-        fprintf(stderr, "vor3d_diagram: exact cell %d (convex domain) failed (%s); no diagram "
+        fprintf(stderr, "vdiagram_from_seeds: exact cell %d (convex domain) failed (%s); no diagram "
                 "returned\n", i, st == PC_INCOMPLETE ? "incomplete vertex incidence" : pc.why ? pc.why : "?");
     pcomb_free(&pc);
     return ok;
@@ -2338,7 +2337,7 @@ static inline int face_is_domain_boundary(const s_ncell *nc, int f)
 }
 
 /* ====================== Orphan-merge post-pass ============================
- * See MERGING_ORPHANS.md. A non-convex domain can leave a Voronoi cell as
+ * A non-convex domain can leave a Voronoi cell as
  * several disconnected pieces (an "orphan" across a concavity). This pass
  * reassigns every orphan to a neighbouring seed so that each seed owns exactly
  * one spatially-connected region, re-extracted as a single closed trimesh with
@@ -2360,9 +2359,9 @@ typedef struct { int cell; int comp; int is_seed; double volume; } s_mo_node;
 typedef struct { int u, v; double w; } s_mo_edge;
 typedef struct { double w; int owner; int o; int r; } s_mo_heap;
 
-/* (plane, slot) record: per-cell PK_FACE adjacency grouping (Step 3). */
+/* (plane, slot) record: per-cell PK_FACE adjacency grouping (piece components). */
 typedef struct { s_pkey plane; int piece; } s_mo_fr;   /* piece = slot index */
-/* Per-cell piece slot (see clip_domain Step 1): surface range start + hull index. */
+/* Per-cell piece slot (filled by clip_domain): surface range start + hull index. */
 typedef struct { int off; int hull; double vol; } s_mo_slot;
 static int mo_fr_cmp(const void *A, const void *B)
 {
@@ -2371,7 +2370,7 @@ static int mo_fr_cmp(const void *A, const void *B)
     return c ? c : (a->piece - b->piece);
 }
 
-/* Directed bisector boundary-edge record (Step 4). A shared interface between
+/* Directed bisector boundary-edge record (component adjacency). A shared interface between
  * two components is a canceling pair: the same undirected edge {lo,hi} on the
  * same bisector plane, emitted with OPPOSITE orientation by two different cells.
  * Matching at edge level (not just plane level) is location-specific, so two
@@ -2474,7 +2473,7 @@ static int merge_orphans_pass(const s_points *real_seeds,
 
     for (int i = 0; i < N; i++) { vcells[i] = (s_vcell){0}; vcells[i].seed_id = i; }
 
-    /* ---- Step 3: per-cell piece-components (union-find over PK_FACE walls) ---- */
+    /* ---- per-cell piece components (union-find over PK_FACE walls) ---- */
     s_mo_node *nodes      = NULL;                               /* freed once, in cleanup     */
     int      **piece_comp = calloc((size_t)N, sizeof(int *));   /* [i][p] -> local comp id  */
     int       *ncomp      = calloc((size_t)N, sizeof(int));     /* components per cell        */
@@ -2562,7 +2561,7 @@ static int merge_orphans_pass(const s_points *real_seeds,
                 nodes[node_off[i] + piece_comp[i][q]].volume += volume_convhull(&pieces[sl[q].hull]);
     }
 
-    /* ---- Step 4: component-adjacency graph from shared bisector edges ---- */
+    /* ---- component-adjacency graph from shared bisector edges ---- */
     size_t ner_max = 0;
     for (int i = 0; i < N; i++) ner_max += 3 * surf[i].N;   /* 3 directed edges / triangle */
     s_mo_er *er = malloc((ner_max ? ner_max : 1) * sizeof(s_mo_er));
@@ -2654,7 +2653,7 @@ static int merge_orphans_pass(const s_points *real_seeds,
     }
     dynarray_free(&edges);
 
-    /* ---- Step 5: priority flood (watershed) ---- */
+    /* ---- priority flood (watershed) ---- */
     int *label = malloc((size_t)(Nnode ? Nnode : 1) * sizeof(int));
     s_mo_heap *heap = malloc((size_t)(2 * Nedge + 1) * sizeof(s_mo_heap));
     if (!label || !heap) { free(adj_off); free(adj_nbr); free(adj_w); free(label); free(heap); goto cleanup; }
@@ -2683,7 +2682,7 @@ static int merge_orphans_pass(const s_points *real_seeds,
 
     free(adj_off); free(adj_nbr); free(adj_w); free(heap);
 
-    /* ---- Step 6: re-extract merged surfaces + reassign pieces/volume ---- */
+    /* ---- re-extract merged surfaces + reassign pieces/volume ---- */
     s_dynarray *merged = calloc((size_t)N, sizeof(s_dynarray));
     int        *own_n  = calloc((size_t)N, sizeof(int));
     double     *own_v  = calloc((size_t)N, sizeof(double));
@@ -2749,7 +2748,7 @@ static int merge_orphans_pass(const s_points *real_seeds,
                         o = (const int *)hash_get(&tw, &k);
                     }
                     if (!o || *o <= 0) {
-                        fprintf(stderr, "vor3d_diagram: merge_orphans: bisector triangle of cell %d "
+                        fprintf(stderr, "vdiagram_from_seeds: merge_orphans: bisector triangle of cell %d "
                                         "has no twin in cell %d; no diagram returned\n", i, j);
                         passA_ok = 0; break;
                     }
@@ -2870,7 +2869,7 @@ static int clip_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
     char *cellkind = NULL;                                /* Part II: 0 interior, 1 boundary */
     s_dynarray *pcs   = calloc((size_t)N, sizeof(s_dynarray));
     s_dynarray *surf  = calloc((size_t)N, sizeof(s_dynarray));
-    /* Step 1 (merge_orphans): per-cell s_mo_slot array. One slot per piece that
+    /* merge_orphans: per-cell s_mo_slot array. One slot per piece that
      * has a hull (pcs) and/or exact surface triangles (the two can differ at
      * sub-ulp features); slot p's triangles are [off[p], off[p+1]) in surf[i],
      * its hull is pcs[i][hull] (-1 none). A final {surf[i].N, -1} closes it. */
@@ -2904,7 +2903,7 @@ static int clip_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
      * surface is never mis-classified interior; false positives just take the
      * slow (clipped) path.
      *
-     * BUG GUARD: the reach test (Phase A below) is a flood seeded from boundary
+     * GUARD: the reach test (reach flood below) is a flood seeded from boundary
      * tets and expanded through cell adjacency -- it can fail to ever visit a
      * seed that sits outside the domain (or in an exterior CDT pocket): such a
      * seed's raw bisector cell is finite (no unbounded edge) and, if the flood
@@ -2918,8 +2917,8 @@ static int clip_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
      * Weighted (power) cells need one more condition: the seed must also lie in
      * its OWN cell. Unweighted, that always holds; with weights a heavier
      * neighbour can own the seed's location, and the cell may then lie wholly
-     * outside the domain without touching its surface (never flagged by Phase
-     * A, yet the seed passes the location test). A convex cell that contains a
+     * outside the domain without touching its surface (never flagged by the
+     * reach flood, yet the seed passes the location test). A convex cell that contains a
      * domain point (its seed) and never meets the surface lies inside the
      * domain, so these two tests together make INTERIOR safe. Exact check over
      * the DT neighbours (the cell is the intersection of their half-spaces):
@@ -2949,7 +2948,7 @@ static int clip_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
 
     int tet_stamp = 0;
 
-    /* Phase A: flood each boundary tet (one with a surface face) and flag every
+    /* Reach flood: flood each boundary tet (one with a surface face) and flag every
      * reachable interior-so-far cell that may touch a boundary face. */
     for (s_ncell *nc = domain->cdt->head; nc; nc = nc->next) {
         if (!nc->interior) continue;              /* skip exterior pockets (flagged CDT) */
@@ -2992,7 +2991,7 @@ static int clip_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
         }
     }
 
-    /* Phase B: main clip. Interior cells are skipped (emitted whole below) but
+    /* Main clip. Interior cells are skipped (emitted whole below) but
      * still expanded through, so the flood stays connected. */
     for (s_ncell *nc = domain->cdt->head; nc; nc = nc->next) {
         if (!nc->interior) continue;              /* skip exterior pockets (flagged CDT) */
@@ -3070,13 +3069,13 @@ static int clip_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
     }
 
     if (merge_orphans) {
-        /* Step 1: close each cell's piece_tri_off with the final offset (= end of
+        /* Close each cell's piece_tri_off with the final offset (= end of
          * the last piece's triangles), now that all pieces are emitted. */
         for (int i = 0; i < N; i++) {
             s_mo_slot sl = { (int)surf[i].N, -1, 0.0 };
             if (!dynarray_push(&piece_tri_off[i], &sl)) goto err;
         }
-        /* Steps 3-6: reassign orphan components so each seed owns one connected
+        /* Reassign orphan components so each seed owns one connected
          * region. Fills vcells[] and MOVES the pieces out of pcs[] on success. */
         if (!merge_orphans_pass(real_seeds, N, surf, pcs, piece_tri_off, vcells))
             goto err;   /* pieces still owned by pcs[]; err path frees them */
@@ -3196,12 +3195,11 @@ static int build_seed_dt(const s_points *seeds, const double *weights,
 }
 
 
-s_vdiagram vor3d_diagram(const s_points *seeds, const double *weights,
-                         const s_vor3d_domain *domain,
-                         const s_vor3d_opts *opts, int *out_kept_idx,
-                         bool merge_orphans)
+s_vdiagram vdiagram_from_seeds(const s_vor3d_opts *opts, const s_vor3d_domain *domain,
+                               const s_points *seeds, const double *weights, int *out_kept_idx)
 {
     const double TOL = opts ? opts->tol_dup : 0.0;
+    bool merge_orphans = opts && opts->diagram_merge_stray_components;
     const int n_in = (seeds && seeds->N > 0) ? seeds->N : 0;
     if (out_kept_idx) for (int i = 0; i < n_in; i++) out_kept_idx[i] = -1;
     if (n_in == 0 || !domain || !vor3d_domain_is_valid(domain))
@@ -3226,13 +3224,13 @@ s_vdiagram vor3d_diagram(const s_points *seeds, const double *weights,
     if (!build_cell_adjacency(&seed_dt, N, &adj)) goto fail;
     have_adj = true;
     if (!cell_adjacency_is_symmetric(&adj))
-        fprintf(stderr, "vor3d_diagram: cell adjacency is not symmetric "
+        fprintf(stderr, "vdiagram_from_seeds: cell adjacency is not symmetric "
                         "(bug in build_cell_adjacency)\n");
 
     vcells = calloc((size_t)N, sizeof(s_vcell));
     if (!vcells) goto fail;
     if (convex) {
-        if (!clip_convex_hull(&domain->convh, domain->convh_vertex_avg, &real_seeds, &seed_dt, &adj, vcells)) {
+        if (!clip_convex_hull(&domain->convh, point_average(&domain->convh.points), &real_seeds, &seed_dt, &adj, vcells)) {
             for (int i = 0; i < N; i++) free_vcell(&vcells[i]);
             goto fail;
         }

@@ -81,7 +81,7 @@ picks the clip kernel by itself.
   `tetrahedralize_trimesh`), and cells are clipped against those tets.
 
 Either way the domain is built once (`vor3d_domain_from_*`) and can be passed to any number of
-`vor3d_diagram` calls; the diagram never copies or modifies it, and the tetrahedralization is
+`vdiagram_from_seeds` calls; the diagram never copies or modifies it, and the tetrahedralization is
 not repeated.
 
 <p align="center"><img src="docs/img/cdt_torus.png" alt="Constrained Delaunay tetrahedralization of a torus, cut in half" width="420"></p>
@@ -90,7 +90,7 @@ not repeated.
 
 In a non-convex domain, a seed's Voronoi cell can be cut into several pieces by a concavity: the
 far pieces ("orphans") are closer to the seed in straight-line distance but not reachable inside
-the domain. With `merge_orphans = true` each orphan is handed to a neighbouring cell, so every
+the domain. With `diagram_merge_stray_components` set in `s_vor3d_opts`, each orphan is handed to a neighbouring cell, so every
 seed owns exactly one connected region.
 
 <p align="center">
@@ -140,7 +140,7 @@ up to the union volume.
 
 Voronoi diagrams of N uniformly random seeds in the six gallery domains (`tests/bench/readme_bench.c`,
 run with `tests/bench/readme_bench.sh`). Seeds are drawn in the bounding box and rejected until
-exactly N lie inside the domain, so every diagram has exactly N cells. Time is the CPU time of `vor3d_diagram` alone (the domain is
+exactly N lie inside the domain, so every diagram has exactly N cells. Time is the CPU time of `vdiagram_from_seeds` alone (the domain is
 built once beforehand), on one core of an Apple M2 Pro, default build (`-O3`, LTO, asserts on),
 every cell with its pieces, surface and neighbours, no orphan merging.
 
@@ -205,7 +205,7 @@ int main(void)
 {
     /* Domain: closed, outward-oriented triangle mesh (convex or not). */
     s_trimesh mesh = trimesh_from_obj("torus.obj");
-    s_vor3d_domain dom = vor3d_domain_from_trimesh(&mesh, NULL, 0);
+    s_vor3d_domain dom = vor3d_domain_from_trimesh(NULL, &mesh);
 
     /* 100 random seeds inside the domain. */
     s_points seeds = { 0, malloc(100 * sizeof(s_point)) };
@@ -217,8 +217,9 @@ int main(void)
     }
 
     /* Voronoi diagram clipped to the domain (weights = NULL; pass w[] for a power diagram);
-       true = merge orphans: each seed owns one connected region. */
-    s_vdiagram vd = vor3d_diagram(&seeds, NULL, &dom, NULL, NULL, true);
+       merging stray components: each seed owns one connected region. */
+    s_vor3d_opts opts = { .diagram_merge_stray_components = true };
+    s_vdiagram vd = vdiagram_from_seeds(&opts, &dom, &seeds, NULL, NULL);
     for (int i = 0; i < vd.seeds.N; i++)
         printf("cell %d: volume %g\n", i, vd.vcells[i].volume);
     printf("domain %g, relative error %.1e\n", vd.domain_volume, vd.vol_rel_err);
@@ -246,7 +247,7 @@ tetrahedralizations, alpha complexes, medial axes and points; see the header com
 
 | Header | Contents |
 |---|---|
-| `vor3d.h` | Domains (`vor3d_domain_from_trimesh / _points / _convh`, `vor3d_domain_contains`) and diagrams (`vor3d_diagram`, `s_vdiagram`, `s_vcell`, `find_inside_which_vcell`) |
+| `vor3d.h` | Domains (`vor3d_domain_from_trimesh / _points / _convh`, `vor3d_domain_contains`) and diagrams (`vdiagram_from_seeds`, `s_vdiagram`, `s_vcell`, `vdiagram_find_cell`) |
 | `vor3d_opts.h` | Per-call options: duplicate tolerance, optional RNG for point-location walks |
 | `delaunay.h` | Delaunay / regular triangulation (`delaunay_3d`) and constrained tetrahedralization of a closed mesh (`tetrahedralize_trimesh`), as an `s_tetmesh` with tet neighbours |
 | `alpha.h` | `alpha_complex_3d`, `alpha_shape_3d` (weighted or not) |

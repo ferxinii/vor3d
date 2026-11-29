@@ -1,23 +1,15 @@
-/* Approximate medial axis extraction (Dey-Zhao MEDIAL).
- * See MEDIAL_AXIS_PLAN.md for the full derivation and pipeline.
- *
- * Step 1 (skeleton): public API compiles; free_medax / medax_write_vtk done.
- * Step 2: surface sampling (mesh vertices ++ area-proportional stratified face
- * scatter), per-sample virtual-umbrella records {normals, R}, and the Delaunay
- * triangulation of the samples, with the Nreal == Ns guard.
- * Step 3: enumerate unique Delaunay edges and filter them by the angle/ratio
- * conditions + inner test; the selected inner edges are stored in a hash set.
- * Step 4: emit one circumcenter + medial radius per DT tet that touches a
- * selected edge (its Voronoi vertex), with an on-by-default inside safety
- * filter.
- * Step 5: build the Voronoi 1-skeleton graph on those points -- an edge per
- * pair of face-adjacent emitted tets (dual Voronoi edge), stored as CSR
- * adjacency in the s_medax. Every edge is a certified-inside corridor.
- *
- * Inside/outside (Steps 3-4) is decided by point location in the flagged
- * winding-number test against the surface itself (formerly a convex-hull CDT;
- * replaced because CDT construction can fail on degenerate cut cells), a
- * oracle -- no ray-casting degeneracy, so axis-aligned meshes need no jitter. */
+/* Approximate medial axis extraction (Dey-Zhao MEDIAL). Pipeline:
+ *   - sampling: mesh vertices plus an area-proportional stratified face
+ *     scatter, with per-sample virtual-umbrella records {normals, R};
+ *   - Delaunay triangulation of the samples;
+ *   - edge selection: unique Delaunay edges filtered by the angle/ratio
+ *     conditions and the inner test, kept in a hash set;
+ *   - emission: one circumcenter + medial radius per tet touching a selected
+ *     edge (its Voronoi vertex), with an inside safety filter;
+ *   - medial graph (optional): an edge per pair of face-adjacent emitted tets
+ *     (dual Voronoi edge), as CSR. Every edge is a certified-inside corridor.
+ * Inside/outside is the generalized winding number against the surface itself
+ * (no ray-casting degeneracy, so axis-aligned meshes need no jitter). */
 
 #include "medax.h"
 
@@ -29,13 +21,12 @@
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <time.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define MEDAX_INVALID ((s_medax){0})   /* failure result: verts.p == NULL */
 
-#define MEDAX_MARGIN 1e-6              /* barycentric interior margin (Step 2) */
+#define MEDAX_MARGIN 1e-6              /* barycentric interior margin of scattered samples */
 static const double MEDAX_SQRT3 = 1.7320508075688772;
 
 /* Dey-Zhao filter defaults (paper: theta0 = pi/8, rho0 = 8). The paper tunes
@@ -45,7 +36,7 @@ static const double MEDAX_SQRT3 = 1.7320508075688772;
 #define MEDAX_RHO0_DEFAULT   8.0
 #define MEDAX_RHO_EFF(rho0)  ((rho0) / MEDAX_SQRT3)
 
-/* ----- internal surface-sample bundle (Step 2 output) --------------------- */
+/* ----- internal surface-sample bundle ------------------------------------- */
 /* samples: mesh vertices [0..Nv) ++ scattered face points [Nv..N); the scatter
  * range is Morton-sorted at generation time (see build_samples).
  * un_off/un: CSR of per-sample UNIT umbrella normals.
@@ -126,7 +117,7 @@ static double face_circumradius(const s_trimesh *m, int f)
     return (a * b * c) / (4.0 * area);
 }
 
-/* ----- the surface scatter (Step 0.5) ------------------------------------ */
+/* ----- the surface scatter ----------------------------------------------- */
 /* Stratified jittered sampling of one face: split into k^2 sub-triangles on a
  * barycentric lattice, one uniform jittered point per sub-triangle, each
  * clamped to a tiny interior margin so it cannot collide (within TOL) with a
@@ -210,11 +201,11 @@ static s_medax_samples build_samples(const s_trimesh *mesh, double r_sample,
     /* Morton-sort the scatter round BEFORE anything derives from its order, so
      * the whole bundle (coords, umbrella CSR) is assembled in sorted order by
      * construction -- consecutive DT insertions are then spatially adjacent
-     * and the walk hint locates them in O(1) (MEDAX_SPEEDUP_PLAN.md Fix 2).
+     * and the walk hint locates them in O(1).
      * Only the scatter round is sorted: the mesh vertices [0..Nv) stay first
      * as a coarse scaffold of the whole surface (BRIO rounds).  Sorting ALL
-     * samples globally measurably REGRESSED the sample DT (0.36s -> 0.65s on
-     * the lobe): clustered insertion leaves giant tets over unvisited regions
+     * samples globally measurably slowed the sample DT down (~1.8x):
+     * clustered insertion leaves giant tets over unvisited regions
      * and later clusters pay large flip cascades there.  Deterministic (pure
      * function of coordinates); on allocation failure the scatter keeps its
      * face-by-face order, which is valid (just less local). */
@@ -310,15 +301,9 @@ fail:
 }
 
 /* ----- inside/outside oracle: generalized winding number ------------------
- * Replaces the former domain-CDT walk (tetrahedralize_domain_flagged +
- * point location).  Rationale: the CDT oracle requires a successful global
- * construction, which fails (cleanly, but after minutes) on degenerate cell
- * surfaces -- e.g. Voronoi cells containing sub-ulp slit pockets, see
- * TRIMESH_REPAIR_PLAN.md.  The winding number is a pure per-query summation
- * over the faces: no construction, no failure mode, robust for any valid
- * closed trimesh; benchmarked at 20000/20000 agreement with the CDT oracle
- * wherever the latter builds, at comparable total cost for medax-scale query
- * counts (tests/bench_inside.c). */
+ * A pure per-query summation over the faces: no construction step, so no
+ * failure mode (a CDT-based point location can fail to build on degenerate
+ * surfaces, e.g. sub-ulp slit pockets); robust for any valid closed trimesh. */
 /* grid: inside-classification cache over the winding number (exact agreement
  * by construction; surface-adjacent voxels fall back to the winding sum).
  * NULL = plain winding (grid build failure). */
@@ -329,7 +314,7 @@ static int mesh_inside(const s_trimesh *mesh, const s_trimesh_inside_grid *grid,
     return point_in_trimesh_winding(mesh, p);
 }
 
-/* ----- Step 3: Delaunay edge enumeration + angle/ratio/inner filter ------- */
+/* ----- Delaunay edge enumeration + angle/ratio/inner filter --------------- */
 /* Edge set: key = packed (min<<32 | max) sample-id pair, value = 1 if the edge
  * is a selected INNER medial-axis edge, 0 if merely seen-but-rejected. */
 static size_t edge_hash(const void *key)
@@ -428,7 +413,7 @@ static int build_selected_edges(const s_scplx *dt, const s_medax_samples *S,
     return 1;
 }
 
-/* ----- Steps 4-5: emit Voronoi vertices + radii, and (opt) the medial graph - */
+/* ----- emit Voronoi vertices + radii, and (optionally) the medial graph ---- */
 typedef struct emit_counts {
     long emitted, degenerate, outside, edges;
 } s_emit_counts;
@@ -470,7 +455,7 @@ static void free_medial_graph(s_medial_graph *g)
     free(g);
 }
 
-/* Step 5: join emitted tets that share a face (dual Voronoi edge) into the CSR
+/* Join emitted tets that share a face (dual Voronoi edge) into the CSR
  * medial graph. tet2node maps a tet pointer to its emitted node index. Returns
  * NULL on error; sets *n_edges. */
 static s_medial_graph *build_medgraph(const s_scplx *dt, s_hash_table *tet2node,
@@ -527,7 +512,7 @@ static s_medax emit_medax(const s_scplx *dt, const s_trimesh *mesh,
     }
     *cnt = (s_emit_counts){0};
 
-    /* Step 4: emit points (recording tet -> node index when building a graph). */
+    /* Emit points (recording tet -> node index when building a graph). */
     for (const s_ncell *c = dt->head; c; c = c->next) {
         int emit = 0;
         for (int i = 0; i < 4 && !emit; i++)
@@ -595,11 +580,13 @@ static void compact_samples(s_medax_samples *S, const int *kept)
 }
 
 /* ------------------------------------------------------------------------- */
-s_medax medax_from_trimesh(const s_trimesh *mesh, double r_sample,
-                           double theta0, double rho0,
-                           const s_vor3d_opts *opts, bool want_graph)
+s_medax medax_from_trimesh(const s_vor3d_opts *opts, const s_trimesh *mesh)
 {
     const s_vor3d_opts c = opts ? *opts : (s_vor3d_opts){0};
+    const double r_sample = c.medax_sample_spacing;
+    double theta0 = c.medax_min_angle;
+    double rho0 = c.medax_min_length_ratio;
+    const bool want_graph = c.medax_return_graph;
     double (*randd01)(void *) = c.randd01;
     void *rctx = c.rctx;
     const double TOL = c.tol_dup;
@@ -608,22 +595,12 @@ s_medax medax_from_trimesh(const s_trimesh *mesh, double r_sample,
     if (rho0   <= 0.0) rho0   = MEDAX_RHO0_DEFAULT;
     if (r_sample > 0.0 && !randd01) return MEDAX_INVALID;
 
-    /* Step 2: samples + umbrella records */
-    struct timespec _mt; clock_gettime(CLOCK_MONOTONIC, &_mt);
-    double _t0 = _mt.tv_sec + 1e-9 * _mt.tv_nsec, _t1;
-#define MEDAX_TICK(msg) do { \
-        clock_gettime(CLOCK_MONOTONIC, &_mt); \
-        _t1 = _mt.tv_sec + 1e-9 * _mt.tv_nsec; \
-        if (getenv("MEDAX_PROFILE")) \
-            fprintf(stderr, "[medax][t] %-10s %.3fs\n", msg, _t1 - _t0); \
-        _t0 = _t1; \
-    } while (0)
+    /* Samples + umbrella records. */
 
     s_medax_samples S = build_samples(mesh, r_sample, randd01, rctx);
     if (!S.samples.p) return MEDAX_INVALID;
-    MEDAX_TICK("sampling");
 
-    /* Step 2: Delaunay triangulation of the samples (lean, no mirrors). Samples
+    /* Delaunay triangulation of the samples. Samples
      * within TOL are merged (the first survives, so mesh vertices win). */
     int *kept = malloc(sizeof(int) * (size_t)S.samples.N);
     if (!kept) { free_samples(&S); return MEDAX_INVALID; }
@@ -635,7 +612,6 @@ s_medax medax_from_trimesh(const s_trimesh *mesh, double r_sample,
     if (Nreal != S.samples.N) compact_samples(&S, kept);
     free(kept);
 
-    MEDAX_TICK("sample-DT");
 
     /* Inside/outside oracle: generalized winding number against the input
      * surface itself (see mesh_inside), cached in a classification grid --
@@ -646,9 +622,8 @@ s_medax medax_from_trimesh(const s_trimesh *mesh, double r_sample,
     const s_trimesh_inside_grid *gp = NULL;
     if (trimesh_inside_grid_build(mesh, 128, &grid))
         gp = &grid;
-    MEDAX_TICK("grid");
 
-    /* Step 3: enumerate + filter Delaunay edges (angle/ratio/inner) */
+    /* Enumerate + filter Delaunay edges (angle/ratio/inner). */
     s_hash_table sel_edges;
     s_edge_counts cnt;
     if (!build_selected_edges(&dt, &S, mesh, gp, theta0, rho0, &sel_edges, &cnt)) {
@@ -657,17 +632,14 @@ s_medax medax_from_trimesh(const s_trimesh *mesh, double r_sample,
         free_samples(&S);
         return MEDAX_INVALID;
     }
-    MEDAX_TICK("edge-sel");
 
-    /* Step 4 (+5): emit circumcenters of tets touching a selected edge, and
+    /* Emit circumcenters of tets touching a selected edge, and
      * optionally the medial graph over them. */
     s_emit_counts ec;
     s_medax ma = emit_medax(&dt, mesh, gp, &sel_edges, /*inside_filter=*/1,
                             want_graph, &ec);
     if (gp) trimesh_inside_grid_free(&grid);
 
-    MEDAX_TICK("emit");
-#undef MEDAX_TICK
     hash_free(&sel_edges);
     free_complex(&dt);
     free_samples(&S);

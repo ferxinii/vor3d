@@ -4,8 +4,7 @@
  * Builds the (weighted) Delaunay triangulation, marks each tetrahedron in/out
  * by the squared power-radius test (r^2 <= alpha, the alpha complex tet test
  * acplx_tet_in), repairs the in-set so its boundary is edge-manifold, and
- * returns that outward-oriented boundary as a closed s_trimesh.  See
- * include/alpha.h and CLAUDE/ALPHA_SHAPE_PLAN.md.
+ * returns that outward-oriented boundary as a closed s_trimesh.
  */
 
 #include "alpha.h"
@@ -21,7 +20,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
-#include <time.h>
 
 
 /* ------------------------------------------------------------------ */
@@ -103,7 +101,7 @@ static bool eq_edge2(const void *a, const void *b)
 
 
 /* ------------------------------------------------------------------ */
-/* Manifold repair (Phase 3)                                           */
+/* Manifold repair                                                     */
 /* ------------------------------------------------------------------ */
 
 static bool AUX_collect_ring(void *C, const s_ncell *nc)
@@ -327,7 +325,7 @@ static int count_dropped_points(const s_scplx *dt, const int *kept, int N_in)
 
 
 /* ------------------------------------------------------------------ */
-/* Auto-alpha (Phase 4)                                                */
+/* Auto-alpha                                                          */
 /* ------------------------------------------------------------------ */
 
 static int cmp_double(const void *a, const void *b)
@@ -519,25 +517,16 @@ void free_alpha_shape(s_alpha_shape *as)
     *as = (s_alpha_shape){ .surface = trimesh_NAN, .alpha = NAN };
 }
 
-s_alpha_shape alpha_shape_3d(const s_points *pts, const double *weights,
-                             double alpha, const s_vor3d_opts *opts,
-                             int *out_kept_idx, bool want_tets)
+s_alpha_shape alpha_shape_3d(const s_vor3d_opts *opts, const s_points *pts,
+                             const double *weights, double alpha, int *out_kept_idx)
 {
     const s_vor3d_opts c = opts ? *opts : (s_vor3d_opts){0};
+    const bool want_tets = c.alpha_shape_return_tets;
     const s_alpha_shape FAIL = { .surface = trimesh_NAN, .alpha = NAN };
     int N_in = pts ? pts->N : 0;
     if (out_kept_idx) for (int i = 0; i < N_in; i++) out_kept_idx[i] = -1;
     if (!pts || pts->N < 4) return FAIL;
 
-    struct timespec _at; clock_gettime(CLOCK_MONOTONIC, &_at);
-    double _t0 = _at.tv_sec + 1e-9 * _at.tv_nsec, _t1;
-#define ASHAPE_TICK(msg) do { \
-        clock_gettime(CLOCK_MONOTONIC, &_at); \
-        _t1 = _at.tv_sec + 1e-9 * _at.tv_nsec; \
-        if (getenv("ASHAPE_PROFILE")) \
-            fprintf(stderr, "[ashape][t] %-10s %.3fs\n", msg, _t1 - _t0); \
-        _t0 = _t1; \
-    } while (0)
 
     /* DT with the sentinels kept; kept[i] = DT vid of input i, or -1. */
     int *kept = malloc(pts->N * sizeof(int));
@@ -546,7 +535,6 @@ s_alpha_shape alpha_shape_3d(const s_points *pts, const double *weights,
     s_dt_builder b = dt_builder_begin(pts, weights, c.tol_dup, NULL, NULL, c.randd01, c.rctx);
     if (!b._stack) { free(kept); return FAIL; }
     s_scplx dt = dt_builder_end(&b, /*keep_big_tetra=*/true, NULL, kept, pts->N);
-    ASHAPE_TICK("dt");
 
     s_alpha_shape as = FAIL;
     int *old2new = NULL;
@@ -556,24 +544,18 @@ s_alpha_shape alpha_shape_3d(const s_points *pts, const double *weights,
         alpha_used = auto_alpha(&dt);   /* NAN: degenerate (no real tet) / alloc */
         if (isnan(alpha_used)) goto done;
     }
-    ASHAPE_TICK("auto_alpha");
 
     if (mark_by_alpha(&dt, alpha_used) == 0) goto done;   /* empty / degenerate */
-    ASHAPE_TICK("mark");
 
     int promoted = repair_manifold(&dt);
-    ASHAPE_TICK("repair");
 
     old2new = malloc(dt.points.N * sizeof(int));
     if (!old2new) goto done;
     s_trimesh mesh = boundary_to_trimesh(&dt, old2new);
     if (mesh.points.N == 0) goto done;
-    ASHAPE_TICK("boundary");
 
     int comps = count_components(&dt);
-    ASHAPE_TICK("components");
     int dropped = count_dropped_points(&dt, kept, pts->N);
-    ASHAPE_TICK("dropped");
     if (comps < 0 || dropped < 0) { free_trimesh(&mesh); goto done; }
 
     as = (s_alpha_shape){
@@ -584,18 +566,15 @@ s_alpha_shape alpha_shape_3d(const s_points *pts, const double *weights,
         .N_promoted    = promoted,
         .N_pts_dropped = dropped,
     };
-    ASHAPE_TICK("volume");
 
     if (want_tets) {
         as.tets = in_tets_surface_first(&dt, old2new, mesh.points.N);
         if (!tetmesh_is_valid(&as.tets)) { free_alpha_shape(&as); as = FAIL; goto done; }
-        ASHAPE_TICK("tets");
     }
 
     if (out_kept_idx)
         for (int i = 0; i < pts->N; i++)
             out_kept_idx[i] = kept[i] >= 0 ? old2new[kept[i]] : -1;
-#undef ASHAPE_TICK
 
 done:
     free(old2new);

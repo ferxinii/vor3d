@@ -1,14 +1,27 @@
 #ifndef VOR3D_OPTS_H
 #define VOR3D_OPTS_H
 
-/* Per-call options. opts == NULL and &(s_vor3d_opts){0} both mean all defaults.
+#include <stdbool.h>
+
+/* Per-call options. NULL and &(s_vor3d_opts){0} both mean all defaults.
+ * Prefixed fields affect only that function; others ignore them.
  * Per-thread: rctx is mutated during a call. */
 typedef struct vor3d_opts {
-    double      tol_dup;           /* points closer than this (absolute length) are
-                                      duplicates; 0 = exact duplicates only */
-    double    (*randd01)(void *);  /* RNG in [0,1), randomizes point-location walks
-                                      (start + face order); NULL = fixed order */
-    void       *rctx;              /* passed to randd01 */
+    double   tol_dup;            /* points closer than this (absolute) are duplicates; 0 = exact only */
+    double (*randd01)(void *);   /* RNG in [0,1): walk order, medax scatter; NULL = fixed order */
+    void    *rctx;               /* passed to randd01 */
+
+    bool     diagram_merge_stray_components; /* vdiagram_from_seeds: merge each disconnected
+                                                component of a cell into a neighbouring
+                                                cell, so every cell is connected */
+    bool     domain_store_exterior_tets;     /* vor3d_domain_from_trimesh: also store the tets
+                                                between mesh and hull (exact contains) */
+    bool     alpha_shape_return_tets;        /* alpha_shape_3d: also fill as.tets */
+    bool     medax_return_graph;             /* medax_from_trimesh: also build ma.graph */
+    double   medax_sample_spacing;           /* surface sample spacing; <= 0: mesh vertices only
+                                                (> 0 requires randd01) */
+    double   medax_min_angle;                /* radians; <= 0: pi/8 */
+    double   medax_min_length_ratio;         /* <= 0: 8 */
 } s_vor3d_opts;
 
 #endif

@@ -1,6 +1,6 @@
 /*
  * Combinatorial vertex keys + per-cell surface assembly for non-convex
- * Voronoi-cell boundary extraction.  See SURFACE_EXTRACTION_PLAN.md.
+ * Voronoi-cell boundary extraction.
  *
  * A surface vertex is identified by the exact combination of constraint planes
  * that meet there, using GLOBAL ids (CDT vertex ids, real-seed ids) that are
@@ -408,7 +408,7 @@ static inline int build_cell_surface(const s_dynarray *tris, int cell_seed,
         int *mn = (int *)malloc(sizeof(int) * nf);
         if (mn) memcpy(mn, cn, sizeof(int) * nf);
         if (!trimesh_is_valid(&m) || !mn) {     /* never return output known to be wrong */
-            fprintf(stderr, "vor3d_diagram: surface of cell %d: component %d (%d triangles) "
+            fprintf(stderr, "vdiagram_from_seeds: surface of cell %d: component %d (%d triangles) "
                             "is not closed (or out of memory); no diagram returned\n",
                     cell_seed, c, nf);
             free_trimesh(&m); free(mn);

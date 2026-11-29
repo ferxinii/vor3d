@@ -1,5 +1,5 @@
 /* Domain construction and queries for the unified vor3d API (vor3d.h).
- * The diagram entry point vor3d_diagram lives in ncvx.c next to both clip
+ * The diagram entry point vdiagram_from_seeds lives in ncvx.c next to both clip
  * kernels. */
 #include "vor3d.h"
 #include "dt.h"
@@ -35,7 +35,6 @@ void free_vor3d_domain(s_vor3d_domain *d)
 static s_vor3d_domain domain_with_convh(s_convh convh)
 {
     s_vor3d_domain d = { .convh = convh };
-    d.convh_vertex_avg = point_average(&convh.points);
     s_point mn = convh.points.p[0], mx = convh.points.p[0];
     for (int i = 1; i < convh.points.N; i++) {
         s_point q = convh.points.p[i];
@@ -82,10 +81,10 @@ s_vor3d_domain vor3d_domain_from_points(const s_points *points)
 }
 
 
-s_vor3d_domain vor3d_domain_from_trimesh(const s_trimesh *mesh, const s_vor3d_opts *opts,
-                                         int keep_exterior)
+s_vor3d_domain vor3d_domain_from_trimesh(const s_vor3d_opts *opts, const s_trimesh *mesh)
 {
     const double TOL = opts ? opts->tol_dup : 0.0;
+    const bool keep_exterior = opts && opts->domain_store_exterior_tets;
     if (!mesh || !trimesh_is_valid(mesh)) return (s_vor3d_domain){0};
 
     /* The hull is needed by both kernels: it IS the domain when convex, and
@@ -113,7 +112,6 @@ s_vor3d_domain vor3d_domain_from_trimesh(const s_trimesh *mesh, const s_vor3d_op
         free_vor3d_domain(&d);
         return (s_vor3d_domain){0};
     }
-    d.cdt_has_exterior = keep_exterior != 0;
 
     double volume = 0.0;
     for (s_ncell *nc = d.cdt->head; nc; nc = nc->next) {
@@ -145,6 +143,6 @@ bool vor3d_domain_contains(const s_vor3d_domain *d, s_point p, double tol_bdry)
      * while p is inside: fall back to the winding number. */
     const s_ncell *nc = in_ncell_walk(d->cdt, p);
     if (nc) return nc->interior;
-    if (d->cdt_has_exterior) return false;
+    if (d->cdt->has_exterior) return false;
     return point_in_trimesh_winding(&d->surface, p) == 1;
 }

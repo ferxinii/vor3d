@@ -14,7 +14,7 @@
  *      interior tet volume matches the surface volume;
  *   5. per-face neighbour labels (vcell_surface.nbr): every label is -1 or a
  *      DT neighbour, area(i->j) == area(j->i), and the -1 area is the domain
- *      surface area -- also after merge_orphans on a U-shaped domain.
+ *      surface area -- also after merging stray components on a U-shaped domain.
  * Exit 0 = all pass. */
 
 #include <stdio.h>
@@ -216,14 +216,14 @@ int main(void)
     printf("washer: %d verts, %d faces, volume %.6f\n",
            washer.points.N, washer.Nf, volume_trimesh(&washer));
 
-    s_vor3d_domain domain = vor3d_domain_from_trimesh(&washer, &(s_vor3d_opts){ .tol_dup = TOL }, 0);
+    s_vor3d_domain domain = vor3d_domain_from_trimesh(&(s_vor3d_opts){ .tol_dup = TOL }, &washer);
     if (!vor3d_domain_is_valid(&domain)) { printf("domain build FAILED\n"); return 1; }
     printf("domain volume (CDT): %.6f\n", domain.volume);
 
     s_point sp[2] = { {{{ 1.52, 0.013, -0.487 }}}, {{{ 1.47, -0.019, 0.509 }}} };
     s_points seeds = { 2, sp };
 
-    s_vdiagram vd = vor3d_diagram(&seeds, NULL, &domain, &(s_vor3d_opts){ .tol_dup = TOL }, NULL, false);
+    s_vdiagram vd = vdiagram_from_seeds(&(s_vor3d_opts){ .tol_dup = TOL }, &domain, &seeds, NULL, NULL);
     if (vd.seeds.N != 2) { printf("voronoi FAILED (N=%d)\n", vd.seeds.N); return 1; }
 
     double vsum = 0;
@@ -264,7 +264,7 @@ int main(void)
 
     free_vdiagram(&vd);
 
-    /* Phase 2: random multi-seed clouds exercise mixed facet topologies
+    /* Random multi-seed clouds exercise mixed facet topologies
      * (annular, partially cut, plain) and repeated holes per plane. */
     for (int it = 0; it < 3; it++) {
         int N = 8;
@@ -276,7 +276,7 @@ int main(void)
             rs[i] = (s_point){{{ r*cos(a), r*sin(a), z }}};
         }
         s_points rseeds = { N, rs };
-        s_vdiagram v2 = vor3d_diagram(&rseeds, NULL, &domain, &(s_vor3d_opts){ .tol_dup = TOL }, NULL, false);
+        s_vdiagram v2 = vdiagram_from_seeds(&(s_vor3d_opts){ .tol_dup = TOL }, &domain, &rseeds, NULL, NULL);
         if (v2.seeds.N != N) { printf("iter %d: voronoi FAILED\n", it); n_fail++; continue; }
         double sum = 0;
         int bad = 0;
@@ -316,7 +316,7 @@ int main(void)
         free_vdiagram(&v2);
     }
 
-    /* Phase 3: EXACTLY symmetric seeds. The domain CDT splits the inner-wall
+    /* EXACTLY symmetric seeds. The domain CDT splits the inner-wall
      * vertical edges at their midpoints (z=0 Steiner vertices) and the mirrored
      * seeds' bisector passes exactly through all of them: the on-bisector tet
      * vertices must record their bisector membership (clip category b) or
@@ -325,7 +325,7 @@ int main(void)
     {
         s_point sp2[2] = { {{{ 1.5, 0.0, -0.5 }}}, {{{ 1.5, 0.0, 0.5 }}} };
         s_points seeds2 = { 2, sp2 };
-        s_vdiagram v3 = vor3d_diagram(&seeds2, NULL, &domain, &(s_vor3d_opts){ .tol_dup = TOL }, NULL, false);
+        s_vdiagram v3 = vdiagram_from_seeds(&(s_vor3d_opts){ .tol_dup = TOL }, &domain, &seeds2, NULL, NULL);
         int bad = 0;
         if (v3.seeds.N != 2) bad++;
         for (int i = 0; i < v3.seeds.N; i++) {
@@ -349,11 +349,11 @@ int main(void)
         free_vdiagram(&v3);
     }
 
-    /* Phase 4: neighbour labels after merge_orphans. 12 seeds in the U-shape
+    /* Neighbour labels after merging stray components. 12 seeds in the U-shape
      * leave orphan components (checked), which the merge reassigns. */
     {
         s_trimesh u = trimesh_from_obj("example/meshes/ushape.obj");
-        s_vor3d_domain ud = vor3d_domain_from_trimesh(&u, NULL, 0);
+        s_vor3d_domain ud = vor3d_domain_from_trimesh(NULL, &u);
         int N = 12, n = 0, orphans = 0, bad = 0;
         s_point up[12];
         srand(1);
@@ -365,7 +365,7 @@ int main(void)
         }
         s_points useeds = { N, up };
         for (int mo = 0; mo < 2; mo++) {
-            s_vdiagram vu = vor3d_diagram(&useeds, NULL, &ud, NULL, NULL, mo);
+            s_vdiagram vu = vdiagram_from_seeds(&(s_vor3d_opts){ .diagram_merge_stray_components = mo }, &ud, &useeds, NULL, NULL);
             if (!vdiagram_is_valid(&vu)) { bad++; continue; }
             for (int i = 0; i < vu.seeds.N; i++)
                 if (vu.vcells[i].N_surface > 1) { if (mo) bad++; else orphans++; }

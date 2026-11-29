@@ -1,17 +1,13 @@
 #ifndef VOR3D_DT_PREDSEAM_H
 #define VOR3D_DT_PREDSEAM_H
 
-/* Library-internal predicate seam for the DT builder (Phase 1 of CDT_REFACTOR).
+/* Library-internal predicate seam for the DT builder.
  *
  * Every topological decision in the builder goes through orient3d / insphere.
  * These two helpers are the single point where that computation is selected:
- *   - default (s->exact_ids == 0): the CURRENT coordinate predicates, i.e. a
- *     verbatim reproduction of the calls the builder made before the seam
- *     existed.  This is the only path taken in Phase 1; nothing observable
- *     changes.
- *   - exact  (s->exact_ids == 1): the id-keyed indirect predicates from
- *     geometry's gtests_implicit.h, resolved against s->pred_reg (activated
- *     only for CDT builds, Phase 2).
+ *   - default (s->exact_ids == 0): coordinate predicates on s->points.p[].
+ *   - exact  (s->exact_ids == 1, CDT builds): the id-keyed indirect predicates
+ *     from geometry's gtests_implicit.h, resolved against s->pred_reg.
  *
  * Both take scplx point INDICES (a,b,c,d,e); the exact path feeds them
  * straight to itest_*, the default path dereferences s->points.p[].  Kept as
@@ -21,15 +17,14 @@
  *
  * This header is PRIVATE to the library -- do not install / expose it.
  *
- * SIGN CONVENTIONS (load-bearing; VERIFIED by tests/predseam_convention.c):
+ * SIGN CONVENTIONS (load-bearing):
  *   dtp_orient   returns the sign of orient3d(a,b,c,d) in Shewchuk's
  *                test_orientation convention (the builder's existing one).
  *   dtp_insphere returns -1 when e is OUTSIDE circumsphere(a,b,c,d), +1 when
  *                INSIDE, 0 when ON -- i.e. test_insphere's convention, which
  *                are_locally_delaunay reads as "in1 == -1 => locally Delaunay".
  *
- * Two convention facts, both measured (not assumed) by the unit test, drive
- * the exact branch below:
+ * Two convention facts drive the exact branch below:
  *   (1) genericPoint::orient3D == -Shewchuk orient3d (OPPOSITE sign).  So the
  *       exact dtp_orient NEGATES itest_orient3d to match test_orientation.
  *   (2) test_insphere is orientation-dependent relative to the itest insphere:
@@ -55,7 +50,7 @@
 #include "gtests_implicit.h" /* itest_orient3d, itest_perturbed_insphere */
 
 /* Translate a scplx-local vertex id to a pred_reg registry id.  Identity
- * for the global CDT DT (l2g_ids == NULL); for Phase B local cavity DTs it maps
+ * for the global CDT DT (l2g_ids == NULL); for the local cavity DTs it maps
  * local ids (sentinels 0..3 -> scratch registry slots, real 4+i -> global id).*/
 static inline int dtp_g(const s_scplx *s, int id)
 {

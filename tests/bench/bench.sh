@@ -32,7 +32,6 @@ mkdir -p bench_results
 OUT="bench_results/${LABEL}.txt"
 {
     echo "## label=${LABEL} date=$(date '+%Y-%m-%d %H:%M:%S') commit=$(git rev-parse --short HEAD)$(git diff --quiet || echo '+dirty')"
-    MEDAX_PROFILE=1 ./build-bench/bench_suite example/meshes/trefoil.obj "$FILTER" 2> "bench_results/${LABEL}.stderr.log"
-    grep '^\[medax\]\[t\]' "bench_results/${LABEL}.stderr.log" | sed 's/^/  /' || true
+    ./build-bench/bench_suite example/meshes/trefoil.obj "$FILTER" 2> "bench_results/${LABEL}.stderr.log"
 } | tee -a "$OUT"
-echo "(saved to $OUT; medax stage timers + logs in bench_results/${LABEL}.stderr.log)"
+echo "(saved to $OUT; logs in bench_results/${LABEL}.stderr.log)"

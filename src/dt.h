@@ -53,7 +53,7 @@ typedef struct {
     int    *_l2g_ids;  /* owned local->global id map for exact-local builds; NULL otherwise */
 } s_dt_builder;
 
-/* Phase 1: build DT of seeds, keep big tetra in place.
+/* Begin: build DT of seeds, keep big tetra in place.
  * Returns zero-initialised s_dt_builder (._stack == NULL) on error. */
 /* bb_min_hint / bb_max_hint: optional AABB hint (e.g. bounding-polytope AABB) that
  * expands the big-tetrahedron to safely contain future extra points even when few
@@ -78,7 +78,7 @@ s_dt_builder dt_builder_begin(const s_points *seeds, const double *weights, doub
 s_dt_builder dt_builder_begin_exact(const s_points *seeds, double TOL_dup,
                                     const s_point *bb_min_hint, const s_point *bb_max_hint);
 
-/* Exact-id build of a LOCAL cavity DT (Phase B): predicates run on the SAME
+/* Exact-id build of a LOCAL cavity DT (CDT facet recovery): predicates run on the SAME
  * s_implicit_pred_reg as the global CDT DT (reg, typically the outer build's
  * b.dt.pred_reg), without clearing it -- this builder does NOT own reg's
  * lifetime.  seeds are the cavity vertex coords; l2g_real[i] is the registry
@@ -96,7 +96,7 @@ s_dt_builder dt_builder_begin_exact_local(const s_points *seeds, double TOL_dup,
                                           const s_point *bb_max_hint,
                                           s_implicit_pred_reg *reg);
 
-/* Phase 2: insert additional points into the existing DT.
+/* Extend: insert additional points into the existing DT.
  * Returns false on error. */
 bool dt_builder_extend(s_dt_builder *b, const s_points *new_points, double TOL_dup);
 
@@ -105,7 +105,7 @@ bool dt_builder_extend(s_dt_builder *b, const s_points *new_points, double TOL_d
  * rounded double in points.p.  Returns false on error. */
 bool dt_builder_extend_lnc(s_dt_builder *b, int v1, int v2, double s, double TOL_dup);
 
-/* Phase 3: remove big tetra cells, compact points, free builder state.
+/* End: remove big tetra cells, compact points, free builder state.
  * If out_Nreal != NULL, sets *out_Nreal = count of surviving original seeds.
  * If kept_idx != NULL, it is composed in place over its first N_kept_idx
  * entries: any entry already holding a valid index into the pre-compaction

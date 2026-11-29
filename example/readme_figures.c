@@ -54,7 +54,7 @@ static s_trimesh load_mesh(const char *name)
 static s_vor3d_domain load_domain(const char *name)
 {
     s_trimesh T = load_mesh(name);
-    s_vor3d_domain d = vor3d_domain_from_trimesh(&T, &(s_vor3d_opts){ .tol_dup = TOL }, 1);
+    s_vor3d_domain d = vor3d_domain_from_trimesh(&(s_vor3d_opts){ .tol_dup = TOL, .domain_store_exterior_tets = 1 }, &T);
     if (!vor3d_domain_is_valid(&d)) { fprintf(stderr, "invalid domain %s\n", name); exit(1); }
     free_trimesh(&T);
     return d;
@@ -82,8 +82,8 @@ static s_points random_seeds_in(const s_vor3d_domain *dom, int N)
 static s_vdiagram diagram(const s_points *seeds, const double *w, const s_vor3d_domain *dom,
                           int *kept, bool merge_orphans)
 {
-    s_vdiagram vd = vor3d_diagram(seeds, w, dom, &(s_vor3d_opts){ .tol_dup = TOL }, kept, merge_orphans);
-    if (!vd.vcells) { fprintf(stderr, "vor3d_diagram failed\n"); exit(1); }
+    s_vdiagram vd = vdiagram_from_seeds(&(s_vor3d_opts){ .tol_dup = TOL, .diagram_merge_stray_components = merge_orphans }, dom, seeds, w, kept);
+    if (!vd.vcells) { fprintf(stderr, "vdiagram_from_seeds failed\n"); exit(1); }
     printf("  diagram: %d cells, vol_rel_err %.2e\n", vd.seeds.N, vd.vol_rel_err);
     return vd;
 }
@@ -241,7 +241,7 @@ static void fig_cdt(void)
 {
     printf("cdt\n");
     s_trimesh T = load_mesh("torus_coarse");
-    s_tetmesh M = tetrahedralize_trimesh(&T, &(s_vor3d_opts){ .tol_dup = TOL });
+    s_tetmesh M = tetrahedralize_trimesh(&(s_vor3d_opts){ .tol_dup = TOL }, &T);
     r3d_scene S = {0};
     int N_drawn = 0, *col = malloc(sizeof(int) * M.N_tets), used[VOR3D_PLOT_N_PALETTE] = {0};
     for (int t = 0; t < M.N_tets; t++) {
@@ -305,7 +305,7 @@ static void fig_orphans(void)
     double best_v = 0.0;
     for (int attempt = 0; attempt < 150; attempt++) {
         s_points seeds = random_seeds_in(&d, 8);
-        s_vdiagram raw = vor3d_diagram(&seeds, NULL, &d, &(s_vor3d_opts){ .tol_dup = TOL }, NULL, false);
+        s_vdiagram raw = vdiagram_from_seeds(&(s_vor3d_opts){ .tol_dup = TOL }, &d, &seeds, NULL, NULL);
         double v = 0.0;
         for (int i = 0; raw.vcells && i < raw.seeds.N; i++) v = fmax(v, orphan_volume(&raw.vcells[i]));
         free_vdiagram(&raw);
@@ -363,7 +363,7 @@ static void fig_medax(void)
     printf("medax\n");
     s_trimesh T = load_mesh("lshape");
     s_random_context r = random_initialize(7);
-    s_medax ma = medax_from_trimesh(&T, 0.25, 0, 0, &(s_vor3d_opts){ .tol_dup = TOL, .randd01 = rnd01_cb, .rctx = &r }, true);
+    s_medax ma = medax_from_trimesh(&(s_vor3d_opts){ .tol_dup = TOL, .randd01 = rnd01_cb, .rctx = &r, .medax_sample_spacing = 0.25, .medax_return_graph = true }, &T);
     if (!ma.radius || !ma.graph) { fprintf(stderr, "medax failed\n"); exit(1); }
     const s_medial_graph *G = ma.graph;
     printf("  %d medial points, %d graph edges\n", ma.verts.N, G->adj_off[G->N] / 2);
@@ -395,7 +395,7 @@ static void fig_ashape(void)
     s_points pts = random_seeds_in(&d, N);
     double vol = d.volume, h = cbrt(vol / N);
     s_random_context r = random_initialize(11);
-    s_alpha_shape as = alpha_shape_3d(&pts, NULL, pow(2.4*h, 2), &(s_vor3d_opts){ .tol_dup = 1e-12, .randd01 = rnd01_cb, .rctx = &r }, NULL, false);
+    s_alpha_shape as = alpha_shape_3d(&(s_vor3d_opts){ .tol_dup = 1e-12, .randd01 = rnd01_cb, .rctx = &r }, &pts, NULL, pow(2.4*h, 2), NULL);
     if (!alpha_shape_is_valid(&as)) { fprintf(stderr, "alpha shape failed\n"); exit(1); }
     printf("  alpha %.4g, %d faces, volume %.4f (domain %.4f)\n", as.alpha, as.surface.Nf, as.volume, vol);
     r3d_view v = { 20, 20, 0.86 };
@@ -447,7 +447,7 @@ static void fig_volsph(void)
     s_vdiagram vd = diagram(&c, w, &d, kept, false);
 
     double *contrib = malloc(sizeof(double) * N), Vcontrib = 0;
-    double Vu = volume_union_spheres(&c, rad, &(s_vor3d_opts){ .tol_dup = 1e-12 }, contrib);
+    double Vu = volume_union_spheres(&(s_vor3d_opts){ .tol_dup = 1e-12 }, &c, rad, contrib);
     for (int i = 0; i < N; i++) Vcontrib += contrib[i];
 
     /* Polyhedral piece of each ball: icosphere hull INTERSECT its power cell. */
@@ -569,7 +569,7 @@ static void filtration_frame(int f, r3d_scene *S, char title[128], void *ctx)
     const s_sweep *sw = ctx;
     int k = f < sw->N_sweep ? f : sw->N_sweep - 1;
     double r = sw->h * 0.15 * pow(sw->r_max / 0.15, (double)k / (sw->N_sweep - 1)), alpha = r*r;
-    s_alpha_complex ac = alpha_complex_3d(sw->pts, NULL, alpha, &(s_vor3d_opts){ .tol_dup = TOL }, NULL);
+    s_alpha_complex ac = alpha_complex_3d(&(s_vor3d_opts){ .tol_dup = TOL }, sw->pts, NULL, alpha, NULL);
     if (!alpha_complex_is_valid(&ac)) { fprintf(stderr, "alpha complex failed\n"); exit(1); }
     if (f == k && k % 30 == 0)
         printf("  alpha %.4g: %d vertices, %d edges, %d faces, %d tets\n",

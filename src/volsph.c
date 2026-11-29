@@ -312,8 +312,7 @@ static void caps_intersection_3_spheres(double rA, double rB, double rC,
  * The lengths/Cayley-Menger route squares the conditioning: two centers at
  * relative distance d/r cost (r/d)^2 amplification, so near-duplicate medial
  * balls (d/r ~ 1e-6) hit the double-precision floor.  Working from center
- * COORDINATES with the bases below keeps everything first order (r/d).
- * See VOLSPH_SPLIT_PLAN.md. */
+ * COORDINATES with the bases below keeps everything first order (r/d). */
 
 /* In-plane radical center of three balls (the equal-power point in the plane
  * of the centers; w = r^2).  Solved in the basis {offset of the CLOSEST
@@ -552,8 +551,7 @@ static inline void sort2(int *a)
 /* PER-BALL K-TET SPLIT (power / Laguerre partition of a tetrahedron) */
 
 /* Split a K-tetrahedron's volume among its 4 balls by the power partition
- * (Mach 2011 A.16 / SI Koehl S.16), in the trig-free "QUAD FORM" (derivation:
- * VOLSPH_SPLIT_PLAN.md).  A.16's pair term is exactly a pyramid over the
+ * (Mach 2011 A.16 / SI Koehl S.16), in the trig-free "QUAD FORM".  A.16's pair term is exactly a pyramid over the
  * planar quadrilateral (E, X1, Y, X2) of radical points in the (i,m) radical
  * plane:
  *
@@ -634,7 +632,7 @@ static void tet_volume_split_power(const s_point c[4], const double r[4], double
 }
 
 
-/* Shared core for the N>=4 union volume (Edelsbrunner 8.1 / the .tex theorem).
+/* Shared core for the N>=4 union volume (Edelsbrunner 1995, Theorem 8.1).
  * Returns the scalar total.  If out_contrib != NULL (length N, indexed by
  * ORIGINAL ball id) every term is additionally accumulated into its
  * contributing ball(s), and each K-tetrahedron's volume is split among its 4
@@ -678,13 +676,12 @@ static double union_core(const s_points *centers, const double radii[],
      * processed IN FULL: the formula distributes each lens/ball among incident
      * tets by dihedral/solid angle, and on coplanar-heavy inputs (e.g.
      * medial-ball centers) flat tets carry real angle shares -- skipping them
-     * breaks the 2*pi/4*pi closure and once produced a NEGATIVE union volume
-     * (repro_volsph_negative/, bug 1).  The same holds for the per-ball power
-     * SPLIT of flat K-tets: their signed A.16 pieces do NOT vanish with the
-     * tet volume (for nested/near-duplicate ball pairs they are O(lam*rdisk^2)
-     * and load-bearing; skipping them produced negative per-ball contributions,
-     * bug 3).  The quad-form split is stable on such tets, so nothing is
-     * guarded by an epsilon here. */
+     * breaks the 2*pi/4*pi closure and can produce a NEGATIVE union volume.
+     * The same holds for the per-ball power SPLIT of flat K-tets: their signed
+     * A.16 pieces do NOT vanish with the tet volume (for nested/near-duplicate
+     * ball pairs they are O(lam*rdisk^2) and load-bearing; skipping them
+     * produces negative per-ball contributions).  The quad-form split is
+     * stable on such tets, so nothing is guarded by an epsilon here. */
     double vol = 0.0;
     for (s_ncell *nc = dt.head; nc; nc = nc->next) {
         s_point p[4];  extract_vertices_ncell(&dt, nc, p);
@@ -778,8 +775,8 @@ static double union_core(const s_points *centers, const double radii[],
 }
 
 
-double volume_union_spheres(const s_points *centers, const double radii[centers->N],
-                            const s_vor3d_opts *opts, double *out_contrib)
+double volume_union_spheres(const s_vor3d_opts *opts, const s_points *centers,
+                            const double radii[centers->N], double *out_contrib)
 {
     int N = centers->N;
     if (N == 1) {

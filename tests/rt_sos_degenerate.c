@@ -1,5 +1,5 @@
 /* -----------------------------------------------------------------------------
- * rt_sos_degenerate.c -- Phase 6f SoS stress: EXACTLY degenerate inputs.
+ * rt_sos_degenerate.c -- SoS stress: EXACTLY degenerate inputs.
  *
  * Fixture 1: the 30 integer lattice points on the sphere x^2+y^2+z^2 = 9
  *   ((+-3,0,0) perms: 6, (+-1,+-2,+-2) perms: 24).  |p|^2 == 9 EXACTLY in

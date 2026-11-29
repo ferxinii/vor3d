@@ -2,7 +2,7 @@
 #include "scplx.h"
 #include "points.h"
 #include "gtests.h"
-#include "dt_predseam.h"  /* Phase 1: id-based predicate seam (walk-by-id) */
+#include "dt_predseam.h"  /* predicate seam (coordinate or exact-id) for the walk */
 #include "./hlibs/dynarray.h"
 #include <stdlib.h>
 #include <stdio.h>
@@ -165,38 +165,6 @@ void assert_point2tet(const s_scplx *scplx)
             assert(found);
         }
     }
-}
-
-
-void print_ncell(const s_ncell *ncell)
-{
-    printf("%p, ( ", (void*)ncell);
-    for (int ii=0; ii<4; ii++) {
-        printf("%d ", ncell->vertex_id[ii]);
-    }
-    printf(") \n");
-}
-
-
-void print_scomplex(const s_scplx *scplx)
-{
-    puts("NCELLS");
-    s_ncell *current = scplx->head;
-    int ii = 0;
-    while (current) {
-        printf("%d  |  p : %p  |  prev : %p  |  marked : %d  |  vertex_ids :", ii, (void*)current, (void*)current->prev, current->mark_token);
-        for (int jj=0; jj<4; jj++) {
-            printf(" %d", current->vertex_id[jj]);
-        }
-        printf("  |  opposite :");
-        for (int jj=0; jj<4; jj++) {
-            printf(" %p", (void*)current->opposite[jj]);
-        }
-        printf("\n");
-        ii++;
-        current = current->next;
-    }
-    puts("");
 }
 
 

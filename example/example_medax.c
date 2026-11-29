@@ -23,8 +23,8 @@ int main(void)
     s_point lo, hi;
     bounding_box_points(&mesh.points, &lo, &hi);
     double r_sample = distance(lo, hi) / 20;
-    s_medax ma = medax_from_trimesh(&mesh, r_sample, 0, 0,
-                                    &(s_vor3d_opts){ .randd01 = rnd01, .rctx = &rng }, true);
+    s_medax ma = medax_from_trimesh(&(s_vor3d_opts){ .randd01 = rnd01, .rctx = &rng, .medax_sample_spacing = r_sample, .medax_return_graph = true },
+                                    &mesh);
     if (!medax_is_valid(&ma)) { fprintf(stderr, "medax failed\n"); return 1; }
 
     int deep = 0;

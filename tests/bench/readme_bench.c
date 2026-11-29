@@ -1,7 +1,7 @@
 /* readme_bench.c -- the README performance/accuracy section: Voronoi diagrams of N random
  * seeds in the six gallery domains, N = 1k .. 100k.
  *
- * Timed: CPU time of vor3d_diagram only (domain built once beforehand), single thread, unweighted,
+ * Timed: CPU time of vdiagram_from_seeds only (domain built once beforehand), single thread, unweighted,
  * merge_orphans = false (cell surfaces are always built). Accuracy: vd.vol_rel_err, i.e. 1 - (sum of cell
  * volumes) / (domain volume). Seeds: uniform in the domain (srand(12345) per run).
  *
@@ -49,12 +49,12 @@ static s_vor3d_domain make_domain(int i)
     char path[512];
     snprintf(path, sizeof path, "%s/%s.obj", MESH_DIR, MESHES[i]);
     s_trimesh T = trimesh_from_obj(path);
-    s_vor3d_domain d = vor3d_domain_from_trimesh(&T, &(s_vor3d_opts){ .tol_dup = 1e-12 }, 0);
+    s_vor3d_domain d = vor3d_domain_from_trimesh(&(s_vor3d_opts){ .tol_dup = 1e-12 }, &T);
     free_trimesh(&T);
     return d;
 }
 
-/* Returns the time of vor3d_diagram; *err = vol_rel_err. Exits on failure. */
+/* Returns the time of vdiagram_from_seeds; *err = vol_rel_err. Exits on failure. */
 static double run(const s_vor3d_domain *d, int N, double *err)
 {
     srand(12345);
@@ -66,7 +66,7 @@ static double run(const s_vor3d_domain *d, int N, double *err)
         if (vor3d_domain_contains(d, p, 0)) S.p[S.N++] = p;
     }
     double t0 = cpu_now();
-    s_vdiagram vd = vor3d_diagram(&S, NULL, d, &(s_vor3d_opts){ .tol_dup = 1e-12 }, NULL, false);
+    s_vdiagram vd = vdiagram_from_seeds(&(s_vor3d_opts){ .tol_dup = 1e-12 }, d, &S, NULL, NULL);
     double t = cpu_now() - t0;
     if (!vdiagram_is_valid(&vd) || vd.seeds.N != N) { fprintf(stderr, "diagram failed (N = %d)\n", N); exit(1); }
     *err = vd.vol_rel_err;
@@ -139,7 +139,7 @@ int main(int argc, char **argv)
         free_vor3d_domain(&d);
     }
 
-    table("CPU time of vor3d_diagram (seconds, single thread):", n_sizes, T, "%.2f");
+    table("CPU time of vdiagram_from_seeds (seconds, single thread):", n_sizes, T, "%.2f");
     table("|1 - sum of cell volumes / domain volume|:", n_sizes, E, "%.0e");
     printf("\n");
 

@@ -1,4 +1,11 @@
-/* WARNING: This file was written by claude code */
+/* Constrained Delaunay tetrahedralization of a closed trimesh, following
+ * L. Diazzi, D. Panozzo, A. Vaxman, M. Attene, "Constrained Delaunay
+ * Tetrahedrization: A Robust and Practical Approach", ACM TOG 42(6), 2023
+ * ("the paper" below; "the reference" = its published implementation).
+ * Three stages: segment recovery (every mesh edge becomes a DT edge, by
+ * splitting segments at Steiner points), facet recovery (every mesh triangle
+ * becomes a union of DT faces: cavity expansion, gift-wrapping fallback), and
+ * interior/exterior classification (flood fill from the sentinels). */
 
 #include "dt.h"
 #include "scplx.h"
@@ -15,44 +22,6 @@
 #include <stdbool.h>
 #include <assert.h>
 
-/* Internal Phase B recovery diagnostics.  Off by default (these fire on benign
- * events like cavity-expansion giving up on a face before gift-wrap recovers
- * it); set CDT_VERBOSE=1 to see them.  The user-facing centroid-split fallback
- * warning is a separate, always-on fprintf. */
-static int g_cdt_verbose = -1;
-#define CDT_DBG(...) do { \
-        if (g_cdt_verbose < 0) g_cdt_verbose = getenv("CDT_VERBOSE") ? 1 : 0; \
-        if (g_cdt_verbose) fprintf(stderr, "[cdt] " __VA_ARGS__); \
-    } while (0)
-static int g_dbg_this_face = 0;
-
-/* Structural validation (CDT_VALIDATE=1): adjacency reciprocity and shared
- * vertices.  Returns the number of violations found (0 = consistent). */
-static int validate_complex(const s_scplx *dt)
-{
-    int bad = 0, nulls = 0;
-    for (s_ncell *nc = dt->head; nc; nc = nc->next) {
-        for (int fi = 0; fi < 4; fi++) {
-            s_ncell *nb = nc->opposite[fi];
-            if (!nb) { nulls++; continue; }
-            int back = -1;
-            for (int k = 0; k < 4; k++) if (nb->opposite[k] == nc) { back = k; break; }
-            if (back < 0) { bad++; continue; }
-            for (int j = 0; j < 4; j++) {
-                if (j == fi) continue;
-                bool found = false;
-                for (int k = 0; k < 4; k++)
-                    if (nb->vertex_id[k] == nc->vertex_id[j]) { found = true; break; }
-                if (!found) { bad++; break; }
-            }
-        }
-    }
-    /* With the big tetra kept, exactly 4 NULL opposites (its hull) are
-     * expected; any extra NULL is a hole left by an incomplete refill. */
-    if (nulls > 4) bad += nulls - 4;
-    return bad;
-}
-
 
 /* LNC: LiNear Combination, a point implicitly defined as a lin. comb. of 2 explicit points */
 typedef struct {
@@ -60,15 +29,15 @@ typedef struct {
     double t;
 } s_lnc_info;
 
-/* One (sub)segment of the constraint set (Phase A).
+/* One (sub)segment of the constraint set (segment recovery).
  * ep[] are the CURRENT endpoints (DT ids; either may be a Steiner point).
  * oei indexes the ORIGINAL mesh edge this segment is a piece of, and [u0,u1] is
  * the piece it covers along that edge (u=0 at orig_edges[oei][0], u=1 at [1]).
  * Splitting a segment SUBDIVIDES it in place (left half) plus one new segment
  * (right half): it never creates a new constraint.  Keeping the constraint set
- * fixed under splitting is what makes Phase A terminate -- the old code split
- * the trimesh instead, which manufactured two new constrained edges per split
- * and diverged.  See CDT_FACET_PLAN.md Sec 2.
+ * fixed under splitting is what makes segment recovery terminate -- splitting
+ * the trimesh instead manufactures two new constrained edges per split and
+ * diverges.
  *
  * shell encodes the acute-vertex state (see split_u):
  *   -1  neither original endpoint is acute: Si's category-1 rule applies
@@ -114,14 +83,14 @@ typedef struct {
     s_dynarray lnc_info;  /* s_lnc_info -- segment_recovery, indexed by DT point id */
     s_dynarray comm_cur;  /* int[3]   -- gw_half current deferred on-plane faces */
 
-    /* Phase A constraint set (fixed under splitting; see s_seg). */
+    /* Segment-recovery constraint set (fixed under splitting; see s_seg). */
     s_dynarray segs;         /* s_seg    -- current (sub)segments                  */
     s_dynarray miss;         /* int      -- indices into segs, missing this pass   */
     s_dynarray orig_edges;   /* int[2]   -- original mesh edges, DT ids            */
     s_dynarray face_edges;   /* int[3]   -- per input face, its 3 orig_edges ids   */
     s_dynarray edge_steiner; /* s_dynarray of int -- Steiner ids per original edge */
 
-    /* Phase B facet scratch (rebuilt per facet; see facet_ring / facet_conforming). */
+    /* Facet-recovery scratch (rebuilt per facet; see facet_ring / facet_conforming). */
     s_dynarray f_ring;    /* int    -- facet boundary vertices, in order        */
     s_dynarray f_lines;   /* int    -- per ring vertex, bitmask of edges it lies on */
     s_dynarray f_cover;   /* int[3] -- DT faces currently covering the facet    */
@@ -246,7 +215,7 @@ static double interior_angle(s_point v, s_point a, s_point b)
 /* Return the DT index of the vertex most deeply inside the diametric circumsphere
  * of segment [va_dt, vb_dt], i.e. the one with the largest interior angle to AB
  * (equivalently: the largest circumradius of (A,B,V) -- the reference point of
- * Si's rules, PLC.cpp findEncroachingPoint).
+ * Si's rules, findEncroachingPoint in the reference).
  * A vertex V is inside the diametric sphere iff dot(A-V, B-V) < 0.
  * Skips sentinels (indices 0-3) and the endpoints themselves.
  * Returns -1 if no encroaching vertex exists. */
@@ -397,8 +366,7 @@ static double split_u(const s_scplx *dt, const s_seg *sg, const int oe[2],
 #define RIDGE_MAX_STEINER_RATIO 16   /* Steiner budget, x input vertex count.
                                       * Healthy Voronoi cut cells measure at
                                       * 1.9x-4.3x; repaired cells with residual
-                                      * near-parallel bundles (see
-                                      * TRIMESH_REPAIR_PLAN.md) need up to ~12x,
+                                      * near-parallel bundles need up to ~12x,
                                       * so 16x keeps margin while still failing
                                       * a genuine runaway quickly.             */
 
@@ -513,12 +481,12 @@ static int build_segments(const s_trimesh *mesh, s_cdt_scratch *sc)
     return 1;
 }
 
-/* Phase A -- segment recovery.
+/* Segment recovery.
  * Every segment of the constraint set must be an edge of the DT: that is the
  * edge-protection precondition a CDT needs (Shewchuk; paper Sec 3.2-3.3).  A
  * missing segment is split by inserting a Steiner point ON IT, which subdivides
  * that segment and nothing else -- the trimesh is NOT retriangulated, so the
- * constraint set never grows (REFS/CDT/src/PLC.cpp:527, PLCx::edgeSplit).
+ * constraint set never grows (as PLCx::edgeSplit in the reference).
  *
  * The Steiner is registered as an LNC of the ORIGINAL edge endpoints (which are
  * explicit input vertices), so it lies exactly on the original segment no matter
@@ -529,7 +497,7 @@ static int segment_recovery(s_dt_builder *b, const s_trimesh *mesh, double TOL,
 {
     /* Registry: in exact mode dt_builder_begin_exact already created and
      * registered every initial point; in coordinate mode we must create and
-     * populate one here (Phase B consumes it regardless of how the DT was
+     * populate one here (facet recovery consumes it regardless of how the DT was
      * built). */
     if (!b->dt.exact_ids) {
         b->dt.exact_ids = 1;
@@ -558,7 +526,7 @@ static int segment_recovery(s_dt_builder *b, const s_trimesh *mesh, double TOL,
         if (pass >= RIDGE_MAX_PASSES) {
             fprintf(stderr,
                 "[cdt] segment recovery did not converge after %d passes "
-                "(%d Steiner points added). Giving up -- see CDT_FACET_PLAN.md.\n",
+                "(%d Steiner points added). Giving up.\n",
                 pass, b->dt.points.N - n_points_0);
             return 0;
         }
@@ -572,9 +540,6 @@ static int segment_recovery(s_dt_builder *b, const s_trimesh *mesh, double TOL,
         }
         if (sc->miss.N == 0) break;
 
-        CDT_DBG("segment recovery pass %d: %u missing of %u segments "
-                "(%d Steiner points so far)\n",
-                pass, sc->miss.N, sc->segs.N, b->dt.points.N - n_points_0);
 
         for (unsigned k = 0; k < sc->miss.N; k++) {
             int si; dynarray_get_value(&sc->miss, k, &si);
@@ -638,17 +603,13 @@ static int segment_recovery(s_dt_builder *b, const s_trimesh *mesh, double TOL,
             if (b->dt.points.N - n_points_0 > max_steiner) {
                 fprintf(stderr,
                     "[cdt] segment recovery exceeded its Steiner budget "
-                    "(%d points added for %d input vertices). Giving up -- "
-                    "see CDT_FACET_PLAN.md.\n",
+                    "(%d points added for %d input vertices). Giving up.\n",
                     b->dt.points.N - n_points_0, n_points_0 - 4);
                 return 0;
             }
         }
     }
 
-    CDT_DBG("segment recovery: %u segments from %u edges, %d Steiner points, "
-            "%d passes\n", sc->segs.N, sc->orig_edges.N,
-            b->dt.points.N - n_points_0, pass);
     return 1;
 }
 
@@ -727,7 +688,7 @@ static void mark_constrained_face(s_hash_table *ht, int va, int vb, int vc)
 
 /* ----------------------------------------------------------------------- */
 
-/* --- facets (Phase B constraint units) ----------------------------------
+/* --- facets (facet-recovery constraint units) ---------------------------
  *
  * A FACET is one input triangle plus the Steiner points that segment recovery
  * put on its three edges.  Every one of those Steiners lies exactly ON an edge
@@ -814,7 +775,7 @@ static int facet_ring(s_cdt_scratch *sc, int fi, const int corner[3])
     return 1;
 }
 
-/* --- find_region_R (Step 4) --------------------------------------------- */
+/* --- find_region_R ------------------------------------------------------ */
 
 /* Exact test: does tet nc "block" constraint triangle (va,vb,vc), i.e. does
  * it improperly intersect the closed triangle so that f cannot be a face of
@@ -900,7 +861,7 @@ static bool ring_adjacent(const s_dynarray *ring, int x, int y)
  * surgery on facets that already conform: e.g. when the DT picked the flipped
  * diagonal of the quad our ear-clip triangulated the other way, the cavity's
  * below-plane walls cut underneath our tiles and no tet can ever be seated
- * against them (observed as a stuck gift-wrap on clean_lobe fi=43).
+ * against them (gift-wrapping gets stuck).
  *
  * All covering faces are found in the stars of ring vertices: a covering
  * face's vertices ARE ring vertices.  Every face spanned by ring vertices lies
@@ -1070,19 +1031,6 @@ static int build_half_cavities(s_scplx *dt,
     if (!find_region_R(dt, va_dt, vb_dt, vc_dt, ring, &sc->in_R, sc))
         return 0;
 
-    if (g_dbg_this_face) {
-        CDT_DBG("region R has %u tets:\n", sc->in_R.N);
-        for (unsigned i = 0; i < sc->in_R.N; i++) {
-            s_ncell *nc; dynarray_get_value(&sc->in_R, i, &nc);
-            fprintf(stderr, "[cdt]   R tet (%d,%d,%d,%d) orients:",
-                    nc->vertex_id[0], nc->vertex_id[1],
-                    nc->vertex_id[2], nc->vertex_id[3]);
-            for (int j = 0; j < 4; j++)
-                fprintf(stderr, " %d", nc->vertex_id[j] < 4 ? 9 :
-                        itest_orient3d(dt->pred_reg, va_dt, vb_dt, vc_dt, nc->vertex_id[j]));
-            fprintf(stderr, "\n");
-        }
-    }
 
     C1->tets     = dynarray_initialize(sizeof(s_ncell *), 32);
     C1->verts    = dynarray_initialize(sizeof(int), 32);
@@ -1153,7 +1101,7 @@ static int build_half_cavities(s_scplx *dt,
             /* NOTE: constrained faces are NOT skipped here.  A previously
              * recovered face adjacent to the cavity is still a wall of the
              * cavity; dropping it leaves the boundary open and gift-wrapping
-             * can never close it (this caused the lung-lobe Phase B aborts). */
+             * can never close it (facet recovery aborts). */
 
             int o0 = itest_orient3d(dt->pred_reg, va_dt, vb_dt, vc_dt, fids[0]);
             int o1 = itest_orient3d(dt->pred_reg, va_dt, vb_dt, vc_dt, fids[1]);
@@ -1169,17 +1117,9 @@ static int build_half_cavities(s_scplx *dt,
                 if      (oi > 0) { if (!dynarray_push(&C1->boundary, fids4)) goto err; }
                 else if (oi < 0) { if (!dynarray_push(&C2->boundary, fids4)) goto err; }
                 /* oi == 0: all 4 verts coplanar -- degenerate, skip. */
-                if (oi == 0 && g_dbg_this_face)
-                    CDT_DBG("build_half_cavities: DEGENERATE plane face "
-                            "(%d,%d,%d) w=%d dropped\n",
-                            fids[0], fids[1], fids[2], nc->vertex_id[fi]);
             } else {
                 if (all_ge0) if (!dynarray_push(&C1->boundary, fids4)) goto err;
                 if (all_le0) if (!dynarray_push(&C2->boundary, fids4)) goto err;
-                if (!all_ge0 && !all_le0 && g_dbg_this_face)
-                    CDT_DBG("build_half_cavities: MIXED boundary face "
-                            "(%d,%d,%d) o=(%d,%d,%d) w=%d dropped\n",
-                            fids[0], fids[1], fids[2], o0, o1, o2, nc->vertex_id[fi]);
             }
         }
     }
@@ -1199,7 +1139,7 @@ err:
 }
 
 /* -----------------------------------------------------------------------
- * Step 5 -- Cavity Expansion
+ * Cavity expansion (paper Sec 3.4)
  * ----------------------------------------------------------------------- */
 
 /* Adjacency info for a pre-removal boundary face -> external global neighbor. */
@@ -1325,7 +1265,7 @@ static int try_cavity_expansion(s_scplx *dt,
 
     s_scplx ldt = {0};
     int ret = 0;
-    int dbg_iter = 0;
+    int n_iter = 0;
 
     for (;;) {
         /* Build local DT of the current Vi. */
@@ -1377,9 +1317,9 @@ static int try_cavity_expansion(s_scplx *dt,
                                            &bb_lo, &bb_hi, dt->pred_reg)
             : dt_builder_begin(&lpts, NULL, 0.0, &bb_lo, &bb_hi, NULL, NULL);
         free(lpts_arr);
-        if (!lb._stack) { CDT_DBG("expand side=%d iter=%d: lb begin fail\n", side, dbg_iter); goto done; }
+        if (!lb._stack) { goto done; }
         ldt = dt_builder_end(&lb, true, NULL, NULL, 0);
-        if (!ldt.head) { CDT_DBG("expand side=%d iter=%d: ldt build fail (n=%d)\n", side, dbg_iter, n); goto done; }
+        if (!ldt.head) { goto done; }
 
         /* Degenerate local DT: an ultra-flat vertex set (near-coplanar slab,
          * thickness ~1e-15) has sliver circumspheres of radius ~L^2/thickness
@@ -1398,9 +1338,6 @@ static int try_cavity_expansion(s_scplx *dt,
                 if (!sent) any_real = true;
             }
             if (!any_real) {
-                CDT_DBG("expand side=%d iter=%d: local DT has no real tets "
-                        "(flat slab, n=%d); failing to gift-wrap\n",
-                        side, dbg_iter, n);
                 goto done;
             }
         }
@@ -1419,8 +1356,6 @@ static int try_cavity_expansion(s_scplx *dt,
             int *pi1 = (int *)hash_get(&g2l, &f[1]);
             int *pi2 = (int *)hash_get(&g2l, &f[2]);
             if (!pi0 || !pi1 || !pi2) {
-                CDT_DBG("expand side=%d iter=%d: bnd face (%d,%d,%d) has vertex not in Vi\n",
-                        side, dbg_iter, f[0], f[1], f[2]);
                 goto done;
             }
             if (face_in_dt(&ldt, *pi0+4, *pi1+4, *pi2+4, sc)) continue;
@@ -1437,8 +1372,6 @@ static int try_cavity_expansion(s_scplx *dt,
 
         if (expand_face[0] < 0) {
             if (missing_constrained) {
-                CDT_DBG("expand side=%d iter=%d: constrained wall face not in local DT\n",
-                        side, dbg_iter);
                 goto done;
             }
             *ldt_out = ldt; ldt = (s_scplx){0};
@@ -1462,8 +1395,6 @@ static int try_cavity_expansion(s_scplx *dt,
             }
         }
         if (!expand_nb) {
-            CDT_DBG("expand side=%d iter=%d: no external neighbor for face (%d,%d,%d)\n",
-                    side, dbg_iter, expand_face[0], expand_face[1], expand_face[2]);
             goto done;
         }
 
@@ -1478,12 +1409,9 @@ static int try_cavity_expansion(s_scplx *dt,
         /* Side check: new vertex must not be on the wrong side of the plane. */
         int o = itest_orient3d(dt->pred_reg, va_dt, vb_dt, vc_dt, new_v);
         if (o != 0 && o != side) {
-            CDT_DBG("expand side=%d iter=%d: wrong-side vertex %d (o=%d)\n",
-                    side, dbg_iter, new_v, o);
             goto done;
         }
-        if (++dbg_iter > 2000) {
-            CDT_DBG("expand side=%d: iteration cap reached, giving up\n", side);
+        if (++n_iter > 2000) {
             goto done;
         }
 
@@ -1504,13 +1432,6 @@ static int try_cavity_expansion(s_scplx *dt,
             for (int i = 0; i < n; i++)
                 hash_insert(&g2l, &l2g[i], &i);
             if (!dynarray_push(&C->verts, &new_v)) goto done;
-        }
-        if (g_dbg_this_face) {
-            CDT_DBG("expand side=%d iter=%d: wall (%d,%d,%d) missing in ldt; "
-                    "pulling tet (%d,%d,%d,%d) new_v=%d o(new_v)=%d\n",
-                    side, dbg_iter, expand_face[0], expand_face[1], expand_face[2],
-                    expand_nb->vertex_id[0], expand_nb->vertex_id[1],
-                    expand_nb->vertex_id[2], expand_nb->vertex_id[3], new_v, o);
         }
         if (!dynarray_push(&C->tets, &expand_nb)) goto done;
         hash_insert(&removal_set, &expand_nb, &dummy);
@@ -1645,26 +1566,11 @@ static int link_new_tets(s_scplx *dt, s_dynarray *new_tets, s_hash_table *adj_ma
             if (fadj) {
                 nc->opposite[fi]                  = fadj->nb;
                 fadj->nb->opposite[fadj->opp_lid] = nc;
-            } else if (g_dbg_this_face) {
-                CDT_DBG("link_new_tets: face (%d,%d,%d) of new tet UNMATCHED "
-                        "(left NULL)\n", fids[0], fids[1], fids[2]);
             }
         }
     }
     hash_free(&face_nc_map);
 
-    if (g_dbg_this_face) {
-        for (size_t b = 0; b < adj_map->nbuckets; b++)
-            for (s_hash_entry *e = adj_map->buckets[b]; e; e = e->next) {
-                s_face_adj_entry *fadj = (s_face_adj_entry *)entry_value(adj_map, e);
-                if (fadj->nb->opposite[fadj->opp_lid] == NULL) {
-                    const int *k = (const int *)entry_key(e);
-                    CDT_DBG("link_new_tets: EXTERNAL wall (%d,%d,%d) never "
-                            "reattached (retained tet face left NULL)\n",
-                            k[0], k[1], k[2]);
-                }
-            }
-    }
 
     for (s_ncell *nc = dt->head; nc; nc = nc->next)
         for (int j = 0; j < 4; j++)
@@ -1737,17 +1643,7 @@ static int ldt_cavity_tets(s_scplx *ldt, const int *l2g,
             }
         }
     }
-    if (nseeds == 0) {
-        int nreal = 0;
-        for (s_ncell *nc = ldt->head; nc; nc = nc->next) {
-            bool snt = false;
-            for (int j = 0; j < 4; j++) if (nc->vertex_id[j] < 4) { snt = true; break; }
-            if (!snt) nreal++;
-        }
-        CDT_DBG("ldt_cavity_tets: NO SEED (bnd=%u, real ldt tets=%d)\n",
-                C->boundary.N, nreal);
-        hash_free(&bnd); return 0;
-    }
+    if (nseeds == 0) { hash_free(&bnd); return 0; }
     for (unsigned k = 0; k < out->N; k++) {
         s_ncell *cur; dynarray_get_value(out, k, &cur);
         for (int fi = 0; fi < 4; fi++) {
@@ -1833,16 +1729,6 @@ static int middle_walls_agree(s_implicit_pred_reg *reg,
             for (s_hash_entry *e = set.buckets[b]; e && agree; e = e->next)
                 if (*(int *)entry_value(&set, e) != 3) agree = 0;
     }
-    if (!agree && getenv("CDT_DUMP_WALLS")) {
-        fprintf(stderr, "[walls] disagreement dump (mask 1=upper only, 2=lower only):\n");
-        for (size_t b = 0; b < set.nbuckets; b++)
-            for (s_hash_entry *e = set.buckets[b]; e; e = e->next) {
-                int m = *(int *)entry_value(&set, e);
-                if (m == 3) continue;
-                const int *k = (const int *)entry_key(e);
-                fprintf(stderr, "[walls]   (%d,%d,%d) mask=%d\n", k[0], k[1], k[2], m);
-            }
-    }
     hash_free(&walls);
     hash_free(&set);
     return agree;
@@ -1894,7 +1780,7 @@ static int commit_cavity_expansion(s_scplx *dt,
 }
 
 /* -----------------------------------------------------------------------
- * Step 6 -- Gift-Wrapping Fallback (S.4.4)
+ * Gift-wrapping fallback (paper Sec 4.4)
  * ----------------------------------------------------------------------- */
 
 /* Exact segment-triangle intersection test covering all cases:
@@ -2136,7 +2022,7 @@ static int coplanar_rel_orientation(s_implicit_pred_reg *reg, int f0, int f1, in
  * comm_out: if non-NULL (upper-cavity fill), active faces lying entirely in
  *   the facet plane with their void BELOW the plane are not connected here;
  *   they are collected into comm_out and form the shared middle wall that the
- *   lower fill must consume (paper S.4.4: the triangulation induced on f by C1
+ *   lower fill must consume (paper Sec 4.4: the triangulation induced on f by C1
  *   is inherited by C2).  This IS the emergent middle wall: no facet
  *   triangulation is prescribed anywhere. */
 static int gw_half(s_scplx *dt,
@@ -2148,7 +2034,6 @@ static int gw_half(s_scplx *dt,
                     s_dynarray *comm_out,
                     s_cdt_scratch *sc)
 {
-    int dbg = 0;
     int guard = 0;
     /* A fill of n vertices needs O(n) tets; far more means the front is
      * folding back into filled space (degenerate geometry).  Fail fast. */
@@ -2161,12 +2046,9 @@ static int gw_half(s_scplx *dt,
 
     for (;;) {
         if (new_tets_out->N > max_tets) {
-            CDT_DBG("gw: %u tets from %u vertices -- cycling, giving up\n",
-                    new_tets_out->N, usable_v->N);
             return 0;
         }
         if (++guard > 20000) {
-            CDT_DBG("gw: pass cap reached, giving up\n");
             return 0;
         }
         dynarray_clear(&sc->active);
@@ -2197,8 +2079,6 @@ static int gw_half(s_scplx *dt,
             if (comm_out) {
                 for (unsigned i = 0; i < sc->comm_cur.N; i++) {
                     const int *k = (const int *)dynarray_get_ptr(&sc->comm_cur, i);
-                    if (g_dbg_this_face)
-                        CDT_DBG("gw: comm face (%d,%d,%d)\n", k[0], k[1], k[2]);
                     if (!dynarray_push(comm_out, k)) return 0;
                 }
             }
@@ -2209,8 +2089,6 @@ static int gw_half(s_scplx *dt,
         work += (double)sc->active.N * (double)usable_v->N *
                 (double)(sc->active.N + usable_v->N);
         if (work > max_work) {
-            CDT_DBG("gw: work budget exceeded (active=%u usable=%u), giving up\n",
-                    sc->active.N, usable_v->N);
             return 0;
         }
         for (unsigned si = 0; si < sc->active.N && !made_progress; si++) {
@@ -2220,23 +2098,17 @@ static int gw_half(s_scplx *dt,
              * Stored as void_sign in the toggle at seeding/toggle time. */
             const s_bnd_face_val *sv = (const s_bnd_face_val *)hash_get(toggle, sigma);
             if (!sv || sv->void_sign == 0) {
-                if (dbg) CDT_DBG("gw: sigma (%d,%d,%d) skipped, void_sign=%d\n",
-                                 sigma[0], sigma[1], sigma[2], sv ? sv->void_sign : -99);
                 continue;
             }
             int int_sign = sv->void_sign;
 
-            int n_i = 0, n_ii = 0, n_iii = 0;
             int apex = -1;
             for (unsigned vi = 0; vi < usable_v->N; vi++) {
                 int w; dynarray_get_value(usable_v, vi, &w);
                 if (w < 0) continue;
                 /* (i) Correct side. */
                 int o_i = itest_orient3d(dt->pred_reg, sigma[0], sigma[1], sigma[2], w);
-                if (dbg) CDT_DBG("gw:   candidate w=%d o_sigma=%d (want %d) o_constraint=%d\n",
-                                 w, o_i, int_sign,
-                                 itest_orient3d(dt->pred_reg, va_dt, vb_dt, vc_dt, w));
-                if (o_i != int_sign) { n_i++; continue; }
+                if (o_i != int_sign) continue;
 
                 /* (ii) No spurious intersections with active faces or the
                  * deferred on-plane (comm) faces -- both are cavity walls a
@@ -2284,7 +2156,7 @@ static int gw_half(s_scplx *dt,
                         }
                     }
                 }
-                if (!ok) { n_ii++; continue; }
+                if (!ok) continue;
 
                 /* (iii) No VISIBLE vertex inside circumsphere (SoS).
                  * v is visible if (a) it is on the same side of sigma as w,
@@ -2301,23 +2173,15 @@ static int gw_half(s_scplx *dt,
                     if (itest_perturbed_insphere(dt->pred_reg, sigma[0], sigma[1], sigma[2], w, v) == 1)
                         ok = false;
                 }
-                if (!ok) { n_iii++; continue; }
+                if (!ok) continue;
 
                 apex = w;
                 break;
             }
             if (apex < 0) {
-                if (dbg) CDT_DBG("gw: sigma (%d,%d,%d) void_sign=%d NO APEX "
-                                 "(usable=%u rej_side=%d rej_intersect=%d rej_insphere=%d)\n",
-                                 sigma[0], sigma[1], sigma[2], int_sign,
-                                 usable_v->N, n_i, n_ii, n_iii);
                 continue;
             }
 
-            if (g_dbg_this_face)
-                CDT_DBG("gw: create tet (%d,%d,%d)+%d (comm_mode=%d void=%d)\n",
-                        sigma[0], sigma[1], sigma[2], apex,
-                        comm_out != NULL, int_sign);
 
             /* Create tet and link into dt. */
             s_ncell *nc = malloc_ncell(dt);
@@ -2351,12 +2215,7 @@ static int gw_half(s_scplx *dt,
                 return 0;
             made_progress = true;
         }
-        if (!made_progress) {
-            if (dbg) return 0;
-            CDT_DBG("gw: STUCK with %u active faces, rerunning pass with diagnostics\n",
-                    sc->active.N);
-            dbg = 1;
-        }
+        if (!made_progress) return 0;
     }
 }
 
@@ -2429,28 +2288,6 @@ static int gift_wrap_face(s_scplx *dt,
                            int va_dt, int vb_dt, int vc_dt,
                            s_cdt_scratch *sc)
 {
-    if (g_dbg_this_face) {
-        CDT_DBG("gift_wrap ENTRY constraint=(%d,%d,%d)\n", va_dt, vb_dt, vc_dt);
-        for (int half = 0; half < 2; half++) {
-            s_half_cavity *C = half ? C2 : C1;
-            CDT_DBG("C%d: %u tets, %u verts, %u bnd\n", half+1, C->tets.N, C->verts.N, C->boundary.N);
-            for (unsigned i = 0; i < C->tets.N; i++) {
-                s_ncell *nc; dynarray_get_value(&C->tets, i, &nc);
-                CDT_DBG("  tet (%d[%d],%d[%d],%d[%d],%d[%d])\n",
-                        nc->vertex_id[0], itest_orient3d(dt->pred_reg, va_dt,vb_dt,vc_dt,nc->vertex_id[0]),
-                        nc->vertex_id[1], itest_orient3d(dt->pred_reg, va_dt,vb_dt,vc_dt,nc->vertex_id[1]),
-                        nc->vertex_id[2], itest_orient3d(dt->pred_reg, va_dt,vb_dt,vc_dt,nc->vertex_id[2]),
-                        nc->vertex_id[3], itest_orient3d(dt->pred_reg, va_dt,vb_dt,vc_dt,nc->vertex_id[3]));
-            }
-            for (unsigned i = 0; i < C->boundary.N; i++) {
-                int *f = (int *)dynarray_get_ptr(&C->boundary, i);
-                CDT_DBG("  bnd (%d[%d],%d[%d],%d[%d]) int_v=%d\n",
-                        f[0], itest_orient3d(dt->pred_reg, va_dt,vb_dt,vc_dt,f[0]),
-                        f[1], itest_orient3d(dt->pred_reg, va_dt,vb_dt,vc_dt,f[1]),
-                        f[2], itest_orient3d(dt->pred_reg, va_dt,vb_dt,vc_dt,f[2]), f[3]);
-            }
-        }
-    }
 
     s_hash_table adj_map;
     if (!remove_cavity_tets(dt, C1, C2, &adj_map)) return 0;
@@ -2458,18 +2295,14 @@ static int gift_wrap_face(s_scplx *dt,
     dynarray_clear(&sc->new_tets);
 
     /* Upper fill first: it produces the middle-wall triangulation (comm),
-     * which the lower fill inherits (paper S.4.4). */
+     * which the lower fill inherits (paper Sec 4.4). */
     s_dynarray comm = dynarray_initialize(sizeof(int[3]), 16);
     if (!comm.items) { hash_free(&adj_map); return 0; }
 
     if (!gw_half_cavity(dt, C1, va_dt, vb_dt, vc_dt, +1, &sc->new_tets, &comm, NULL, sc)) {
-        CDT_DBG("gift_wrap: C1 failed (tets=%u verts=%u bnd=%u)\n",
-                C1->tets.N, C1->verts.N, C1->boundary.N);
         dynarray_free(&comm); hash_free(&adj_map); return 0;
     }
     if (!gw_half_cavity(dt, C2, va_dt, vb_dt, vc_dt, -1, &sc->new_tets, NULL, &comm, sc)) {
-        CDT_DBG("gift_wrap: C2 failed (tets=%u verts=%u bnd=%u comm=%u)\n",
-                C2->tets.N, C2->verts.N, C2->boundary.N, comm.N);
         dynarray_free(&comm); hash_free(&adj_map); return 0;
     }
     dynarray_free(&comm);
@@ -2499,7 +2332,7 @@ static bool iarr_contains(const s_dynarray *a, int v)
  * Discarding both fills and gift-wrapping the whole cavity from scratch
  * dead-ends in precisely these configurations; instead keep the KEPT half's
  * local DT verbatim and gift-wrap only the OTHER half against the wall the
- * kept half induced (comm seeding -- paper S.4.4: the wall triangulation of
+ * kept half induced (comm seeding -- paper Sec 4.4: the wall triangulation of
  * one side is inherited by the other).
  * On failure the cavity tets are already removed, so the caller must abort
  * the whole attempt (same contract as gift_wrap_face). */
@@ -2580,7 +2413,6 @@ static int commit_mixed(s_scplx *dt,
     /* Gift-wrap only the other half, against the kept wall. */
     if (!gw_half_cavity(dt, Cwrap, va_dt, vb_dt, vc_dt, wrap_side,
                         &sc->new_tets, NULL, &comm, sc)) {
-        CDT_DBG("commit_mixed: wrap side=%d failed\n", wrap_side);
         dynarray_free(&comm); hash_free(&adj_map); return 0;
     }
     dynarray_free(&comm);
@@ -2592,7 +2424,7 @@ static int commit_mixed(s_scplx *dt,
 
 
 /* -----------------------------------------------------------------------
- * Step 7 -- Ghost-Vertex Flood-Fill for Interior/Exterior (S.4.5)
+ * Ghost-vertex flood fill for interior/exterior (paper Sec 4.5)
  * ----------------------------------------------------------------------- */
 
 static inline int ncell_has_sentinel(const s_ncell *nc)
@@ -2601,7 +2433,7 @@ static inline int ncell_has_sentinel(const s_ncell *nc)
     return 0;
 }
 
-/* Tets removed by classify's Phase 4:
+/* Tets removed by classify's step 4:
  *   keep_exterior=false: every externally-labelled tet (ghosts + pockets).
  *   keep_exterior=true : only ghost/sentinel tets, so the surviving complex is
  *                        the full convex-hull tetrahedralization (pockets kept,
@@ -2614,19 +2446,20 @@ static inline int ncell_is_deleted(const s_ncell *nc, bool keep_exterior, int ex
 static void classify_interior_exterior(s_scplx *dt, s_hash_table *constrained,
                                        s_cdt_scratch *sc, bool keep_exterior)
 {
+    dt->has_exterior = keep_exterior;
     int ext_stamp = ++dt->mark_stamp;
     int int_stamp = ++dt->mark_stamp;
 
     dynarray_clear(&sc->queue);
 
-    /* Phase 1: label all sentinel-incident tets as external. */
+    /* 1) Label all sentinel-incident tets as external. */
     for (s_ncell *nc = dt->head; nc; nc = nc->next) {
         for (int j = 0; j < 4; j++) {
             if (nc->vertex_id[j] < 4) { nc->mark_token = ext_stamp; break; }
         }
     }
 
-    /* Phase 2: seed queue from real neighbors of ghost tets. */
+    /* 2) Seed queue from real neighbors of ghost tets. */
     for (s_ncell *nc = dt->head; nc; nc = nc->next) {
         if (nc->mark_token != ext_stamp) continue;
         for (int fi = 0; fi < 4; fi++) {
@@ -2640,7 +2473,7 @@ static void classify_interior_exterior(s_scplx *dt, s_hash_table *constrained,
         }
     }
 
-    /* Phase 3: BFS -- propagate label, flip at constrained faces. */
+    /* 3) BFS -- propagate label, flip at constrained faces. */
     while (sc->queue.N > 0) {
         s_ncell *cur; dynarray_pop(&sc->queue, &cur);
         int cur_label = cur->mark_token;
@@ -2656,7 +2489,7 @@ static void classify_interior_exterior(s_scplx *dt, s_hash_table *constrained,
         }
     }
 
-    /* Phase 4: record the interior flag on every tet, then delete tets per the
+    /* 4) Record the interior flag on every tet, then delete tets per the
      * keep_exterior policy (ghosts only, or ghosts + pockets). Done in TWO passes
      * so no tet is ever read after it is freed: a deleted tet inspects its
      * neighbours' deleted-status (ncell_is_deleted), and adjacent deleted tets
@@ -2837,7 +2670,7 @@ s_scplx tetrahedralize_interior_trimesh(const s_trimesh *mesh, double TOL)
     return cdt_build(mesh, TOL, /*keep_exterior=*/false);
 }
 
-s_tetmesh tetrahedralize_trimesh(const s_trimesh *mesh, const s_vor3d_opts *opts)
+s_tetmesh tetrahedralize_trimesh(const s_vor3d_opts *opts, const s_trimesh *mesh)
 {
     s_scplx C = cdt_build(mesh, opts ? opts->tol_dup : 0.0, /*keep_exterior=*/false);
     return tetmesh_from_scplx(&C, NULL);
@@ -2848,16 +2681,16 @@ s_scplx tetrahedralize_domain_flagged(const s_trimesh *mesh, double TOL)
     return cdt_build(mesh, TOL, /*keep_exterior=*/true);
 }
 
-/* One full CDT attempt (Phases A-C) on the given working mesh.  On failure
+/* One full CDT attempt (all three stages) on the given working mesh.  On failure
  * returns an empty complex; if the failure is pinned to one constraint face,
  * *fail_fi is set to its index in working->faces (else left at -1).
- * The working mesh is mutated (Phase A edge splits, point sync) but remains a
+ * The working mesh is mutated (segment-recovery edge splits, point sync) but remains a
  * valid refinement of the same surface, so the caller can retry with it. */
 static s_scplx cdt_attempt(s_trimesh *working, double TOL,
                             s_cdt_scratch *sc, int *fail_fi, bool keep_exterior)
 {
-    /* Phase A: DT + segment recovery, in exact-id mode -- ONE exact geometry
-     * end-to-end.  The builder and Phase B (blocker test, cavity expansion,
+    /* DT + segment recovery, in exact-id mode -- ONE exact geometry
+     * end-to-end.  The builder and facet recovery (blocker test, cavity expansion,
      * gift-wrap) all reason on a s_implicit_pred_reg by vertex id, over
      * the true implicit LNC Steiner positions.  (The float DT builder remains
      * for the Voronoi seed / weighted paths; only the CDT is exact.) */
@@ -2872,14 +2705,14 @@ static s_scplx cdt_attempt(s_trimesh *working, double TOL,
 
     /* Keep the big tetra: the CDT relies on sentinels staying at indices 0-3
      * (real vertices at working_vertex+4) for the +4 indexing convention and
-     * for Phase C's ghost-tet detection (vertex_id < 4).  Building with
+     * for the classification's ghost-tet detection (vertex_id < 4).  Building with
      * keep_big_tetra=false would compact point indices to 0-based and shrink
      * point2tet, making every +4 access out of bounds. */
     s_scplx dt = dt_builder_end(&b, true, NULL, NULL, 0);
     if (!dt.head) { itest_registry_destroy(dt.pred_reg); return (s_scplx){0}; }
 
     /* Sync working->points with the DT point set (0-based: skip sentinels),
-     * so faces indices stay aligned and Phase A Steiner coords are present. */
+     * so faces indices stay aligned and segment-recovery Steiner coords are present. */
     {
         int n_real = dt.points.N - 4;
         s_point *p = malloc((size_t)n_real * sizeof(s_point));
@@ -2890,7 +2723,7 @@ static s_scplx cdt_attempt(s_trimesh *working, double TOL,
         working->points.N = n_real;
     }
 
-    /* Phase B: face recovery (Steps 4-6) -- Algorithm 2 outer loop. */
+    /* Facet recovery: the paper's Algorithm 2 outer loop. */
     s_hash_table constrained;
     if (!hash_init(&constrained, sizeof(int[3]), sizeof(int),
                    (size_t)(working->Nf * 4 + 1), (size_t)(working->Nf * 2),
@@ -2898,7 +2731,7 @@ static s_scplx cdt_attempt(s_trimesh *working, double TOL,
         itest_registry_destroy(dt.pred_reg); free_complex(&dt); return (s_scplx){0};
     }
 
-#define PHASE_B_ABORT() do { \
+#define FACET_RECOVERY_ABORT() do { \
         half_cavity_free(&C1); half_cavity_free(&C2); \
         *fail_fi = fi; \
         hash_free(&constrained); \
@@ -2906,7 +2739,6 @@ static s_scplx cdt_attempt(s_trimesh *working, double TOL,
         return (s_scplx){0}; \
     } while (0)
 
-    int dbg_n_recovered = 0;
     int pass = 0;
     bool any_missing = true;
     while (any_missing) {
@@ -2924,8 +2756,6 @@ static s_scplx cdt_attempt(s_trimesh *working, double TOL,
                 bool conf = false;
                 if (!facet_conforming(&dt, &sc->f_ring, sc, &conf)) conf = false;
                 if (!conf) {
-                    CDT_DBG("PHASE B: no convergence after %d passes; "
-                            "giving up on fi=%d\n", pass, fi);
                     *fail_fi = fi;
                     break;
                 }
@@ -2948,7 +2778,6 @@ static s_scplx cdt_attempt(s_trimesh *working, double TOL,
              * prescribed anywhere -- the recovery walls emerge from the fills. */
             int corner[3] = { va, vb, vc };
             if (!facet_ring(sc, fi, corner)) {
-                CDT_DBG("PHASE B: could not build facet fi=%d (%d,%d,%d)\n", fi, va, vb, vc);
                 *fail_fi = fi;
                 hash_free(&constrained);
                 itest_registry_destroy(dt.pred_reg); free_complex(&dt);
@@ -2972,27 +2801,11 @@ static s_scplx cdt_attempt(s_trimesh *working, double TOL,
             }
             any_missing = true;
 
-            {
-                static int dbg_face[3] = {-2, -2, -2};
-                if (dbg_face[0] == -2) {
-                    dbg_face[0] = -1;
-                    const char *s = getenv("CDT_DBG_FACE");
-                    if (s) sscanf(s, "%d,%d,%d", &dbg_face[0], &dbg_face[1], &dbg_face[2]);
-                }
-                g_dbg_this_face = (va==dbg_face[0] && vb==dbg_face[1] && vc==dbg_face[2]);
-            }
 
-            if (g_dbg_this_face) {
-                CDT_DBG("face (%d,%d,%d) missing; edges in DT: ab=%d bc=%d ca=%d\n",
-                        va, vb, vc,
-                        edge_in_dt(&dt, va, vb, sc),
-                        edge_in_dt(&dt, vb, vc, sc),
-                        edge_in_dt(&dt, vc, va, sc));
-            }
 
             s_half_cavity C1 = {0}, C2 = {0};
             if (!build_half_cavities(&dt, va, vb, vc, ring, &constrained, &C1, &C2, sc))
-                PHASE_B_ABORT();
+                FACET_RECOVERY_ABORT();
 
             s_scplx ldt1 = {0}, ldt2 = {0};
             int *l2g1 = NULL, *l2g2 = NULL, n1 = 0, n2 = 0;
@@ -3008,7 +2821,7 @@ static s_scplx cdt_attempt(s_trimesh *working, double TOL,
              * sets then match and the tie-breaking (sorted l2g + symbolic
              * insphere) is identical, so the walls must agree. */
             s_dynarray onp = dynarray_initialize(sizeof(int), 16);
-            if (!onp.items) { half_cavity_free(&C1); half_cavity_free(&C2); PHASE_B_ABORT(); }
+            if (!onp.items) { half_cavity_free(&C1); half_cavity_free(&C2); FACET_RECOVERY_ABORT(); }
             for (int sync_try = 0; sync_try < 3; sync_try++) {
                 if (sync_try > 0) {
                     /* fresh pristine cavities + the on-plane union */
@@ -3021,14 +2834,14 @@ static s_scplx cdt_attempt(s_trimesh *working, double TOL,
                     if (!build_half_cavities(&dt, va, vb, vc, ring, &constrained,
                                              &C1, &C2, sc)) {
                         dynarray_free(&onp);
-                        PHASE_B_ABORT();
+                        FACET_RECOVERY_ABORT();
                     }
                     for (unsigned q = 0; q < onp.N; q++) {
                         int v; dynarray_get_value(&onp, q, &v);
                         if (!iarr_contains(&C1.verts, v) && !dynarray_push(&C1.verts, &v))
-                            { dynarray_free(&onp); PHASE_B_ABORT(); }
+                            { dynarray_free(&onp); FACET_RECOVERY_ABORT(); }
                         if (!iarr_contains(&C2.verts, v) && !dynarray_push(&C2.verts, &v))
-                            { dynarray_free(&onp); PHASE_B_ABORT(); }
+                            { dynarray_free(&onp); FACET_RECOVERY_ABORT(); }
                     }
                 }
 
@@ -3045,7 +2858,6 @@ static s_scplx cdt_attempt(s_trimesh *working, double TOL,
                  * expansion -> gift-wrap path). */
                 if (!ldt_cavity_tets(&ldt1, l2g1, &C1, &sc->fl1) ||
                     !ldt_cavity_tets(&ldt2, l2g2, &C2, &sc->fl2)) {
-                    CDT_DBG("PHASE B: fi=%d cavity flood failed\n", fi);
                     ok2 = 0;
                     break;
                 }
@@ -3063,15 +2875,13 @@ static s_scplx cdt_attempt(s_trimesh *working, double TOL,
                         int v = l2g[q];
                         if (itest_orient3d(dt.pred_reg, va, vb, vc, v) != 0) continue;
                         if (iarr_contains(&onp, v)) continue;
-                        if (!dynarray_push(&onp, &v)) { dynarray_free(&onp); PHASE_B_ABORT(); }
+                        if (!dynarray_push(&onp, &v)) { dynarray_free(&onp); FACET_RECOVERY_ABORT(); }
                         /* growth only counts if the OTHER half lacks it */
                         const s_dynarray *other = half ? &C1.verts : &C2.verts;
                         if (!iarr_contains(other, v)) grew = true;
                     }
                 }
                 if (!grew) break;   /* sets already equal: give up to mixed commit */
-                CDT_DBG("PHASE B: fi=%d walls disagree, syncing %u on-plane verts "
-                        "and re-expanding (try %d)\n", fi, onp.N, sync_try + 1);
             }
             dynarray_free(&onp);
 
@@ -3085,9 +2895,8 @@ static s_scplx cdt_attempt(s_trimesh *working, double TOL,
                 face_ok = commit_ok;
             } else if (both_ok) {
                 /* On commit_mixed failure the cavity is already removed; the
-                 * face_ok=false path below PHASE_B_ABORTs the whole attempt,
+                 * face_ok=false path below FACET_RECOVERY_ABORTs the whole attempt,
                  * which is the only sound continuation. */
-                CDT_DBG("PHASE B: fi=%d middle walls disagree, mixed commit\n", fi);
                 face_ok = commit_mixed(&dt, &C1, &sc->fl1, l2g1, &C2, -1,
                                        va, vb, vc, sc);
             } else {
@@ -3100,7 +2909,7 @@ static s_scplx cdt_attempt(s_trimesh *working, double TOL,
                 half_cavity_free(&C1); half_cavity_free(&C2);
                 C1 = (s_half_cavity){0}; C2 = (s_half_cavity){0};
                 if (!build_half_cavities(&dt, va, vb, vc, ring, &constrained, &C1, &C2, sc))
-                    PHASE_B_ABORT();
+                    FACET_RECOVERY_ABORT();
                 face_ok = gift_wrap_face(&dt, &C1, &C2, va, vb, vc, sc);
             }
             if (ldt1.head) free_complex(&ldt1); free(l2g1);
@@ -3111,30 +2920,12 @@ static s_scplx cdt_attempt(s_trimesh *working, double TOL,
             if (face_ok) {
                 bool now_conforms = false;
                 if (!facet_conforming(&dt, ring, sc, &now_conforms))
-                    PHASE_B_ABORT();
+                    FACET_RECOVERY_ABORT();
                 if (!now_conforms) {
-                    CDT_DBG("PHASE B: facet fi=%d (%d,%d,%d) still missing "
-                            "after recovery reported success (ok1=%d ok2=%d)\n",
-                            fi, va, vb, vc, ok1, ok2);
                     face_ok = false;
                 }
             }
-            {
-                static int validate = -1;
-                if (validate < 0) validate = getenv("CDT_VALIDATE") ? 1 : 0;
-                if (validate && face_ok) {
-                    int bad = validate_complex(&dt);
-                    if (bad) {
-                        CDT_DBG("VALIDATE: %d adjacency violations after recovering "
-                                "fi=%d (%d,%d,%d) via %s\n",
-                                bad, fi, va, vb, vc,
-                                (ok1 && ok2) ? "commit" : "gift-wrap");
-                        face_ok = false;
-                    }
-                }
-            }
             if (face_ok) {
-                dbg_n_recovered++;
                 /* facet_conforming above just refilled f_cover with the DT
                  * faces that now tile the facet. */
                 for (unsigned ci = 0; ci < sc->f_cover.N; ci++) {
@@ -3142,10 +2933,7 @@ static s_scplx cdt_attempt(s_trimesh *working, double TOL,
                     mark_constrained_face(&constrained, t[0], t[1], t[2]);
                 }
             } else {
-                CDT_DBG("PHASE B ABORT: fi=%d (va,vb,vc)=(%d,%d,%d) ok1=%d ok2=%d "
-                        "(%d faces surgically recovered before this)\n",
-                        fi, va, vb, vc, ok1, ok2, dbg_n_recovered);
-                PHASE_B_ABORT();
+                FACET_RECOVERY_ABORT();
             }
 
             half_cavity_free(&C1);
@@ -3153,9 +2941,9 @@ static s_scplx cdt_attempt(s_trimesh *working, double TOL,
         }
     }
 
-#undef PHASE_B_ABORT
+#undef FACET_RECOVERY_ABORT
 
-    /* Phase C: interior/exterior classification (Step 7) */
+    /* Interior/exterior classification. */
     classify_interior_exterior(&dt, &constrained, sc, keep_exterior);
 
     hash_free(&constrained);
