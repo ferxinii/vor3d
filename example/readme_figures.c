@@ -111,7 +111,7 @@ static void fig_diagram(const char *name, s_vor3d_domain dom, int N_seeds, r3d_v
     s_vdiagram vd = diagram(&seeds, NULL, &dom, NULL, false);
     unsigned *rgb = vor3d_plot_color_vcells(&vd);
     r3d_scene S = {0};
-    vor3d_plot_add_vdiagram(&S, &vd, rgb, &dom);
+    vor3d_plot_add_vdiagram(&S, &vd, rgb, NULL);
     save_png(&S, name, v);
     if (gif) {
         char path[512];
@@ -186,7 +186,7 @@ static void fig_power(void)
         unsigned *rgb = malloc(sizeof(unsigned) * vd[pass].seeds.N);
         for (int i = 0; i < N; i++) if (kept[pass][i] >= 0) rgb[kept[pass][i]] = vor3d_plot_palette(col[i]);
         r3d_scene S = { .maxlen = 0.06 };
-        vor3d_plot_add_vdiagram(&S, &vd[pass], rgb, &d);
+        vor3d_plot_add_vdiagram(&S, &vd[pass], rgb, NULL);
         for (int i = 0; i < N; i++) {
             double r = sqrt(w[i]);
             s_point c = P3(seeds.p[i].x, seeds.p[i].y, H + 0.03);
@@ -333,7 +333,7 @@ static void fig_orphans(void)
             }
         }
         r3d_scene S = {0};
-        vor3d_plot_add_vdiagram(&S, vd, col, &d);
+        vor3d_plot_add_vdiagram(&S, vd, col, NULL);
         save_png(&S, pass ? "orphans_b_merged" : "orphans_a_raw", (r3d_view){ 40, 20, 0.86 });
         r3d_scene_free(&S);
         free(col);
@@ -499,15 +499,6 @@ static void fig_volsph(void)
  * binary), so every 8 neighbouring seeds are exactly cospherical. Inside, every cell must
  * be the cube of side h around its seed. The half y < 0 is drawn: the cut is the plane
  * y = 0, which is made of cell faces. */
-typedef struct { const s_vor3d_domain *dom; double eps; } s_hide_half;
-
-static bool hide_half_face(const void *ctx, s_point fc, s_point n)
-{   /* Hidden iff another drawn cell (inside the domain, y < 0) lies across the face. */
-    const s_hide_half *h = ctx;
-    s_point q = sum_points(fc, scale_point(n, h->eps));
-    return q.y < 0 && vor3d_domain_contains(h->dom, q, 1e-12);
-}
-
 static void fig_grid(void)
 {
     printf("grid\n");
@@ -546,11 +537,10 @@ static void fig_grid(void)
     }
     printf("  %d seeds, %d interior cells, max |volume / h^3 - 1| = %.1e\n", vd.seeds.N, N_in, worst);
     unsigned *rgb = vor3d_plot_color_vcells(&vd);
-    s_hide_half H = { &d, 1e-4 * distance(d.bbox_min, d.bbox_max) };
+    bool *half = malloc(sizeof(bool) * vd.seeds.N);   /* faces between two drawn cells are skipped */
+    for (int c = 0; c < vd.seeds.N; c++) half[c] = vd.seeds.p[c].y < 0;
     r3d_scene S = {0};
-    for (int c = 0; c < vd.seeds.N; c++)
-        if (vd.seeds.p[c].y < 0)
-            vor3d_plot_add_vcell(&S, &vd, c, (r3d_style){ .rgb = rgb[c], .hide = hide_half_face, .hide_ctx = &H });
+    vor3d_plot_add_vdiagram(&S, &vd, rgb, half);
     int *ghost = malloc(sizeof(int) * 3 * d.surface.Nf), Ng = 0;
     for (int f = 0; f < d.surface.Nf; f++) {
         const int *t = d.surface.faces + 3*f;
@@ -562,6 +552,7 @@ static void fig_grid(void)
     save_png(&S, "grid_torus", (r3d_view){ 58, 200, 0.86 });
     r3d_scene_free(&S);
     free(ghost);
+    free(half);
     free(rgb);
     free_vdiagram(&vd);
     free_points(&seeds);

@@ -14,13 +14,24 @@
 typedef struct vcell_surface {
     s_trimesh  mesh;        /* closed, outward-oriented */
     int       *nbr;         /* length mesh.Nf: index (in vd.seeds) of the cell across
-                               each triangle, -1 = domain boundary */
+                               each triangle, -1 = domain boundary (also where a
+                               bisector coincides with a domain face). Exact and
+                               symmetric: i has a triangle labelled j iff j has one
+                               labelled i */
 } s_vcell_surface;
 
-/* A Voronoi cell is represented as an array of convex pieces: 1 piece in a
- * convex domain, >= 1 in a non-convex one, plus its boundary surface. An EMPTY
- * cell (seed outside the domain whose cell misses it, or a weighted seed
- * dominated everywhere in the domain) keeps its slot with N_pieces = 0,
+/* A Voronoi cell: convex pieces that tile it, plus its boundary surface. Both
+ * come from the cell's exact face lattice, and the struct is the same for both
+ * kernels; only the counts differ:
+ *   convex domain: exactly 1 piece and 1 surface component; facets are fanned
+ *     whole.
+ *   non-convex domain: a cell touching the domain boundary gets one piece per
+ *     CDT tet it meets (possibly slivers of volume 0), an interior cell one
+ *     piece; 1 or more surface components; facets of boundary cells are split
+ *     along the CDT, so more triangles.
+ * The two sides of a shared facet need not use the same triangles.
+ * An EMPTY cell (seed outside the domain whose cell misses it, or a weighted
+ * seed dominated everywhere in the domain) keeps its slot with N_pieces = 0,
  * pieces = NULL, volume = 0 and no surface. */
 typedef struct vcell {
     int              seed_id;
@@ -114,7 +125,8 @@ bool vor3d_domain_contains(const s_vor3d_domain *d, s_point p, double tol_bdry);
  *   input seed i in vd.seeds / vd.vcells, or -1 if it has no cell slot
  *   (duplicate seed, or power-redundant weighted seed). Empty cells KEEP their
  *   slot (N_pieces = 0, volume = 0). On failure every entry is -1.
- * Every non-empty cell gets its boundary surface(s) (vcell.surface).
+ * Every non-empty cell gets its convex pieces and its boundary surface(s) with
+ * per-triangle neighbour labels (s_vcell above).
  * merge_orphans (non-convex only; convex cells are always connected):
  *   reassign each disconnected cell component ("orphan", cut off across a
  *   concavity) to a neighbouring seed so every seed owns one connected region

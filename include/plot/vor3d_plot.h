@@ -6,7 +6,7 @@
  *
  * API
  *   One call:
- *     vor3d_plot_vdiagram(vd, dom, path, view, size)   PNG of every cell; neighbours differ in colour
+ *     vor3d_plot_vdiagram(vd, path, view, size)        PNG of every cell; neighbours differ in colour
  *     vor3d_plot_vcell(vd, i, dom, path, view, size)   PNG of cell i inside the transparent domain
  *   Scenes:
  *     r3d_scene S = {0};                               empty scene
@@ -14,8 +14,9 @@
  *     r3d_add_sphere(&S, c, r, rgb)                    small lit sphere
  *     r3d_add_tube(&S, a, b, r, rgb)                   thin tube from a to b
  *     r3d_add_ring(&S, c, r0, r1, rgb)                 flat horizontal annulus (r0 = 0: disc)
- *     vor3d_plot_add_vcell(&S, vd, i, style)
- *     vor3d_plot_add_vdiagram(&S, vd, rgb, dom)        every cell, rgb[i] per cell
+ *     vor3d_plot_add_vcell(&S, vd, i, style)           cell i's surface (both routes)
+ *     vor3d_plot_add_vdiagram(&S, vd, rgb, draw)       cells with draw[i] (NULL = all), rgb[i] per cell;
+ *                                                      faces between two drawn cells skipped (vcell nbr)
  *     vor3d_plot_add_trimesh(&S, mesh, style)          e.g. dom.surface, alpha shape as.surface
  *     vor3d_plot_add_convh(&S, convh, style)
  *     vor3d_plot_add_points(&S, pts, r, rgb)           a sphere of radius r per point
@@ -49,7 +50,7 @@
  *     unsigned *rgb = vor3d_plot_color_vcells(&vd);
  *     rgb[7] = 0xE15759;                               highlight cell 7 in red
  *     r3d_scene S = {0};
- *     vor3d_plot_add_vdiagram(&S, &vd, rgb, &dom);
+ *     vor3d_plot_add_vdiagram(&S, &vd, rgb, NULL);
  *     r3d_png(&S, "vd.png", (r3d_view){ 60, 30, 0.86 }, 1000);
  *     r3d_scene_free(&S);
  *     free(rgb);
@@ -686,42 +687,45 @@ static inline void vor3d_plot_add_alpha_complex(r3d_scene *S, const s_alpha_comp
     free(tri); free(n_tets); free(e_used); free(v_used);
 }
 
-/* Cell i: its surface components if built, else its convex pieces. */
-static inline void vor3d_plot_add_vcell(r3d_scene *S, const s_vdiagram *vd, int i, r3d_style st)
+/* Internal: the surface of cell i; with skip_shared, triangles whose neighbour
+ * cell nbr is drawn too (draw == NULL or draw[nbr]) are left out. */
+static inline void vor3d_plot__add_cell(r3d_scene *S, const s_vdiagram *vd, int i, r3d_style st,
+                                        bool skip_shared, const bool *draw)
 {
     const s_vcell *c = &vd->vcells[i];
-    if (!vd->is_convex && c->N_surface > 0)
-        for (int k = 0; k < c->N_surface; k++) vor3d_plot_add_trimesh(S, &c->surface[k].mesh, st);
-    else
-        for (int p = 0; p < c->N_pieces; p++) vor3d_plot_add_convh(S, &c->pieces[p], st);
+    for (int k = 0; k < c->N_surface; k++) {
+        const s_trimesh *M = &c->surface[k].mesh;
+        const int *nbr = c->surface[k].nbr;
+        if (!skip_shared || !nbr) { vor3d_plot_add_trimesh(S, M, st); continue; }
+        int *tri = malloc(sizeof(int) * 3 * (M->Nf > 0 ? M->Nf : 1)), n = 0;
+        for (int f = 0; f < M->Nf; f++)
+            if (nbr[f] < 0 || (draw && !draw[nbr[f]])) memcpy(tri + 3*n++, M->faces + 3*f, 3 * sizeof(int));
+        r3d_add_mesh(S, M->points.p, M->points.N, tri, n, st);
+        free(tri);
+    }
 }
 
-/* Internal: a cell face is hidden if a point just outside it is still in the domain
- * (then another cell is drawn on its other side). */
-typedef struct vor3d_plot__hide { const s_vor3d_domain *dom; double eps; } vor3d_plot__hide;
-
-static inline bool vor3d_plot__hide_inner_face(const void *ctx, s_point fc, s_point n)
+/* Cell i: every triangle of its surface components (same on both routes). */
+static inline void vor3d_plot_add_vcell(r3d_scene *S, const s_vdiagram *vd, int i, r3d_style st)
 {
-    const vor3d_plot__hide *h = ctx;
-    return vor3d_domain_contains(h->dom, sum_points(fc, scale_point(n, h->eps)), 1e-12);
+    vor3d_plot__add_cell(S, vd, i, st, false, NULL);
 }
 
-/* Every cell, rgb[i] per cell; faces between two cells are skipped (always hidden). */
+/* The cells with draw[i] (draw == NULL: every cell), rgb[i] per cell. Faces
+ * between two drawn cells are skipped (hidden anyway); faces on the domain
+ * boundary and faces towards undrawn cells are kept. */
 static inline void vor3d_plot_add_vdiagram(r3d_scene *S, const s_vdiagram *vd, const unsigned *rgb,
-                                          const s_vor3d_domain *dom)
+                                          const bool *draw)
 {
-    vor3d_plot__hide H = { dom, 1e-4 * distance(dom->bbox_min, dom->bbox_max) };
     for (int i = 0; i < vd->seeds.N; i++)
-        vor3d_plot_add_vcell(S, vd, i, (r3d_style){ .rgb = rgb[i], .hide = vor3d_plot__hide_inner_face,
-                                                    .hide_ctx = &H });
+        if (!draw || draw[i]) vor3d_plot__add_cell(S, vd, i, (r3d_style){ .rgb = rgb[i] }, true, draw);
 }
 
-static inline void vor3d_plot_vdiagram(const s_vdiagram *vd, const s_vor3d_domain *dom,
-                                      const char *path, r3d_view v, int size)
+static inline void vor3d_plot_vdiagram(const s_vdiagram *vd, const char *path, r3d_view v, int size)
 {
     unsigned *rgb = vor3d_plot_color_vcells(vd);
     r3d_scene S = {0};
-    vor3d_plot_add_vdiagram(&S, vd, rgb, dom);
+    vor3d_plot_add_vdiagram(&S, vd, rgb, NULL);
     r3d_png(&S, path, v, size);
     r3d_scene_free(&S);
     free(rgb);

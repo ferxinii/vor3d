@@ -45,7 +45,7 @@ int main(void)
     s_vdiagram vd = vor3d_diagram(&seeds, NULL, &cube, &opts, NULL, false);
     if (!vdiagram_is_valid(&vd)) { fprintf(stderr, "voronoi failed\n"); return 1; }
     report("voronoi", &vd);
-    vor3d_plot_vdiagram(&vd, &cube, "voronoi.png", (r3d_view){ 60, 30, 0 }, 1000);
+    vor3d_plot_vdiagram(&vd, "voronoi.png", (r3d_view){ 60, 30, 0 }, 1000);
     free_vdiagram(&vd);
 
     /* 2. Power diagram: cell i is { x : |x-p_i|^2 - w_i is smallest }.
@@ -57,7 +57,7 @@ int main(void)
     vd = vor3d_diagram(&seeds, w, &cube, &opts, kept, false);
     if (!vdiagram_is_valid(&vd)) { fprintf(stderr, "power failed\n"); return 1; }
     report("power", &vd);
-    vor3d_plot_vdiagram(&vd, &cube, "power.png", (r3d_view){ 60, 30, 0 }, 1000);
+    vor3d_plot_vdiagram(&vd, "power.png", (r3d_view){ 60, 30, 0 }, 1000);
     free_vdiagram(&vd);
     free_vor3d_domain(&cube);
 
@@ -78,7 +78,7 @@ int main(void)
     vd = vor3d_diagram(&inside, NULL, &torus, &opts, NULL, true);
     if (!vdiagram_is_valid(&vd)) { fprintf(stderr, "nonconvex failed\n"); return 1; }
     report("nonconvex", &vd);
-    vor3d_plot_vdiagram(&vd, &torus, "nonconvex.png", (r3d_view){ 60, 30, 0 }, 1000);
+    vor3d_plot_vdiagram(&vd, "nonconvex.png", (r3d_view){ 60, 30, 0 }, 1000);
     free_vdiagram(&vd);
     free_vor3d_domain(&torus);
     return 0;
