@@ -1,0 +1,86 @@
+/* Internals of vdiagram_from_seeds: the seed DT and Voronoi structure both clip
+ * routes share (seed_dt.c), and the two clip routes (clip_convex.c, clip_cdt.c). */
+#ifndef VOR3D_CLIP_H
+#define VOR3D_CLIP_H
+
+#include <stdint.h>
+#include <stdbool.h>
+#include "points.h"
+#include "convh.h"
+#include "vor3d.h"
+#include "scplx.h"
+#include "surf_vkey.h"
+
+
+/* Cell adjacency (Delaunay dual):
+ * cell i and cell j are adjacent iff {i,j} is a Delaunay edge in the seed DT,
+ * i.e. they share a Voronoi face F_ij. CSR layout: cell i's neighbors are
+ * neighbor[offset[i] .. offset[i+1]-1]. Real seeds occupy DT vertex ids
+ * 0..N-1; auxiliary points (id >= N) are dropped since they are not real
+ * Voronoi cells. */
+typedef struct cell_adjacency {
+    int N;
+    int *offset;    /* size N+1 */
+    int *neighbor;  /* size offset[N] */
+    /* Voronoi duals per cell, precomputed together with the adjacency so each
+     * seed's incident-cell star is walked once (not again per cell in the clip).
+     * CSR: cell i's data is vtx[3*vtx_off[i] ..], edge[4*edge_off[i] ..]. */
+    int *vtx_off;   /* size N+1 */
+    int *vtx;       /* 3 * vtx_off[N] ints: Voronoi-vertex seed triples */
+    int *edge_off;  /* size N+1 */
+    int *edge;      /* 4 * edge_off[N] ints: {a, b, apex1, apex2} per Voronoi edge */
+} s_cell_adjacency;
+
+/* qsort comparator: int rows ordered by (x[0], x[1]). */
+static inline int cmp_edge_ab(const void *a, const void *b)
+{
+    const int *x = a, *y = b;
+    if (x[0] != y[0]) return (x[0] > y[0]) - (x[0] < y[0]);
+    return (x[1] > y[1]) - (x[1] < y[1]);
+}
+
+/* seed_dt.c */
+/* Seed DT: the seeds plus 8 far auxiliary points; real seeds packed first (*out_N). */
+int build_seed_dt(const s_points *seeds, const double *weights,
+                  s_point mn, s_point mx, double TOL, const s_vor3d_opts *opts,
+                  int *out_kept_idx, s_scplx *out_dt, int *out_N);
+int build_cell_adjacency(s_scplx *dt, int N, s_cell_adjacency *adj);   /* 1 OK, 0 no memory */
+void free_cell_adjacency(s_cell_adjacency *adj);
+int cell_adjacency_is_symmetric(const s_cell_adjacency *adj);
+/* Nearest real seed to p (power distance if weighted): float walk + greedy descent. */
+int nearest_seed(s_scplx *seed_dt, const s_points *rs, const double *seed_weights,
+                 const s_cell_adjacency *adj, int N, s_point p);
+/* Exact owner cell of every point of qpts, tie[v] = 1 if v lies on a bisector. */
+int compute_vertex_owners(const s_points *qpts, const s_points *rs,
+                          s_scplx *seed_dt, const s_cell_adjacency *adj,
+                          int N, int **out_owner, char **out_tie);
+/* degen[v] = 1 iff seed v is in a >= 5-cospherical Delaunay cell; NULL on no memory. */
+uint8_t *seed_degenerate_flags(const s_scplx *dt, const s_points *seeds,
+                               const double *w, int N);
+/* pow_s(X) - pow_t(X), float. */
+double power_diff(s_point X, s_point s, s_point t, double ws, double wt);
+/* Exact order of the crossings of bisectors s/tj and s/tk along segment AB. */
+int cmp_crossings(s_point A, s_point B, s_point s, s_point tj, s_point tk,
+                  double ws, double wtj, double wtk);
+/* Add to lb the partners of the Voronoi vertex dual to DT tet {s,j1,j2,j3}. */
+void vlabel_add_sphere_cluster(s_vlabel *lb, int s, int j1, int j2, int j3,
+                               const s_points *seeds, const double *seed_weights,
+                               const int *nbr, int NB);
+/* Smallest affinely independent 4-subset of the sorted E; 0 if E is coplanar. */
+int seed_indep4(const int32_t *E, int ne, const s_points *seeds, int32_t k4[4]);
+/* Cocircular cluster of the Voronoi edge dual to DT triangle {cell_seed,j1,j2}. */
+int canonical_edge_cluster(int cell_seed, int j1, int j2,
+                           const s_points *seeds, const double *seed_weights,
+                           const int *nbr, int NB,
+                           int32_t out[SV_NBIS], int *ndrop);
+
+/* Clip routes: fill vcells[0..N-1]; 1 OK, 0 failure. */
+int clip_convex_domain(const s_convh *hull, s_point center, const s_points *real_seeds,
+                       s_scplx *seed_dt, const s_cell_adjacency *adj,
+                       s_vcell *vcells);
+int clip_cdt_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
+                    s_scplx *seed_dt, const s_cell_adjacency *adj,
+                    bool merge_strays,
+                    s_vcell *vcells);
+
+#endif

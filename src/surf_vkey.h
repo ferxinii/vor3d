@@ -26,7 +26,7 @@
 #include "hlibs/dynarray.h"
 #include "hlibs/hash.h"
 #include "hlibs/UF.h"
-#include "gtests.h"     /* test_insphere, test_orthosphere (ncvx.c key clusters) */
+#include "gtests.h"     /* test_insphere, test_orthosphere (seed_dt.c, clip_cdt.c key clusters) */
 
 /* ---- key type ---------------------------------------------------------- */
 
@@ -46,7 +46,7 @@ typedef struct vkey {
  * bis[k] = partner seed id of a bisector {s, bis[k]} the vertex lies on (-1 unused). */
 #define SV_NBIS 12
 typedef struct vlabel {
-    s_vkey  key;                 /* canonical identity (inc_key in ncvx.c) */
+    s_vkey  key;                 /* canonical identity (inc_key in clip_cdt.c) */
     uint8_t fmask;
     uint8_t ovf;                 /* partners dropped because bis[] was full (saturating);
                                     > 0 => incidence incomplete, key may not weld */
@@ -196,7 +196,7 @@ static inline void vlabel_add_ovf(s_vlabel *dst, int n)
 }
 
 /* Full list: the partner is dropped and counted in ovf (the caller reports it,
- * with context -- ncvx.c inc_finish). */
+ * with context -- clip_cdt.c inc_finish). */
 static inline void vlabel_add_bis(s_vlabel *dst, int t)
 {
     if (t < 0) return;

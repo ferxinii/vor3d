@@ -1,7 +1,7 @@
 /* Exact face lattice of one clip piece (Voronoi cell s ^ CDT tet) from the exact
  * incidence of its candidate vertices (s_vlabel fmask + bis), no hull and no
  * tolerance. Theory (any convex polytope, degenerate or not; I(v) = planes tight
- * at v, complete by construction, see inc_ctx in ncvx.c):
+ * at v, complete by construction, see inc_ctx in clip_cdt.c):
  *   - every candidate is a vertex; u == v iff I(u) == I(v);
  *   - u != v span an edge iff I(u) & I(v) holds two different plane classes;
  *   - plane c is a facet iff its vertices share no second class;

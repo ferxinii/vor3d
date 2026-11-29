@@ -17,7 +17,7 @@ endif()
 if (NOT TARGET geometry)
     # Optional parts of geometry that vor3d needs:
     #  TESTS_POWER    test_orthosphere/test_orthosphere_w (dt.c, acplx.c)
-    #  LP             lp2_*/lp3_* LP feasibility, lp.h (vor3d.c, ncvx.c)
+    #  LP             lp2_*/lp3_* LP feasibility, lp.h (seed_dt.c, clip_*.c)
     #  TESTS_IMPLICIT itest_* exact implicit predicates (dt.c, cdt.c)
     set(GEOMETRY_COMPILE_TESTS_POWER ON CACHE BOOL "" FORCE)
     set(GEOMETRY_COMPILE_LP ON CACHE BOOL "" FORCE)
@@ -32,8 +32,9 @@ add_library(vor3d STATIC
     src/scplx.c
     src/acplx.c
     src/ashape.c
-    src/vdiagram.c
-    src/ncvx.c
+    src/seed_dt.c
+    src/clip_convex.c
+    src/clip_cdt.c
     src/piece_comb.c
     src/medax.c
     src/volsph.c
