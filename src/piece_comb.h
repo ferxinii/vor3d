@@ -41,6 +41,9 @@ typedef struct {
     s_point s;                     /* cell seed */
     const s_points *seeds;
     int coinc[4];                  /* bisector partner containing tet face f, -1 none */
+    const s_point *dom_tri;        /* convex route: 3 points per domain plane class (codes
+                                      -1-c, classes in s_vlabel.cdt); NULL: tet faces */
+    s_point W;                     /* convex route: a point strictly inside the domain */
 } s_pc_geom;
 
 typedef struct {
@@ -90,7 +93,8 @@ static inline void pcomb_free(s_pcomb *P)
     memset(P, 0, sizeof(*P));
 }
 
-/* Sign of det(N_a, N_b, N_c) for plane class codes a, b, c (exact). */
+/* Sign of det(N_a, N_b, N_c) for plane class codes a, b, c (exact); 2 = not
+ * evaluable (convex route, >= 2 domain planes). */
 static inline int pc_ndet(const s_pc_geom *G, int a, int b, int c)
 {
     int code[3] = { a, b, c }, sgn = 1;
@@ -106,9 +110,12 @@ static inline int pc_ndet(const s_pc_geom *G, int a, int b, int c)
         return sgn * orient3d_dd(t1.x,t1.y,t1.z, s.x,s.y,s.z, t2.x,t2.y,t2.z, s.x,s.y,s.z,
                                  t3.x,t3.y,t3.z, s.x,s.y,s.z);
     }
+    if (G->dom_tri && nT >= 2) return 2;
     if (nT == 1) {   /* N_i ~ -n sign(n.(P_i-A)), n = (Q-A)x(R-A): -D_TSS * orient */
-        int i = -1 - code[0], fv[3]; lp3_face_idx(i, fv);
-        s_point A = P[fv[0]], Q = P[fv[1]], R = P[fv[2]], W = P[i];
+        int i = -1 - code[0], fv[3] = { 0, 1, 2 };
+        if (!G->dom_tri) lp3_face_idx(i, fv);
+        const s_point *T = G->dom_tri ? G->dom_tri + 3 * i : P;
+        s_point A = T[fv[0]], Q = T[fv[1]], R = T[fv[2]], W = G->dom_tri ? G->W : P[i];
         s_point t1 = G->seeds->p[code[1]], t2 = G->seeds->p[code[2]];
         int d = lp3_D_TSS(A.x,A.y,A.z, Q.x,Q.y,Q.z, R.x,R.y,R.z, s.x,s.y,s.z,
                           t1.x,t1.y,t1.z, t2.x,t2.y,t2.z);
@@ -149,6 +156,7 @@ static inline int pc_classes(const s_vlabel *L, const s_pc_geom *G, int *out)
 {
     int n = 0;
     for (int f = 0; f < 4; f++) if (L->fmask & (1u << f)) out[n++] = pc_face_code(G, f);
+    if (G->dom_tri) for (int k = 0; k < 3; k++) if (L->cdt[k] >= 0) out[n++] = -1 - L->cdt[k];
     for (int k = 0; k < SV_NBIS; k++) if (L->bis[k] >= 0) out[n++] = L->bis[k];
     qsort(out, (size_t)n, sizeof(int), pc_cmp_int);
     int m = 0;
@@ -325,10 +333,12 @@ static int pcomb_build(const s_point *pts, const s_vlabel *labels, int n,
             }
             if (c2 == 0x7fffffff || a == 0x7fffffff) PC_FAIL(PC_BAD, "edge without c'/a");
             int d = pc_ndet(G, a, c, c2);
+            if (d == 2) continue;
             if (!d) PC_FAIL(PC_BAD, "zero normal determinant");
             global = d < 0 ? 0 : 1;                /* 1: whole orientation must flip */
         }
     }
+    if (global < 0) PC_FAIL(PC_BAD, "no evaluable orientation sign");
     for (int f = 0; f < nf; f++) {                 /* apply: reverse, keep min key first */
         if (!(flip[f] ^ global)) continue;
         int o = P->foff[f], k = P->foff[f+1] - o;

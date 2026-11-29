@@ -30,7 +30,8 @@
 
 /* ---- key type ---------------------------------------------------------- */
 
-typedef enum { VK_TV = 0, VK_VB, VK_VV, VK_EF, VK_EE } e_vkind;
+typedef enum { VK_TV = 0, VK_VB, VK_VV, VK_EF, VK_EE,
+               VK_DV, VK_DE, VK_DF } e_vkind;   /* D*: convex route, domain plane classes */
 
 /* Fixed-size POD, no padding (7 x int32 = 28 bytes): safe to memcmp / hash by
  * bytes.  Unused fields are -1.  Fields are canonicalised (sorted) so equal
