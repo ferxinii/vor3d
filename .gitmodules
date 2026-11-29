@@ -1,4 +1,4 @@
 [submodule "external/geometry"]
 	path = external/geometry
-	url = git@github.com:ferxinii/geometry.git
+	url = https://github.com/ferxinii/geometry.git
     branch = main

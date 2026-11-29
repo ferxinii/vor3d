@@ -1,43 +1,299 @@
-# Voronoi 3D
-This code allows the construction of bounded 3D Voronoi diagrams inside an arbitrary polytope. 
+# vor3d
 
-Given a set of seeds, the code first constructs the corresponding Delaunay triangulation using an iterative insertion flipping algorithm. Next, the dual Voronoi diagram is extracted. It is implemented in such a way that the Voronoi diagram is automatically bounded inside a specified polytope.
-
-
-<p align="center">
-<img src="./example/git_figures/sph_v1.png" alt="Example sphere 1" width="400" height="auto" />
-<img src="./example/git_figures/sph_v3.png" alt="Example sphere 2" width="400" height="auto">
-</p>
-<p align="center">
-<img src="./example/git_figures/cube_v1.png" alt="Example cube 1" width="400" height="auto" />
-<img src="./example/git_figures/cube_v4.png" alt="Example cube 2" width="400" height="auto">
-</p>
-
-
-## Complex example
-In the following example, we see how the code has been used to generate secondary pulmonary lobules inside a lung geometry.
+A light-weight C library for **exact bounded 3D Voronoi and power (Laguerre) diagrams**, in
+convex and non-convex domains. Every combinatorial decision is an exact geometric predicate, so
+the cells tile the domain without gaps or overlaps, whatever the input. Around this core it also
+provides Delaunay / regular triangulations, constrained tetrahedralizations, alpha shapes,
+medial axes and the volume of a union of balls.
 
 <p align="center">
-<img src="./example/git_figures/R_v2.png" alt="Example right lung" width="400" height="auto" />
-<img src="./example/git_figures/L_v4.png" alt="Example left lung" width="400" height="auto">
+<img src="docs/img/torus.gif" alt="Voronoi diagram of 110 random seeds in a torus, spinning" width="480">
 </p>
 
-## Usage
-An example of how to use this is found in *example/*.
+<p align="center">
+<img src="docs/img/cube.png" alt="Voronoi diagram in a cube" width="260">
+<img src="docs/img/sphere.png" alt="Voronoi diagram in a sphere" width="260">
+<img src="docs/img/torus.png" alt="Voronoi diagram in a torus" width="260">
+<br>
+<img src="docs/img/cross.png" alt="Voronoi diagram in a 3D cross" width="260">
+<img src="docs/img/trefoil.png" alt="Voronoi diagram in a trefoil knot" width="260">
+<img src="docs/img/hollow_sphere.png" alt="Voronoi diagram in a hollow half sphere" width="260">
+</p>
 
-From *example/*, compile using:
+Random seeds in six domains (70 to 110 cells each). In all of them the cell volumes add up to the
+domain volume to within 1.5e-14 (relative).
+
+## Exact
+
+- **Exact predicates, no tolerances.** Orientation, insphere, power and constrained-Delaunay
+  tests use floating-point filters with an exact fallback (Bartels, Fisikopoulos and Weiser's
+  filters; Attene's indirect predicates for points created during the constrained
+  tetrahedralization). Ties are broken by symbolic perturbation. There is no epsilon to tune;
+  `tol_dup` (merge nearly-duplicate points) defaults to exact duplicates only.
+  Coordinates and volumes are ordinary `double`s.
+- **The cells tile the domain.** `vd.vol_rel_err = 1 - (sum of cell volumes) / (domain volume)`
+  stays at rounding level: at most 2.2e-14 for up to 100,000 random seeds in each of the six
+  gallery domains (see [Performance](#performance)), and no cell is ever lost.
+- **Degenerate input works.** Grid-aligned seeds are the classic failure case (every 5 seeds are
+  cospherical, many cell faces lie exactly in the domain boundary). Below, 1696 seeds on an
+  exact grid with spacing *h* = 1/8 fill a torus: each of the 536 interior cells is **exactly**
+  *h*³ (largest deviation 0.0), and every cell has a closed boundary surface.
+
+  <p align="center"><img src="docs/img/grid_torus.png" alt="Voronoi cells of grid seeds in a torus, cut in half" width="420"></p>
+- **Scale-invariant.** The same scenes at scales 2⁻²⁰ to 2²⁰ give identical combinatorics and
+  identical relative geometry (maximum relative deviation exactly 0) for diagrams, constrained
+  tetrahedralizations, Delaunay triangulations, alpha shapes / complexes, medial axes and union
+  of balls (`tests/scale_invariance.c`). Cell vertices are computed relative to their seed, so
+  translating a scene far from the origin costs no more than the coordinates themselves lose.
+
+## Light-weight
+
+- Plain C, ~16k lines (plus ~6.5k in the `external/geometry` submodule). The only other code
+  is the vendored, header-heavy C++ predicate libraries, which is why a C++ compiler is needed.
+- No system dependencies beyond libc / libm / the C++ runtime. Built as a static library with
+  CMake.
+- Plotting is optional and header-only (`include/plot/vor3d_plot.h`): nothing is compiled unless
+  you include it, and it only needs gnuplot at run time.
+
+## Features
+
+### Voronoi and power diagrams
+
+Pass `weights = NULL` for a Voronoi diagram, or one weight per seed for a power (Laguerre)
+diagram, where a point belongs to the seed minimizing |x - p|² - w. Seeds can have empty cells
+or be dominated entirely; both are reported, not dropped silently.
+
+<p align="center">
+<img src="docs/img/power_a_voronoi.png" alt="Voronoi diagram of 40 seeds in a thin slab" width="360">
+<img src="docs/img/power_b_laguerre.png" alt="Power diagram of the same seeds, circles of radius sqrt(w)" width="360">
+</p>
+
+Same 40 seeds in a thin slab: Voronoi (left) and power diagram (right; circle radius = √w).
+
+### Convex and non-convex domains
+
+Any closed, outward-oriented triangle mesh is a valid domain, as is the convex hull of a point
+set. You do not choose a method: building the domain tests convexity exactly and the library
+picks the clip kernel by itself.
+
+- **Convex domains** take the fast path: each cell is clipped directly against the domain's
+  faces, with no tetrahedralization. In the [benchmark](#performance), the sphere is 2x faster
+  than the flat-faced, non-convex cross and 17-110x faster than the curved non-convex domains
+  (torus, trefoil, hollow sphere).
+- **Non-convex domains** are tetrahedralized when the domain is built (an exact constrained
+  Delaunay tetrahedralization after Diazzi et al. 2023, also available on its own as
+  `tetrahedralize_trimesh`), and cells are clipped against those tets.
+
+Either way the domain is built once (`vor3d_domain_from_*`) and can be passed to any number of
+`vor3d_diagram` calls; the diagram never copies or modifies it, and the tetrahedralization is
+not repeated.
+
+<p align="center"><img src="docs/img/cdt_torus.png" alt="Constrained Delaunay tetrahedralization of a torus, cut in half" width="420"></p>
+
+### Orphan merging
+
+In a non-convex domain, a seed's Voronoi cell can be cut into several pieces by a concavity: the
+far pieces ("orphans") are closer to the seed in straight-line distance but not reachable inside
+the domain. With `merge_orphans = true` each orphan is handed to a neighbouring cell, so every
+seed owns exactly one connected region.
+
+<p align="center">
+<img src="docs/img/orphans_a_raw.png" alt="U-shaped domain: a cell split across the gap" width="360">
+<img src="docs/img/orphans_b_merged.png" alt="The same diagram after merging orphans" width="360">
+</p>
+
+### Per-cell output
+
+Each cell (`s_vcell` in `include/vor3d.h`) comes with its volume, convex pieces that tile it,
+and its closed boundary surface, where every triangle records the cell on the other side (`-1` on
+the domain boundary). All of it is read from the cell's exact face lattice, so adjacency is
+symmetric and consistent between neighbours. The diagram also has the cell adjacency graph.
+
+### Medial axis
+
+`medax_from_trimesh` (`include/medax.h`) samples the inner medial axis of a closed mesh
+(Dey and Zhao 2004), with the radius of each medial ball and, optionally, the medial graph.
+
+<p align="center"><img src="docs/img/medial_axis.png" alt="Medial axis of an L-shaped solid, coloured by ball radius" width="420"></p>
+
+### Alpha shapes and alpha complexes
+
+`alpha_shape_3d` reconstructs a closed, edge-manifold surface from a (weighted) point cloud;
+`alpha_complex_3d` returns the full alpha complex (Edelsbrunner and Mücke 1994), using exact power
+predicates. Passing `alpha = NAN` picks the smallest alpha that keeps every point.
+
+<p align="center">
+<img src="docs/img/ashape_a_points.png" alt="6000 random points in a trefoil knot" width="360">
+<img src="docs/img/ashape_b_surface.png" alt="Their alpha shape" width="360">
+</p>
+<p align="center"><img src="docs/img/alpha_filtration.gif" alt="Alpha complex of points in a torus as alpha grows" width="420"></p>
+
+### Union of balls
+
+`volume_union_spheres` (`include/volsph.h`) computes the volume of a union of balls from its
+weighted alpha complex (Edelsbrunner 1995), and optionally the contribution of each ball, i.e.
+the volume of the union inside the ball's power cell (Mach and Koehl 2011). The contributions add
+up to the union volume.
+
+<p align="center">
+<img src="docs/img/volsph_a_union.png" alt="Union of 28 balls" width="360">
+<img src="docs/img/volsph_b_exploded.png" alt="The union split into per-ball power-cell pieces, exploded" width="360">
+</p>
+
+## Performance
+
+Voronoi diagrams of N uniformly random seeds in the six gallery domains (`bench/readme_bench.c`,
+run with `bench/readme_bench.sh`). Seeds are drawn in the bounding box and rejected until
+exactly N lie inside the domain, so every diagram has exactly N cells. Time is the CPU time of `vor3d_diagram` alone (the domain is
+built once beforehand), on one core of an Apple M2 Pro, default build (`-O3`, LTO, asserts on),
+every cell with its pieces, surface and neighbours, no orphan merging.
+
+<p align="center">
+<img src="docs/img/perf_time.png" alt="CPU time against number of cells, log-log" width="420">
+<img src="docs/img/perf_error.png" alt="Relative volume error against number of cells, log-log" width="420">
+</p>
+
+| CPU time (s) | 1k | 3k | 10k | 30k | 100k |
+|---|---|---|---|---|---|
+| cube | 0.06 | 0.12 | 0.39 | 1.22 | 4.52 |
+| sphere | 0.12 | 0.29 | 0.81 | 2.11 | 6.60 |
+| torus | 7.17 | 12.08 | 23.54 | 47.66 | 112.48 |
+| cross | 0.21 | 0.53 | 1.55 | 4.16 | 13.32 |
+| trefoil | 7.89 | 15.73 | 35.84 | 76.48 | 181.65 |
+| hollow sphere | 12.97 | 20.37 | 36.67 | 68.64 | 150.56 |
+
+| \|vol_rel_err\| | 1k | 3k | 10k | 30k | 100k |
+|---|---|---|---|---|---|
+| cube | 1e-16 | 4e-16 | 1e-15 | 2e-15 | 2e-14 |
+| sphere | 1e-15 | 2e-15 | 4e-15 | 2e-16 | 4e-15 |
+| torus | 1e-16 | 1e-15 | 4e-16 | 7e-15 | 2e-14 |
+| cross | 7e-16 | 4e-16 | 3e-16 | 5e-15 | 4e-15 |
+| trefoil | 2e-15 | 2e-15 | 5e-15 | 1e-15 | 1e-16 |
+| hollow sphere | 1e-14 | 1e-14 | 1e-14 | 2e-14 | 4e-15 |
+
+Convex domains (cube, sphere) scale linearly. Non-convex domains bounded by a fine, curved mesh
+(torus, trefoil, hollow sphere) carry a fixed cost of several seconds already at 1k seeds, so
+they are much slower at small N; the flat-faced cross is close to the convex case.
+
+## Build
+
+```sh
+git clone --recursive https://github.com/ferxinii/vor3d.git
+cd vor3d
+cmake -B build
+cmake --build build -j
 ```
-cmake -S . -b build
-cmake --build build
+
+Requires CMake >= 3.20 and a C and a C++ compiler (the exact predicates are C++ templates). The
+default build is `-O3` with link-time optimization; asserts stay enabled on purpose.
+
+To use it from your own CMake project:
+
+```cmake
+add_subdirectory(vor3d)
+target_link_libraries(my_app PRIVATE vor3d)
 ```
-Then you may run from *example/build/* the *.example* executable.
 
-The high-level interface is in *include/vor3d.h*. Build a domain once (`vor3d_domain_from_trimesh`, `vor3d_domain_from_convh` or `vor3d_domain_from_points`), then call `vor3d_diagram` with an array of seeds (and optional weights for a power/Laguerre diagram). The library detects whether the domain is convex and picks the clip kernel itself: convex domains use a fast direct clip, non-convex ones a constrained tetrahedralization of the interior. The output is the `s_vdiagram` structure, also in *include/vor3d.h*. Seeds are not filtered by position; use `vor3d_domain_contains` to keep only interior seeds.
+Examples (`example/`) and tests (`tests/`, CTest, `-DVOR3D_BUILD_TESTS=ON`) build separately.
 
-The Delaunay / regular triangulation of a point set (`delaunay_3d`) and the constrained tetrahedralization of a closed mesh's interior (`tetrahedralize_trimesh`) are in *include/delaunay.h*; both return an `s_tetmesh` (flat tets, per-face neighbours, positively oriented).
+## Quick start
+
+100 random seeds in a torus (`example/meshes/torus.obj`):
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include "vor3d.h"
+
+int main(void)
+{
+    /* Domain: closed, outward-oriented triangle mesh (convex or not). */
+    s_trimesh mesh = trimesh_from_obj("torus.obj");
+    s_vor3d_domain dom = vor3d_domain_from_trimesh(&mesh, NULL, 0);
+
+    /* 100 random seeds inside the domain. */
+    s_points seeds = { 0, malloc(100 * sizeof(s_point)) };
+    while (seeds.N < 100) {
+        s_point p = dom.bbox_min;
+        for (int k = 0; k < 3; k++)
+            p.coords[k] += (dom.bbox_max.coords[k] - dom.bbox_min.coords[k]) * rand() / RAND_MAX;
+        if (vor3d_domain_contains(&dom, p, 0)) seeds.p[seeds.N++] = p;
+    }
+
+    /* Voronoi diagram clipped to the domain (weights = NULL; pass w[] for a power diagram);
+       true = merge orphans: each seed owns one connected region. */
+    s_vdiagram vd = vor3d_diagram(&seeds, NULL, &dom, NULL, NULL, true);
+    for (int i = 0; i < vd.seeds.N; i++)
+        printf("cell %d: volume %g\n", i, vd.vcells[i].volume);
+    printf("domain %g, relative error %.1e\n", vd.domain_volume, vd.vol_rel_err);
+
+    free_vdiagram(&vd); free_points(&seeds); free_vor3d_domain(&dom); free_trimesh(&mesh);
+}
+```
+
+Convex domains can also be built directly from points (`vor3d_domain_from_points`, their convex
+hull) or from an `s_convh` (`vor3d_domain_from_convh`).
+
+## Plotting (optional)
+
+```c
+#include "plot/vor3d_plot.h"
+
+vor3d_plot_vdiagram(&vd, "vd.png", (r3d_view){ 60, 30, 0 }, 800);   /* view angles, fill, pixels */
+```
+
+Needs `gnuplot` in `PATH` (and `ffmpeg` for GIFs). Scenes can be composed from cells, meshes,
+tetrahedralizations, alpha complexes, medial axes and points; see the header comment of
+`include/plot/vor3d_plot.h`. All figures in this README come from `example/readme_figures.c`.
+
+## API overview
+
+| Header | Contents |
+|---|---|
+| `vor3d.h` | Domains (`vor3d_domain_from_trimesh / _points / _convh`, `vor3d_domain_contains`) and diagrams (`vor3d_diagram`, `s_vdiagram`, `s_vcell`, `find_inside_which_vcell`) |
+| `vor3d_opts.h` | Per-call options: duplicate tolerance, optional RNG for point-location walks |
+| `delaunay.h` | Delaunay / regular triangulation (`delaunay_3d`) and constrained tetrahedralization of a closed mesh (`tetrahedralize_trimesh`), as an `s_tetmesh` with tet neighbours |
+| `alpha.h` | `alpha_complex_3d`, `alpha_shape_3d` (weighted or not) |
+| `medax.h` | `medax_from_trimesh`: approximate inner medial axis, ball radii, medial graph |
+| `volsph.h` | `volume_union_spheres` with per-ball contributions; analytic 2- and 3-ball unions and intersections |
+
+Every result owns its memory and has a matching `free_*` function; failures return a zeroed
+result that the matching `*_is_valid` function rejects.
 
 ## Known limitations
-- **Misaligned `double` accesses in the vendored implicit predicates** (`external/geometry/external/implicit_predicates`, Attene's indirect predicates). Its expansion memory pool (`memPool.h`, `MultiPool`) prefixes every block with a 4-byte header and returns the address after it, so `double` arrays taken from the pool start 4 bytes off an 8-byte boundary. This only happens on the slow exact fallback (near-degenerate inputs whose expansions outgrow 32 doubles). Results are unaffected and Apple Silicon / x86-64 handle unaligned `double` loads and stores in hardware, but it is undefined behaviour in C/C++: UBSan reports it (`numerics.hpp`, `expansionObject::Sub_product`), so sanitizer runs need `-fno-sanitize=alignment`, and it could fault on a strict-alignment platform. Fix if ever needed: an 8-byte block header in `memPool.h`.
 
-### References
-Source for the Delaunay algorithm: *Computing the 3D Voronoi Diagram Robustly: An Easy Explanation. Hugo Ledoux.*
+- **Single-threaded.** A diagram is built on one thread, and concurrent calls from several
+  threads are not supported yet.
+- **Input order and speed.** Spatially sorted, degenerate input (a lattice listed in raster
+  order) pushes most predicates to the slow exact stage. Shuffle such input first.
+- **Misaligned `double` accesses in the vendored implicit predicates**
+  (`external/geometry/external/implicit_predicates`, Attene's indirect predicates). Its expansion
+  memory pool (`memPool.h`, `MultiPool`) prefixes every block with a 4-byte header and returns
+  the address after it, so `double` arrays taken from the pool start 4 bytes off an 8-byte
+  boundary. This only happens on the slow exact fallback (near-degenerate inputs whose expansions
+  outgrow 32 doubles). Results are unaffected and Apple Silicon / x86-64 handle unaligned
+  `double` loads and stores in hardware, but it is undefined behaviour in C/C++: UBSan reports it
+  (`numerics.hpp`, `expansionObject::Sub_product`), so sanitizer runs need
+  `-fno-sanitize=alignment`, and it could fault on a strict-alignment platform. Fix if ever
+  needed: an 8-byte block header in `memPool.h`.
+
+## References
+
+- H. Ledoux. Computing the 3D Voronoi diagram robustly: an easy explanation. *ISVD 2007*.
+- L. Diazzi, D. Panozzo, A. Vaxman, M. Attene. Constrained Delaunay tetrahedrization: a robust
+  and practical approach. *ACM Trans. Graph.* 42(6), 2023.
+- M. Attene. Indirect predicates for geometric constructions. *Computer-Aided Design* 126, 2020.
+- T. Bartels, V. Fisikopoulos, M. Weiser. Fast floating-point filters for robust predicates.
+  *BIT Numerical Mathematics* 63, 2023.
+- H. Edelsbrunner, E. P. Mücke. Three-dimensional alpha shapes. *ACM Trans. Graph.* 13(1), 1994.
+- H. Edelsbrunner. The union of balls and its dual shape. *Discrete Comput. Geom.* 13, 1995.
+- P. Mach, P. Koehl. Geometric measures of large biomolecules: surface, volume, and pockets.
+  *J. Comput. Chem.* 32(14), 2011.
+- T. K. Dey, W. Zhao. Approximate medial axis as a Voronoi subcomplex. *Computer-Aided Design*
+  36(2), 2004.
+
+## License
+
+MIT, see [LICENSE.txt](LICENSE.txt). Vendored code under `external/geometry/external/` keeps its
+own license: the robust predicates (Bartels et al.) are under the Boost Software License 1.0,
+and Attene's indirect predicates are under the LGPL v3 (or later).
