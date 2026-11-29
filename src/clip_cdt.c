@@ -21,11 +21,12 @@
  * Each category fills both completely from its exact evidence; inc_key then derives
  * the key from the incidence alone (minimal CDT simplex x minimal Voronoi feature),
  * so every construction of one point in every tet/piece of the cell gets one key. */
-/* Per-cell memo of completed clusters: within a cell, the local reference set (k4 or
- * c3) fixes the sphere/circle, so the walk runs once per cluster per cell. */
+/* Memo of completed clusters: within a cell, the local reference set (k4 or c3) fixes
+ * the sphere/circle, so the walk runs once per cluster per cell. Kept for the whole
+ * clip, because the main loop visits a cell once per tet. */
 struct inc_memo {
-    int seed;                     /* cell the entries belong to (-1: empty) */
-    s_dynarray e;                 /* int32[9]: rank, local ref[4], global ref[4] */
+    int *head;                    /* [N] (owned): the cell's first entry + 1, 0 none */
+    s_dynarray e;                 /* int32[10]: next + 1, rank, local ref[4], global ref[4] */
 };
 
 struct inc_ctx {
@@ -102,15 +103,15 @@ static int inc_cluster_canon(int32_t ref[4], int rank, const int32_t *E, int ne,
                              const struct inc_ctx *X)
 {
     struct inc_memo *M = X->memo;
-    if (M->seed != X->s) { M->seed = X->s; M->e.N = 0; }
-    for (size_t i = 0; i < M->e.N; i++) {
-        const int32_t *m = (const int32_t *)M->e.items + 9 * i;
-        if (m[0] == rank && !memcmp(m + 1, ref, 4 * sizeof(int32_t))) {
-            memcpy(ref, m + 5, 4 * sizeof(int32_t));
+    for (int i = M->head[X->s]; i; ) {
+        const int32_t *m = (const int32_t *)M->e.items + 10 * (size_t)(i - 1);
+        if (m[1] == rank && !memcmp(m + 2, ref, 4 * sizeof(int32_t))) {
+            memcpy(ref, m + 6, 4 * sizeof(int32_t));
             return 1;
         }
+        i = m[0];
     }
-    int32_t m[9] = { rank, ref[0], ref[1], ref[2], ref[3] };
+    int32_t m[10] = { M->head[X->s], rank, ref[0], ref[1], ref[2], ref[3] };
     int32_t C[INC_CLUSTER_MAX];
     memcpy(C, E, (size_t)ne * sizeof(int32_t));
     int n = inc_cluster_walk(C, ne, rank, ref, X);
@@ -125,8 +126,9 @@ static int inc_cluster_canon(int32_t ref[4], int rank, const int32_t *E, int ne,
     }
     if (rank == 3) seed_indep4(C, n, X->seeds, ref);
     else { ref[0] = C[0]; ref[1] = C[1]; ref[2] = C[2]; ref[3] = -1; }
-    memcpy(m + 5, ref, 4 * sizeof(int32_t));
-    dynarray_push(&M->e, m);                              /* on failure: no memo, still correct */
+    memcpy(m + 6, ref, 4 * sizeof(int32_t));
+    if (dynarray_push(&M->e, m))                          /* on failure: no memo, still correct */
+        M->head[X->s] = (int)M->e.N;
     return 1;
 }
 
@@ -219,20 +221,23 @@ struct clip_cellbuf {
     s_dynarray cand;   /* s_vlabel: labels aligned with pts */
     s_dynarray vsg;    /* int8: tet-vertex x bisector signs */
     s_dynarray fsg;    /* int8: Voronoi-vertex x tet-face signs, 4 per vertex */
-    int **e2v;         /* [N] (owned): per boundary cell, see cell_edge_ends */
+    int **e2v;         /* [N] (owned): per boundary cell, see cell_arrays */
+    s_dynarray pool;   /* int32: stored clusters, see cluster_store */
     long ovf;          /* labels whose partner list overflowed SV_NBIS (inc_finish) */
     const s_cell_adjacency *adj;
     uint8_t *degen;    /* [N] (owned): seed_degenerate_flags */
     struct inc_memo memo;
 };
 #define CLIP_CELLBUF_INIT { { .item_size = sizeof(s_point) }, { .item_size = sizeof(s_vlabel) }, \
-                            { .item_size = 1 }, { .item_size = 1 }, NULL, 0, NULL, NULL, \
-                            { -1, { .item_size = 9 * sizeof(int32_t) } } }
+                            { .item_size = 1 }, { .item_size = 1 }, NULL, \
+                            { .item_size = sizeof(int32_t) }, 0, NULL, NULL, \
+                            { NULL, { .item_size = 10 * sizeof(int32_t) } } }
 #define CLIP_CELLBUF_FREE(cb) do { dynarray_free(&(cb).pts); dynarray_free(&(cb).cand);  \
         dynarray_free(&(cb).vsg); dynarray_free(&(cb).fsg); \
+        dynarray_free(&(cb).pool); \
         if ((cb).e2v) for (int i_ = 0; i_ < (cb).adj->N; i_++) free((cb).e2v[i_]); \
         free((cb).e2v); (cb).e2v = NULL; free((cb).degen); (cb).degen = NULL; \
-        dynarray_free(&(cb).memo.e); } while (0)
+        free((cb).memo.head); (cb).memo.head = NULL; dynarray_free(&(cb).memo.e); } while (0)
 
 /* Emit the outward facet fans of an exact piece lattice (pts/L = the candidates
  * it was built from) into the cell accumulator `acc` (items: s_surf_tri), each
@@ -284,36 +289,107 @@ static void pcomb_fail_msg(const s_pcomb *C, int seed_id, const int *tet_vids)
 
 enum { SIGN_UNSET = 2 };     /* cached sign not computed yet */
 
-/* Per-cell arrays, built on the cell's first clip and kept in cb->e2v[seed_id]:
- * e2v[2*n_edge], the two ends of every Voronoi edge as local Voronoi-vertex indices
- * (-1: infinite or not listed), followed by int8 delta[n_vtx], the lazy signs of
- * orient3d(t1,t2,t3,s) of the Voronoi vertices. NULL on allocation error. */
-static int *cell_edge_ends(struct clip_cellbuf *cb, int seed_id,
-                           const int *vor_vtx, int n_vtx, const int *vor_edge, int n_edge,
-                           int8_t **delta)
+/* Per-cell arrays, built on the cell's first clip. One block owned by cb->e2v[seed_id]. */
+struct cell_arrays {
+    int *e2v;         /* [2*n_edge] the two ends of every Voronoi edge as local Voronoi-vertex
+                         indices (-1: infinite or not listed) */
+    int *vcl, *ecl;   /* [n_vtx], [n_edge] lazy cluster slots, see cluster_store */
+    int8_t *delta;    /* [n_vtx] lazy signs of orient3d(t1,t2,t3,s) of the Voronoi vertices */
+};
+
+/* Returns 0 on allocation error. */
+static int cell_arrays(struct clip_cellbuf *cb, int seed_id,
+                       const int *vor_vtx, int n_vtx, const int *vor_edge, int n_edge,
+                       struct cell_arrays *out)
 {
-    size_t ne = 2 * (size_t)n_edge;
+    size_t nv = (size_t)n_vtx, ne = (size_t)n_edge;
     int *e2v = cb->e2v[seed_id];
-    if (!e2v) {
-        if (!(e2v = malloc(ne * sizeof(int) + (size_t)n_vtx + 1))) return NULL;
-        for (int ei = 0; ei < n_edge; ei++) for (int q = 0; q < 2; q++) {
-            int j1 = vor_edge[4*ei+0], j2 = vor_edge[4*ei+1], ap = vor_edge[4*ei+2+q];
-            int end = -1;
-            for (int vi = 0; vi < n_vtx && ap >= 0 && end < 0; vi++) {
-                int m = 0;
-                for (int k = 0; k < 3; k++) {
-                    int t = vor_vtx[3*vi+k];
-                    m += (t == j1 || t == j2 || t == ap);
-                }
-                if (m == 3) end = vi;
+    int built = e2v != NULL;
+    if (!built && !(e2v = malloc((3*ne + nv) * sizeof(int) + nv + 1))) return 0;
+    out->e2v = e2v;
+    out->vcl = e2v + 2*ne;
+    out->ecl = out->vcl + nv;
+    out->delta = (int8_t *)(out->ecl + ne);
+    if (built) return 1;
+    for (int ei = 0; ei < n_edge; ei++) for (int q = 0; q < 2; q++) {
+        int j1 = vor_edge[4*ei+0], j2 = vor_edge[4*ei+1], ap = vor_edge[4*ei+2+q];
+        int end = -1;
+        for (int vi = 0; vi < n_vtx && ap >= 0 && end < 0; vi++) {
+            int m = 0;
+            for (int k = 0; k < 3; k++) {
+                int t = vor_vtx[3*vi+k];
+                m += (t == j1 || t == j2 || t == ap);
             }
-            e2v[2*ei+q] = end;
+            if (m == 3) end = vi;
         }
-        memset(e2v + ne, SIGN_UNSET, (size_t)n_vtx);
-        cb->e2v[seed_id] = e2v;
+        e2v[2*ei+q] = end;
     }
-    *delta = (int8_t *)(e2v + ne);
-    return e2v;
+    for (int i = 0; i < n_vtx + n_edge; i++) out->vcl[i] = -1;     /* vcl and ecl */
+    memset(out->delta, SIGN_UNSET, nv);
+    cb->e2v[seed_id] = e2v;
+    return 1;
+}
+
+/* Store a cluster's extra partners x[0..n) and the number dropped by SV_NBIS. *slot:
+ * -1 not computed, 0 none, else the offset in cb->pool of {n, ndrop, x...}. Returns 0 on
+ * allocation error. */
+static int cluster_store(struct clip_cellbuf *cb, const int32_t *x, int n, int ndrop, int *slot)
+{
+    if (n == 0 && ndrop == 0) { *slot = 0; return 1; }
+    s_dynarray *P = &cb->pool;
+    if (!dynarray_ensure_capacity(P, (size_t)P->N + 3 + (size_t)n)) return 0;
+    int32_t *it = P->items;
+    if (P->N == 0) it[P->N++] = 0;                        /* offset 0 = none */
+    int off = (int)P->N;
+    it[off] = n; it[off+1] = ndrop;
+    memcpy(it + off + 2, x, (size_t)n * sizeof(int32_t));
+    P->N += 2 + (unsigned)n;
+    *slot = off;
+    return 1;
+}
+
+static void cluster_add(s_vlabel *lb, const struct clip_cellbuf *cb, int slot)
+{
+    if (slot <= 0) return;
+    const int32_t *c = (const int32_t *)cb->pool.items + slot;
+    for (int i = 0; i < c[0]; i++) vlabel_add_bis(lb, c[2+i]);
+    vlabel_add_ovf(lb, c[1]);
+}
+
+/* vlabel_add_sphere_cluster with its extra partners stored in *slot (of the Voronoi
+ * vertex {s,j1,j2,j3}, in any order). lb holds nothing but j1,j2,j3. Returns 0 on
+ * allocation error. */
+static int vertex_cluster(s_vlabel *lb, struct clip_cellbuf *cb, int *slot,
+                          int s, int j1, int j2, int j3, const s_points *seeds,
+                          const double *weights, const int *nbr, int NB)
+{
+    if (*slot < 0) {
+        s_vlabel c = vlabel_make3(lb->key, 0, -1, -1, -1);
+        vlabel_add_sphere_cluster(&c, s, j1, j2, j3, seeds, weights, nbr, NB);
+        int n = 0;
+        while (n < SV_NBIS - 3 && c.bis[3+n] >= 0) n++;
+        if (!cluster_store(cb, c.bis + 3, n, c.ovf, slot)) return 0;
+    }
+    vlabel_add_bis(lb, j1); vlabel_add_bis(lb, j2); vlabel_add_bis(lb, j3);
+    cluster_add(lb, cb, *slot);
+    return 1;
+}
+
+/* Add canonical_edge_cluster, stored in *slot (of the Voronoi edge {s,j1,j2}), to a
+ * label that holds j1 and j2. Returns 0 on allocation error. */
+static int edge_cluster(s_vlabel *lb, struct clip_cellbuf *cb, int *slot,
+                        int s, int j1, int j2, const s_points *seeds,
+                        const double *weights, const int *nbr, int NB)
+{
+    if (*slot < 0) {
+        int32_t cl[SV_NBIS], x[SV_NBIS];
+        int ndrop = 0, n = 0;
+        int ncl = canonical_edge_cluster(s, j1, j2, seeds, weights, nbr, NB, cl, &ndrop);
+        for (int i = 0; i < ncl; i++) if (cl[i] != j1 && cl[i] != j2) x[n++] = cl[i];
+        if (!cluster_store(cb, x, n, ndrop, slot)) return 0;
+    }
+    cluster_add(lb, cb, *slot);
+    return 1;
 }
 
 /* Side of Voronoi vertex {s, vtx[0..2]} w.r.t. tet face f: the value of lp3_feasible
@@ -518,9 +594,11 @@ static int clip_cell_tet(int seed_id, const s_points *seeds,
      * incident DT tet), not all C(N,3) neighbour triples. The feasibility filter
      * (inside 4 faces + all other bisectors) is retained. fsg[4*vi+f] = side of
      * vertex vi w.r.t. face f, lazy, shared with (c). */
-    int8_t *delta;
-    const int *e2v = cell_edge_ends(cb, seed_id, vor_vtx, n_vtx, vor_edge, n_edge, &delta);
-    if (!e2v || !dynarray_ensure_capacity(&cb->fsg, (size_t)(4 * (n_vtx ? n_vtx : 1)))) goto err;
+    struct cell_arrays ca;
+    if (!cell_arrays(cb, seed_id, vor_vtx, n_vtx, vor_edge, n_edge, &ca) ||
+        !dynarray_ensure_capacity(&cb->fsg, (size_t)(4 * (n_vtx ? n_vtx : 1)))) goto err;
+    const int *e2v = ca.e2v;
+    int8_t *delta = ca.delta;
     int8_t *fsg = cb->fsg.items;
     memset(fsg, SIGN_UNSET, (size_t)(4 * n_vtx));
     for (int vi = 0; vi < n_vtx; vi++) {
@@ -559,7 +637,8 @@ static int clip_cell_tet(int seed_id, const s_points *seeds,
             }
             if (circumcentre_tetrahedron_w(tetc, tetc_w_ptr, &Pt)) {
                 s_vlabel lb = vlabel_make3(vkey_VV(seed_id, j1, j2, j3), on_f, -1, -1, -1);
-                vlabel_add_sphere_cluster(&lb, seed_id, j1, j2, j3, seeds, seed_weights, nbr, NB);
+                if (!vertex_cluster(&lb, cb, &ca.vcl[vi], seed_id, j1, j2, j3,
+                                    seeds, seed_weights, nbr, NB)) goto err;
                 inc_finish(&lb, &X, "(a) Voronoi vertex");
                 PUSH_CAND(Pt, lb);
             }
@@ -631,13 +710,13 @@ static int clip_cell_tet(int seed_id, const s_points *seeds,
             /* On the real Voronoi edge iff on s's side of its (<=2) capping
              * bisectors (the adjacent DT tets' apexes) -- duality replaces the
              * O(N) all-bisector filter with O(1). */
-            int zcap = -1;           /* cap the crossing coincides with exactly */
+            int zcap = -1, zend = -1;   /* cap the crossing coincides with exactly, its vertex */
             for (int ci2 = 0; ci2 < 2 && keep && !crosses[f]; ci2++) {
                 if (cap[ci2] < 0) continue;
                 s_cid3 q = { LP3_SEED, cap[ci2] };
                 int fe = lp3_feasible(tet, sigma_f, s, seeds, seed_weights, s_w, a, b, c, q);
                 if (fe < 0) keep = 0;
-                else if (fe == 0) zcap = cap[ci2];
+                else if (fe == 0) { zcap = cap[ci2]; zend = e2v[2*ei+ci2]; }
             }
             if (keep) {
                 int fv[3]; lp3_face_idx(f, fv);
@@ -674,18 +753,17 @@ static int clip_cell_tet(int seed_id, const s_points *seeds,
                                                        tet_vids[fv[1]], tet_vids[fv[2]]),
                                                fm, j1, j2, -1);
                     if (zcap >= 0) {
-                        vlabel_add_sphere_cluster(&lb, seed_id, j1, j2, zcap, seeds, seed_weights, nbr, NB);
+                        if (zend < 0)        /* vertex not listed */
+                            vlabel_add_sphere_cluster(&lb, seed_id, j1, j2, zcap, seeds, seed_weights, nbr, NB);
+                        else if (!vertex_cluster(&lb, cb, &ca.vcl[zend], seed_id, j1, j2, zcap,
+                                                 seeds, seed_weights, nbr, NB)) goto err;
                     } else if (nzf >= 2) {
                         int vloc = 6 - f - zf[0] - zf[1];
                         for (int k = 0; k < NB; k++)
                             if (vs[4*k+vloc] == 0) vlabel_add_bis(&lb, nbr[k]);
                     } else {
-                        int32_t cl[SV_NBIS];
-                        int ndrop = 0;
-                        int ncl = canonical_edge_cluster(seed_id, j1, j2, seeds, seed_weights, nbr, NB,
-                                                         cl, &ndrop);
-                        for (int i = 0; i < ncl; i++) vlabel_add_bis(&lb, cl[i]);
-                        vlabel_add_ovf(&lb, ndrop);
+                        if (!edge_cluster(&lb, cb, &ca.ecl[ei], seed_id, j1, j2,
+                                          seeds, seed_weights, nbr, NB)) goto err;
                     }
                     inc_finish(&lb, &X, "(c) face crossing");
                     PUSH_CAND(Pt, lb);
@@ -1316,6 +1394,7 @@ int clip_cdt_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
     if (!(cellkind = calloc((size_t)N, 1))) goto err;
     cb.adj = adj;
     if (!(cb.e2v = calloc((size_t)N, sizeof(int *)))) goto err;
+    if (!(cb.memo.head = calloc((size_t)N, sizeof(int)))) goto err;
     if (!(cb.degen = seed_degenerate_flags(seed_dt, real_seeds, seed_weights, N))) goto err;
 
     /* Cell classification. A cell is BOUNDARY if it is unbounded (an unbounded
