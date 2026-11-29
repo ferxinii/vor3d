@@ -278,6 +278,26 @@ static void pcomb_fail_msg(const s_pcomb *C, int seed_id, const int *tet_vids)
                 "no diagram returned\n", seed_id, why);
 }
 
+/* Sign of lp3_D_TSS for tet face f (vertices ascending) and bisectors s/t1, s/t2. */
+static int face_D_sign(const s_point tet[4], int f, s_point s, s_point t1, s_point t2)
+{
+    int fv[3]; lp3_face_idx(f, fv);
+    s_point A = tet[fv[0]], Q = tet[fv[1]], R = tet[fv[2]];
+    return lp3_D_TSS(A.x,A.y,A.z, Q.x,Q.y,Q.z, R.x,R.y,R.z,
+                     s.x,s.y,s.z, t1.x,t1.y,t1.z, t2.x,t2.y,t2.z);
+}
+
+/* Sign of det_TTS for tet edge AE and bisectors s/t1, s/t2. */
+static int edge_det_sign(s_point A, s_point E, s_point s, s_point t1, s_point t2,
+                         bool weighted, double s_w, double wt1, double wt2)
+{
+    if (weighted)
+        return power_lp3_det_TTS(A.x,A.y,A.z, E.x,E.y,E.z, s.x,s.y,s.z,
+                                 t1.x,t1.y,t1.z, t2.x,t2.y,t2.z, s_w, wt1, wt2);
+    return lp3_det_TTS(A.x,A.y,A.z, E.x,E.y,E.z, s.x,s.y,s.z,
+                       t1.x,t1.y,t1.z, t2.x,t2.y,t2.z);
+}
+
 /* Exact clip of the Voronoi cell of seed `seed_id` against one tetrahedron.
  * Enumerates the four vertex categories of (cell ^ tet) directly on the constraint
  * set { 4 tet faces T ; neighbour bisectors S }, keeping each candidate iff it is
@@ -480,7 +500,12 @@ static int clip_cell_tet(int seed_id, const s_points *seeds,
      * Candidates are the DT-dual Voronoi edges of this cell (one per all-real
      * incident DT triangle), not all C(N,2) neighbour pairs. Feasibility filter
      * (inside other 3 faces + all other bisectors -> confirms the crossing lies on
-     * the real edge segment) is retained. */
+     * the real edge segment) is retained.
+     * Other faces: lp3_feasible(f;g) = D_TSS(A,E,tet[g]) * det_TTS(A,E), {A,E} = the
+     * edge shared by f and g. D depends only on f (up to the parity of (A,E,g) -> ascending)
+     * and det only on the edge, so both are kept per Voronoi edge. Flat tet: always 0. */
+    const int flat = sigma_f[0] == 0;
+    const int8_t UNSET = 2;      /* sign not computed yet */
     for (int ei = 0; ei < n_edge; ei++) {
         int j1 = vor_edge[4*ei+0], j2 = vor_edge[4*ei+1];
         int cap[2] = { vor_edge[4*ei+2], vor_edge[4*ei+3] };
@@ -492,13 +517,25 @@ static int clip_cell_tet(int seed_id, const s_points *seeds,
         double d1 = 0.5*dot_prod(n1,n1) + 0.5*(s_w - wt1);
         s_point n2 = subtract_points(t2, s);
         double d2 = 0.5*dot_prod(n2,n2) + 0.5*(s_w - wt2);
+        int8_t D[4], K[4][4];    /* D[f]; K[A][E], A < E */
+        memset(D, UNSET, sizeof(D)); memset(K, UNSET, sizeof(K));
         for (int f = 0; f < 4; f++) {
             s_cid3 a = FC[f], b = { LP3_SEED, j1 }, c = { LP3_SEED, j2 };
             int keep = 1;
             int zf[3], nzf = 0;      /* other faces the crossing lies exactly ON */
             for (int g = 0; g < 4 && keep; g++) {
                 if (g == f) continue;
-                int fe = lp3_feasible(tet, sigma_f, s, seeds, seed_weights, s_w, a, b, c, FC[g]);
+                int fe = 0;
+                if (!flat) {
+                    int e[2]; lp3_shared_edge(f, g, e);
+                    int8_t *k = &K[e[0]][e[1]];
+                    if (D[f] == UNSET) D[f] = (int8_t)face_D_sign(tet, f, s, t1, t2);
+                    if (*k == UNSET)
+                        *k = (int8_t)edge_det_sign(tet[e[0]], tet[e[1]], s, t1, t2,
+                                                   seed_weights != NULL, s_w, wt1, wt2);
+                    int odd = (g < e[0]) ^ (g < e[1]);   /* (A,E,g) -> ascending */
+                    fe = (odd ? -D[f] : D[f]) * *k;
+                }
                 if (fe < 0) keep = 0;
                 else if (fe == 0) zf[nzf++] = g;
             }
@@ -523,9 +560,8 @@ static int clip_cell_tet(int seed_id, const s_points *seeds,
                  * test still accepts. This robust (indirect) sign is consistent
                  * across the three cells sharing the edge, so it can't leave one
                  * cell's piece overlapping another's. */
-                if (lp3_D_TSS(A.x,A.y,A.z, Q.x,Q.y,Q.z, R.x,R.y,R.z,
-                              s.x,s.y,s.z, t1.x,t1.y,t1.z, t2.x,t2.y,t2.z) == 0)
-                    continue;
+                if (D[f] == UNSET) D[f] = (int8_t)face_D_sign(tet, f, s, t1, t2);
+                if (D[f] == 0) continue;
                 s_point nf = cross_prod(subtract_points(Q,A), subtract_points(R,A));
                 double df = dot_prod(nf, subtract_points(A, s));
                 double M[3][3] = {{n1.x,n1.y,n1.z},{n2.x,n2.y,n2.z},{nf.x,nf.y,nf.z}};
