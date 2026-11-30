@@ -15,6 +15,7 @@ set(VOR3D_TESTS
     "volume_conservation|tests/volume_conservation.c|"
     "convex_vs_ncvx|tests/convex_vs_ncvx.c|"
     "washer_annulus|tests/washer_annulus.c|"
+    "clip_points|tests/clip_points.c|"
     "scale_invariance|tests/scale_invariance.c|"
     "volsph_contrib|tests/volsph_contrib.c|"
     "alpha_api|tests/alpha_api.c|"

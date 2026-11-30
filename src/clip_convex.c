@@ -3,11 +3,10 @@
 #include "clip.h"
 #include "hlibs/dynarray.h"
 #include "trimesh.h"
-#include "lp.h"                    /* lp3_vcell_maybe_hits_* (geometry) */
+#include "lp.h"                    /* lp3_point_*, lp3_vcell_maybe_hits_* (geometry) */
 #include "predicates_lp.h"         /* raw lp2_* / lp3_* predicates */
 #include "predicates_lp_power.h"   /* raw power_lp2_* / power_lp3_* predicates */
 #include "predicates_basic.h"      /* orient3d */
-#include "hlibs/linalg.h"          /* solve_3x3_ppivot */
 #include "piece_comb.h"            /* exact piece face lattice from incidence */
 
 #include <stdlib.h>
@@ -509,10 +508,8 @@ static int cvx_edge_walk(const s_points *seeds, const double *seed_weights,
         int hi = nbr[hi_k];
         s_point t = seeds->p[hi];
         double wt_hi = seed_weights ? seed_weights[hi] : 0.0;
-        double gA = power_diff(A, sm, t, wm, wt_hi), gB = power_diff(B, sm, t, wm, wt_hi);
-        double lam = gA / (gA - gB);
-        s_point X = { .x = A.x + lam*(B.x-A.x), .y = A.y + lam*(B.y-A.y),
-                      .z = A.z + lam*(B.z-A.z) };
+        s_point X;
+        if (!lp3_point_bisector_line(sm, t, wm, wt_hi, A, B, &X)) return -1;   /* straddle: exists */
         int T[CVX_CLUSTER_MAX];
         T[0] = m; T[1] = hi;
         struct cvx_etie ctx = { seeds, seed_weights, A, B, m, hi };
@@ -537,7 +534,7 @@ static int cvx_edge_walk(const s_points *seeds, const double *seed_weights,
  * (lp3_feasible_TSS_S). A crossing at a Voronoi vertex is a type-4 point; one on a
  * hull edge between two classes, or at a hull vertex with several classes, is a
  * type-2 / type-1 point: those are left to their producers (complete incidence
- * there). Appends the float solves + labels. Returns 1 OK, 0 allocation error. */
+ * there). Appends the points + labels. Returns 1 OK, 0 error. */
 static int cvx_face_crossings(const s_convh *ch, int fi, int seed_id,
                               const s_points *seeds, const double *seed_weights,
                               const int *ve, int n_edge,
@@ -553,8 +550,6 @@ static int cvx_face_crossings(const s_convh *ch, int fi, int seed_id,
     int ecl[3] = { ed[2], ed[0], ed[1] };
     s_point s = seeds->p[seed_id];
     double s_w = seed_weights ? seed_weights[seed_id] : 0.0;
-    s_point nf = cross_prod(subtract_points(Qq,Aq), subtract_points(Rq,Aq));
-    double df = dot_prod(nf, subtract_points(Aq, s));   /* solved for X - s */
     for (int ei = 0; ei < n_edge; ei++) {
         int j1 = ve[4*ei+0], j2 = ve[4*ei+1];
         int cap[2] = { ve[4*ei+2], ve[4*ei+3] };
@@ -608,14 +603,12 @@ static int cvx_face_crossings(const s_convh *ch, int fi, int seed_id,
             int v = r[1] ? F[2] : r[0] ? F[1] : F[0];    /* T0T2 = C, T1T2 = B, T0T1 = A */
             if (D->vc_off[v+1] - D->vc_off[v] > 1) continue;
         }
-        s_point n1 = subtract_points(t1, s);
-        double d1 = 0.5*dot_prod(n1,n1) + 0.5*(s_w - wt1);
-        s_point n2 = subtract_points(t2, s);
-        double d2 = 0.5*dot_prod(n2,n2) + 0.5*(s_w - wt2);
-        double M[3][3] = {{n1.x,n1.y,n1.z},{n2.x,n2.y,n2.z},{nf.x,nf.y,nf.z}};
-        double rhs[3] = { d1, d2, df }, x[3];
-        if (solve_3x3_ppivot(M, rhs, x) != 3) continue;
-        s_point Pt = { .x = s.x + x[0], .y = s.y + x[1], .z = s.z + x[2] };
+        s_point Pt;
+        if (!lp3_point_2bisectors_plane(s, t1, t2, s_w, wt1, wt2, Aq, Qq, Rq, &Pt)) {
+            fprintf(stderr, "vdiagram_from_seeds: Voronoi edge %d %d %d and hull face %d: "
+                    "no crossing point\n", seed_id, j1, j2, fi);
+            return 0;
+        }
         int32_t Bc[SV_NBIS]; int nb = 0, ndrop = 0;
         if (degen_s) nb = canonical_edge_cluster(seed_id, j1, j2, seeds, seed_weights,
                                                  nbr, NB, Bc, &ndrop);
@@ -1063,13 +1056,14 @@ int clip_convex_domain(const s_convh *hull, s_point center, const s_points *real
             int j1 = vv[3*vi], j2 = vv[3*vi+1], j3 = vv[3*vi+2];
             s_point tetc[4] = { s, real_seeds->p[j1], real_seeds->p[j2], real_seeds->p[j3] };
             s_point cc;
-            double tetc_w[4]; const double *tetc_w_ptr = NULL;
+            double tetc_w[4] = {0}; const double *tetc_w_ptr = NULL;
             if (seed_weights) {
                 tetc_w[0] = s_w; tetc_w[1] = seed_weights[j1];
                 tetc_w[2] = seed_weights[j2]; tetc_w[3] = seed_weights[j3];
                 tetc_w_ptr = tetc_w;
             }
-            if (!circumcentre_tetrahedron_w(tetc, tetc_w_ptr, &cc)) { boundary = 1; continue; }
+            if (!lp3_point_3bisectors(s, tetc[1], tetc[2], tetc[3], s_w, tetc_w[1], tetc_w[2], tetc_w[3],
+                                      &cc)) { boundary = 1; continue; }
             double r2 = norm_squared(subtract_points(cc, s));
             int border = r2 >= clear2 * (1.0 - 1e-9);
             if (border) boundary = 1;
@@ -1141,17 +1135,10 @@ int clip_convex_domain(const s_convh *hull, s_point center, const s_points *real
             double wt2 = seed_weights ? seed_weights[j2] : 0.0;
             if (c1 >= 0 && c2 >= 0) {
                 s_point cc1, cc2;
-                s_point e1[4] = { s, t1, t2, real_seeds->p[c1] };
-                s_point e2[4] = { s, t1, t2, real_seeds->p[c2] };
-                double e1_w[4], e2_w[4];
-                const double *e1_wp = NULL, *e2_wp = NULL;
-                if (seed_weights) {
-                    e1_w[0] = e2_w[0] = s_w; e1_w[1] = e2_w[1] = wt1; e1_w[2] = e2_w[2] = wt2;
-                    e1_w[3] = seed_weights[c1]; e2_w[3] = seed_weights[c2];
-                    e1_wp = e1_w; e2_wp = e2_w;
-                }
-                if (!circumcentre_tetrahedron_w(e1, e1_wp, &cc1) ||
-                    !circumcentre_tetrahedron_w(e2, e2_wp, &cc2)) continue;
+                double wc1 = seed_weights ? seed_weights[c1] : 0.0;
+                double wc2 = seed_weights ? seed_weights[c2] : 0.0;
+                if (!lp3_point_3bisectors(s, t1, t2, real_seeds->p[c1], s_w, wt1, wt2, wc1, &cc1) ||
+                    !lp3_point_3bisectors(s, t1, t2, real_seeds->p[c2], s_w, wt1, wt2, wc2, &cc2)) continue;
                 if (norm_squared(subtract_points(cc1, s)) < clear2m &&
                     norm_squared(subtract_points(cc2, s)) < clear2m)
                     continue;                        /* whole edge inside the hull */
@@ -1164,13 +1151,8 @@ int clip_convex_domain(const s_convh *hull, s_point center, const s_points *real
             } else if (c1 >= 0 || c2 >= 0) {         /* half-infinite edge */
                 int a = c1 >= 0 ? c1 : c2;
                 s_point cc1;
-                s_point e1[4] = { s, t1, t2, real_seeds->p[a] };
-                double e1_w[4]; const double *e1_wp = NULL;
-                if (seed_weights) {
-                    e1_w[0] = s_w; e1_w[1] = wt1; e1_w[2] = wt2; e1_w[3] = seed_weights[a];
-                    e1_wp = e1_w;
-                }
-                if (!circumcentre_tetrahedron_w(e1, e1_wp, &cc1)) continue;
+                double wa = seed_weights ? seed_weights[a] : 0.0;
+                if (!lp3_point_3bisectors(s, t1, t2, real_seeds->p[a], s_w, wt1, wt2, wa, &cc1)) continue;
                 s_point u = cross_prod(subtract_points(t1, s), subtract_points(t2, s));
                 if (dot_prod(u, subtract_points(real_seeds->p[a], s)) > 0)
                     u = (s_point){ .x = -u.x, .y = -u.y, .z = -u.z };
@@ -1178,12 +1160,8 @@ int clip_convex_domain(const s_convh *hull, s_point center, const s_points *real
                               fstamp, face_stamp, &fqueue, &seed_ok);
             } else {                                 /* full line (tiny N) */
                 s_point u = cross_prod(subtract_points(t1, s), subtract_points(t2, s));
-                s_point n1 = subtract_points(t1, s), n2 = subtract_points(t2, s);
-                double M[3][3] = {{n1.x,n1.y,n1.z},{n2.x,n2.y,n2.z},{u.x,u.y,u.z}};
-                double rhs[3] = { 0.5*dot_prod(n1,n1) + 0.5*(s_w - wt1),   /* for X - s */
-                                  0.5*dot_prod(n2,n2) + 0.5*(s_w - wt2), 0.0 }, x[3];
-                if (solve_3x3_ppivot(M, rhs, x) != 3) continue;
-                s_point p0 = { .x = s.x + x[0], .y = s.y + x[1], .z = s.z + x[2] };
+                s_point p0;   /* where it meets the plane of s, t1, t2 (0: collinear, no edge) */
+                if (!lp3_point_2bisectors_plane(s, t1, t2, s_w, wt1, wt2, s, t1, t2, &p0)) continue;
                 cvx_seed_line(hull, &geom, p0, u, -1e30, 1e30,
                               fstamp, face_stamp, &fqueue, &seed_ok);
             }

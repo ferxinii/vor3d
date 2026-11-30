@@ -3,11 +3,10 @@
 #include "clip.h"
 #include "hlibs/dynarray.h"
 #include "trimesh.h"
-#include "lp.h"                    /* lp3_feasible, lp3_vcell_maybe_hits_* (geometry) */
+#include "lp.h"                    /* lp3_feasible, lp3_point_*, lp3_vcell_maybe_hits_* (geometry) */
 #include "predicates_lp.h"         /* raw lp2_* / lp3_* predicates */
 #include "predicates_lp_power.h"   /* raw power_lp2_* / power_lp3_* predicates */
 #include "predicates_basic.h"      /* orient3d */
-#include "hlibs/linalg.h"          /* solve_3x3_ppivot */
 #include "surf_vkey.h"             /* combinatorial vertex keys + per-cell surface assembly */
 #include "piece_comb.h"            /* exact piece face lattice from incidence */
 
@@ -419,6 +418,14 @@ static int vtx_face_sign(const s_point tet[4], const int sigma_f[4], int f, s_po
     return *sgn = (int8_t)r;
 }
 
+/* Coordinates of Voronoi vertex {s, j1, j2, j3}; 0 iff the four seeds are coplanar. */
+static int voronoi_vertex(int s, int j1, int j2, int j3, const s_points *seeds,
+                          const double *w, s_point *out)
+{
+    return lp3_point_3bisectors(seeds->p[s], seeds->p[j1], seeds->p[j2], seeds->p[j3],
+                                w ? w[s] : 0.0, w ? w[j1] : 0.0, w ? w[j2] : 0.0, w ? w[j3] : 0.0, out);
+}
+
 /* Sign of lp3_D_TSS for tet face f (vertices ascending) and bisectors s/t1, s/t2. */
 static int face_D_sign(const s_point tet[4], int f, s_point s, s_point t1, s_point t2)
 {
@@ -572,9 +579,12 @@ static int clip_cell_tet(int seed_id, const s_points *seeds,
             if (lohi == 0 && side) continue;             /* point interval: emitted once */
             s_point t = seeds->p[nbr[kk]];
             double wt = seed_weights ? seed_weights[nbr[kk]] : 0.0;
-            double gA = power_diff(A, s, t, s_w, wt), gB = power_diff(B, s, t, s_w, wt);
-            double lam = gA / (gA - gB);
-            s_point Pt = { .x = A.x + lam*(B.x-A.x), .y = A.y + lam*(B.y-A.y), .z = A.z + lam*(B.z-A.z) };
+            s_point Pt;
+            if (!lp3_point_bisector_line(s, t, s_w, wt, A, B, &Pt)) {   /* strict straddle: exists */
+                fprintf(stderr, "vdiagram_from_seeds: edge %d %d and bisector %d %d: no crossing point\n",
+                        tet_vids[e[0]], tet_vids[e[1]], seed_id, nbr[kk]);
+                goto err;
+            }
             s_vlabel lb = vlabel_make3(vkey_VB(tet_vids[e[0]], tet_vids[e[1]], seed_id, nbr[kk]),
                                        (uint8_t)((1 << f) | (1 << g)), nbr[kk], -1, -1);
             for (int i = 0; i < (side ? n_hi_tie : n_lo_tie); i++)
@@ -628,16 +638,8 @@ static int clip_cell_tet(int seed_id, const s_points *seeds,
             if (keep && strict) resolved_vtx[vi] = tet_id;
         }
         if (keep) {
-            s_point tetc[4] = { s, seeds->p[j1], seeds->p[j2], seeds->p[j3] };
             s_point Pt;
-            double tetc_w[4];
-            const double *tetc_w_ptr = NULL;
-            if (seed_weights) {
-                tetc_w[0] = s_w; tetc_w[1] = seed_weights[j1];
-                tetc_w[2] = seed_weights[j2]; tetc_w[3] = seed_weights[j3];
-                tetc_w_ptr = tetc_w;
-            }
-            if (circumcentre_tetrahedron_w(tetc, tetc_w_ptr, &Pt)) {
+            if (voronoi_vertex(seed_id, j1, j2, j3, seeds, seed_weights, &Pt)) {   /* 0: flat DT tet */
                 s_vlabel lb = vlabel_make3(vkey_VV(seed_id, j1, j2, j3), on_f, -1, -1, -1);
                 if (!vertex_cluster(&lb, cb, &ca.vcl[vi], seed_id, j1, j2, j3,
                                     seeds, seed_weights, nbr, NB)) goto err;
@@ -681,11 +683,6 @@ static int clip_cell_tet(int seed_id, const s_points *seeds,
         s_point t1 = seeds->p[j1], t2 = seeds->p[j2];
         double wt1 = seed_weights ? seed_weights[j1] : 0.0;
         double wt2 = seed_weights ? seed_weights[j2] : 0.0;
-        s_point n1 = subtract_points(t1, s);
-        /* solved for X - s: absolute |t|^2 - |s|^2 loses eps*|x|^2 */
-        double d1 = 0.5*dot_prod(n1,n1) + 0.5*(s_w - wt1);
-        s_point n2 = subtract_points(t2, s);
-        double d2 = 0.5*dot_prod(n2,n2) + 0.5*(s_w - wt2);
         int8_t D[4], K[4][4];    /* D[f]; K[A][E], A < E */
         memset(D, SIGN_UNSET, sizeof(D)); memset(K, SIGN_UNSET, sizeof(K));
         for (int f = 0; f < 4; f++) {
@@ -726,50 +723,46 @@ static int clip_cell_tet(int seed_id, const s_points *seeds,
                 /* Exact degeneracy screen: lp3_D_TSS == sign det[n_T; t1-s; t2-s],
                  * which is 0 iff the Voronoi edge (perpendicular to triangle
                  * {s,t1,t2}) is parallel to the tet face -- then the crossing does
-                 * not exist and the float solve would return garbage the feasibility
-                 * test still accepts. This robust (indirect) sign is consistent
-                 * across the three cells sharing the edge, so it can't leave one
-                 * cell's piece overlapping another's. */
+                 * not exist, but the feasibility test may still accept it. This robust
+                 * (indirect) sign is consistent across the three cells sharing the
+                 * edge, so it can't leave one cell's piece overlapping another's. */
                 if (D[f] == SIGN_UNSET) D[f] = (int8_t)face_D_sign(tet, f, s, t1, t2);
                 if (D[f] == 0) continue;
-                s_point nf = cross_prod(subtract_points(Q,A), subtract_points(R,A));
-                double df = dot_prod(nf, subtract_points(A, s));
-                double M[3][3] = {{n1.x,n1.y,n1.z},{n2.x,n2.y,n2.z},{nf.x,nf.y,nf.z}};
-                double rhs[3] = { d1, d2, df }, x[3];
-                /* Relative pivot test: numerical backstop. solve_3x3_ppivot
-                 * returns the failing column (<3) with x unwritten on a bad pivot,
-                 * so success is == 3 (all three pivots usable), not merely non-zero. */
-                if (solve_3x3_ppivot(M, rhs, x) == 3) {
-                    s_point Pt = { .x = s.x + x[0], .y = s.y + x[1], .z = s.z + x[2] };
-                    /* Incidence: faces f + zf; bisectors = every partner through the
-                     * point, by where it sits on the Voronoi edge:
-                     *   zcap  == 0 -> ON the Voronoi vertex {s,j1,j2,zcap}: its
-                     *                 (cospherical) cluster;
-                     *   nzf >= 2   -> ON the tet vertex common to f, zf[0], zf[1]:
-                     *                 the bisectors through that vertex (as in b);
-                     *   otherwise  -> interior of the Voronoi edge: its cocircular
-                     *                 cluster. */
-                    uint8_t fm = (uint8_t)(1 << f);
-                    for (int zi = 0; zi < nzf; zi++) fm |= (uint8_t)(1 << zf[zi]);
-                    s_vlabel lb = vlabel_make3(vkey_EF(seed_id, j1, j2, tet_vids[fv[0]],
-                                                       tet_vids[fv[1]], tet_vids[fv[2]]),
-                                               fm, j1, j2, -1);
-                    if (zcap >= 0) {
-                        if (zend < 0)        /* vertex not listed */
-                            vlabel_add_sphere_cluster(&lb, seed_id, j1, j2, zcap, seeds, seed_weights, nbr, NB);
-                        else if (!vertex_cluster(&lb, cb, &ca.vcl[zend], seed_id, j1, j2, zcap,
-                                                 seeds, seed_weights, nbr, NB)) goto err;
-                    } else if (nzf >= 2) {
-                        int vloc = 6 - f - zf[0] - zf[1];
-                        for (int k = 0; k < NB; k++)
-                            if (vs[4*k+vloc] == 0) vlabel_add_bis(&lb, nbr[k]);
-                    } else {
-                        if (!edge_cluster(&lb, cb, &ca.ecl[ei], seed_id, j1, j2,
-                                          seeds, seed_weights, nbr, NB)) goto err;
-                    }
-                    inc_finish(&lb, &X, "(c) face crossing");
-                    PUSH_CAND(Pt, lb);
+                s_point Pt;
+                if (!lp3_point_2bisectors_plane(s, t1, t2, s_w, wt1, wt2, A, Q, R, &Pt)) {
+                    fprintf(stderr, "vdiagram_from_seeds: Voronoi edge %d %d %d and face %d %d %d: "
+                            "no crossing point\n", seed_id, j1, j2,
+                            tet_vids[fv[0]], tet_vids[fv[1]], tet_vids[fv[2]]);
+                    goto err;
                 }
+                /* Incidence: faces f + zf; bisectors = every partner through the
+                 * point, by where it sits on the Voronoi edge:
+                 *   zcap  == 0 -> ON the Voronoi vertex {s,j1,j2,zcap}: its
+                 *                 (cospherical) cluster;
+                 *   nzf >= 2   -> ON the tet vertex common to f, zf[0], zf[1]:
+                 *                 the bisectors through that vertex (as in b);
+                 *   otherwise  -> interior of the Voronoi edge: its cocircular
+                 *                 cluster. */
+                uint8_t fm = (uint8_t)(1 << f);
+                for (int zi = 0; zi < nzf; zi++) fm |= (uint8_t)(1 << zf[zi]);
+                s_vlabel lb = vlabel_make3(vkey_EF(seed_id, j1, j2, tet_vids[fv[0]],
+                                                   tet_vids[fv[1]], tet_vids[fv[2]]),
+                                           fm, j1, j2, -1);
+                if (zcap >= 0) {
+                    if (zend < 0)        /* vertex not listed */
+                        vlabel_add_sphere_cluster(&lb, seed_id, j1, j2, zcap, seeds, seed_weights, nbr, NB);
+                    else if (!vertex_cluster(&lb, cb, &ca.vcl[zend], seed_id, j1, j2, zcap,
+                                             seeds, seed_weights, nbr, NB)) goto err;
+                } else if (nzf >= 2) {
+                    int vloc = 6 - f - zf[0] - zf[1];
+                    for (int k = 0; k < NB; k++)
+                        if (vs[4*k+vloc] == 0) vlabel_add_bis(&lb, nbr[k]);
+                } else {
+                    if (!edge_cluster(&lb, cb, &ca.ecl[ei], seed_id, j1, j2,
+                                      seeds, seed_weights, nbr, NB)) goto err;
+                }
+                inc_finish(&lb, &X, "(c) face crossing");
+                PUSH_CAND(Pt, lb);
             }
         }
     }
@@ -800,22 +793,12 @@ static int interior_cell_lattice(int seed_id, const s_points *seeds,
     s_dynarray *pts  = &cb->pts;  pts->N  = 0;
     s_dynarray *cand = &cb->cand; cand->N = 0;
     s_point s = seeds->p[seed_id];
-    double s_w = seed_weights ? seed_weights[seed_id] : 0.0;
     struct inc_ctx X = { seed_id, seeds, seed_weights, nbr, NB, NULL, { -1, -1, -1, -1 },
                          &cb->ovf, cb->adj, cb->degen, &cb->memo };
     for (int vi = 0; vi < n_vtx; vi++) {
         int j1 = vor_vtx[3*vi+0], j2 = vor_vtx[3*vi+1], j3 = vor_vtx[3*vi+2];
-        s_point tetc[4] = { s, seeds->p[j1], seeds->p[j2], seeds->p[j3] };
         s_point Pt;
-        double tetc_w[4];
-        const double *tetc_w_ptr = NULL;
-        if (seed_weights) {
-            tetc_w[0] = s_w; tetc_w[1] = seed_weights[j1];
-            tetc_w[2] = seed_weights[j2]; tetc_w[3] = seed_weights[j3];
-            tetc_w_ptr = tetc_w;
-        }
-        int ok = circumcentre_tetrahedron_w(tetc, tetc_w_ptr, &Pt);
-        if (ok) {
+        if (voronoi_vertex(seed_id, j1, j2, j3, seeds, seed_weights, &Pt)) {
             /* interior cell: all faces are Voronoi walls, so every vertex is a
              * VV point on the bisectors of its (possibly cospherical) cluster. */
             s_vlabel lb = vlabel_make3(vkey_VV(seed_id, j1, j2, j3), 0, -1, -1, -1);
