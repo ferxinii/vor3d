@@ -77,11 +77,12 @@ typedef struct {
     s_dynarray in_R;      /* s_ncell* -- build_half_cavities */
     s_dynarray queue;     /* s_ncell* -- classify_interior_exterior */
     s_dynarray new_tets;  /* s_ncell* -- commit_cavity_expansion, gift_wrap_face */
-    s_dynarray orig_bnd;  /* int[3]   -- snapshot of initial cavity boundary for is_occluded */
+    s_dynarray orig_bnd;  /* int[3]   -- snapshot of initial cavity boundary for sees_tet */
     s_dynarray usable;    /* int      -- usable1/2 in gift_wrap_face */
     s_dynarray active;    /* int[3]   -- active faces per gw_half iteration */
     s_dynarray lnc_info;  /* s_lnc_info -- segment_recovery, indexed by DT point id */
     s_dynarray comm_cur;  /* int[3]   -- gw_half current deferred on-plane faces */
+    s_dynarray sweep;     /* int[3]   -- gw_half faces of the current sweep */
 
     /* Segment-recovery constraint set (fixed under splitting; see s_seg). */
     s_dynarray segs;         /* s_seg    -- current (sub)segments                  */
@@ -118,6 +119,7 @@ static void cdt_scratch_free(s_cdt_scratch *sc)
     dynarray_free(&sc->active);
     dynarray_free(&sc->lnc_info);
     dynarray_free(&sc->comm_cur);
+    dynarray_free(&sc->sweep);
     edge_steiner_free(sc);
     dynarray_free(&sc->edge_steiner);
     dynarray_free(&sc->segs);
@@ -1805,86 +1807,363 @@ static int seg_tri_exact(s_implicit_pred_reg *reg, int s1, int s2, int v0, int v
     return itest_inner_seg_crosses_inner_tri(reg, s1, s2, v0, v1, v2);
 }
 
-/* Returns true if vertex v is occluded from tet <s0,s1,s2,w> by any triangle
- * in original_bnd (array of sorted int[3] face triples).  Mirrors the reference
- * isTetLocallyDelaunay Test 2: for each boundary triangle, check whether it
- * blocks the line of sight between v and the tet by testing:
- *   (a) 4 segments v->{s0,s1,s2,w} vs the triangle interior
- *   (b) 18 boundary-triangle edge vs cone-face {sigma-edge,v}/{apex-edge,v} checks
- *   (c) 9 boundary-triangle vertex inside non-sigma sub-tet {face,v} checks
- * Returns false (not occluded / visible) if no boundary triangle blocks the view. */
-static bool is_occluded(s_implicit_pred_reg *reg, int v, int s0, int s1, int s2, int w,
-                         const s_dynarray *original_bnd)
+/* --- Visibility -----------------------------------------------------------
+ *
+ * v sees tet T = <t0,t1,t2,t3> iff some segment from v to a point of T crosses
+ * no wall of the cavity (paper Sec 4.4; v is hidden only from ALL of T).  Seen
+ * from v, T covers a convex region of the sphere of directions and every wall in
+ * front of T shadows a triangle of it: v sees T iff the shadows do not cover T.
+ * A wall is in front of all of T or of none of it (both are convex and their
+ * interiors are disjoint).  The uncovered part is open, so if it is not empty it
+ * contains a small sector at one of its corners, and only these can be corners:
+ *   (a) a vertex of T;
+ *   (b) a vertex of a shadow;
+ *   (c) a proper crossing of two edges (of T's outline or of shadows).
+ * Testing every sector at every candidate corner decides exactly.  A sector is
+ * a symbolic direction, "start, then a bit towards d1, then a much smaller bit
+ * towards d2", so each of its signs is the first nonzero of three. */
+
+/* The 24 symbolic points of T: vertex, along an edge, along a face, inwards. */
+static const int VIS_PERM4[24][4] = {
+    {0,1,2,3}, {0,1,3,2}, {0,2,1,3}, {0,2,3,1}, {0,3,1,2}, {0,3,2,1},
+    {1,0,2,3}, {1,0,3,2}, {1,2,0,3}, {1,2,3,0}, {1,3,0,2}, {1,3,2,0},
+    {2,0,1,3}, {2,0,3,1}, {2,1,0,3}, {2,1,3,0}, {2,3,0,1}, {2,3,1,0},
+    {3,0,1,2}, {3,0,2,1}, {3,1,0,2}, {3,1,2,0}, {3,2,0,1}, {3,2,1,0} };
+static const int VIS_PERM3[6][3] = { {0,1,2}, {0,2,1}, {1,0,2}, {1,2,0}, {2,0,1}, {2,1,0} };
+/* Face k of T, then the vertex opposite to it. */
+static const int VIS_FACE[4][4] = { {1,2,3,0}, {0,2,3,1}, {0,1,3,2}, {0,1,2,3} };
+
+/* Signs of a wall u against v and T. */
+typedef struct {
+    bool facing;         /* may shadow part of T */
+    signed char hv;      /* orient3d(u0,u1,u2, v)                  */
+    signed char h[4];    /* orient3d(u0,u1,u2, t_k)                */
+    signed char e[3][4]; /* orient3d(u_j,u_j+1,t_k, v): is t_k's direction inside
+                          * the shadow's edge j (sign hv) */
+} s_vis_wall;
+
+/* Triangle of directions: directed edges as (edge id, +-1), sign of its det. */
+typedef struct { int v[3], e[3], flip[3], det; } s_vis_tri;
+
+typedef struct {
+    s_implicit_pred_reg *reg;
+    int v;
+    double *work;
+    int *pt;  int np;        /* registry ids; 0..3 are T's vertices           */
+    int (*ed)[2];  int ne;   /* pairs of indices into pt; 0..5 are T's edges  */
+    signed char *side;       /* ne x np cache of vis_side; 2 = unknown        */
+    signed char *cross;      /* per edge, cache of vis_cross_side             */
+    int xi, xj, xsign;       /* current crossing, of edges xi and xj          */
+} s_vis;
+
+typedef struct { int d0, d1, d2, sgn2; } s_vis_dir;   /* d0 = -1: the crossing */
+
+static int vis_orient(s_vis *q, int a, int b, int c, int d)
 {
-    for (unsigned i = 0; i < original_bnd->N; i++) {
-        const int *u = (const int *)dynarray_get_ptr_c(original_bnd, i);
-        int u0 = u[0], u1 = u[1], u2 = u[2];
+    *q->work += 1.0;
+    return itest_orient3d(q->reg, a, b, c, d);
+}
 
-        /* Skip if tri is a face of the tet (all 3 verts are tet vertices). */
-        if ((u0==s0||u0==s1||u0==s2||u0==w) &&
-            (u1==s0||u1==s1||u1==s2||u1==w) &&
-            (u2==s0||u2==s1||u2==s2||u2==w)) continue;
+/* Index of point id in q->pt, added if new. */
+static int vis_point(s_vis *q, int id)
+{
+    for (int i = 0; i < q->np; i++) if (q->pt[i] == id) return i;
+    q->pt[q->np] = id;
+    return q->np++;
+}
 
-        /* Skip if v is coplanar with this boundary triangle (mirrors reference
-         * bnd_o3dc==0 check: coplanar vertex is not occluded by the triangle). */
-        int hv = itest_orient3d(reg, u0, u1, u2, v);
-        if (hv == 0) continue;
-
-        /* Half-space early exit: if {s0,s1,s2,w,v} are all on the same strict side
-         * of the boundary triangle's plane, no intersection is possible. */
-        int hs0 = itest_orient3d(reg, u0, u1, u2, s0);
-        int hs1 = itest_orient3d(reg, u0, u1, u2, s1);
-        int hs2 = itest_orient3d(reg, u0, u1, u2, s2);
-        int hw  = itest_orient3d(reg, u0, u1, u2, w);
-        if (hv==hs0 && hv==hs1 && hv==hs2 && hv==hw) continue;
-
-        /* (a) Segments v->{s0,s1,s2,w} vs inner triangle (u0,u1,u2). */
-        if (seg_tri_exact(reg, v, s0, u0, u1, u2)) return true;
-        if (seg_tri_exact(reg, v, s1, u0, u1, u2)) return true;
-        if (seg_tri_exact(reg, v, s2, u0, u1, u2)) return true;
-        if (seg_tri_exact(reg, v, w,  u0, u1, u2)) return true;
-
-        /* (b) Tri edges vs "cone" faces: sigma edges paired with v, and apex
-         *     edges paired with v.  These are the faces of the cone from v to
-         *     the tet, excluding sigma itself. */
-        if (seg_tri_exact(reg, u0,u1, s0,s1,v)) return true;
-        if (seg_tri_exact(reg, u0,u1, s1,s2,v)) return true;
-        if (seg_tri_exact(reg, u0,u1, s2,s0,v)) return true;
-        if (seg_tri_exact(reg, u0,u1, s0,w, v)) return true;
-        if (seg_tri_exact(reg, u0,u1, s1,w, v)) return true;
-        if (seg_tri_exact(reg, u0,u1, s2,w, v)) return true;
-        if (seg_tri_exact(reg, u1,u2, s0,s1,v)) return true;
-        if (seg_tri_exact(reg, u1,u2, s1,s2,v)) return true;
-        if (seg_tri_exact(reg, u1,u2, s2,s0,v)) return true;
-        if (seg_tri_exact(reg, u1,u2, s0,w, v)) return true;
-        if (seg_tri_exact(reg, u1,u2, s1,w, v)) return true;
-        if (seg_tri_exact(reg, u1,u2, s2,w, v)) return true;
-        if (seg_tri_exact(reg, u2,u0, s0,s1,v)) return true;
-        if (seg_tri_exact(reg, u2,u0, s1,s2,v)) return true;
-        if (seg_tri_exact(reg, u2,u0, s2,s0,v)) return true;
-        if (seg_tri_exact(reg, u2,u0, s0,w, v)) return true;
-        if (seg_tri_exact(reg, u2,u0, s1,w, v)) return true;
-        if (seg_tri_exact(reg, u2,u0, s2,w, v)) return true;
-
-        /* (c) Tri vertices inside non-sigma sub-tets {face,v} (mirrors
-         *     intersectionTEST_3 for the three non-sigma tet faces). */
-        if (itest_point_in_tet(reg, u0, s0,s1,w,v)) return true;
-        if (itest_point_in_tet(reg, u1, s0,s1,w,v)) return true;
-        if (itest_point_in_tet(reg, u2, s0,s1,w,v)) return true;
-        if (itest_point_in_tet(reg, u0, s1,s2,w,v)) return true;
-        if (itest_point_in_tet(reg, u1, s1,s2,w,v)) return true;
-        if (itest_point_in_tet(reg, u2, s1,s2,w,v)) return true;
-        if (itest_point_in_tet(reg, u0, s2,s0,w,v)) return true;
-        if (itest_point_in_tet(reg, u1, s2,s0,w,v)) return true;
-        if (itest_point_in_tet(reg, u2, s2,s0,w,v)) return true;
+/* Index of edge (a,b) in q->ed, added if new; *flip = -1 if stored as (b,a). */
+static int vis_edge(s_vis *q, int a, int b, int *flip)
+{
+    for (int i = 0; i < q->ne; i++) {
+        if (q->ed[i][0] == a && q->ed[i][1] == b) { *flip = +1; return i; }
+        if (q->ed[i][0] == b && q->ed[i][1] == a) { *flip = -1; return i; }
     }
+    q->ed[q->ne][0] = a; q->ed[q->ne][1] = b;
+    *flip = +1;
+    return q->ne++;
+}
+
+/* Side of plane (v, edge k) on which point p lies. */
+static int vis_side(s_vis *q, int k, int p)
+{
+    int a = q->ed[k][0], b = q->ed[k][1];
+    if (p == a || p == b) return 0;
+    signed char *s = &q->side[(size_t)k * (size_t)q->np + (size_t)p];
+    if (*s == 2) *s = (signed char)vis_orient(q, q->pt[a], q->pt[b], q->pt[p], q->v);
+    return *s;
+}
+
+/* Side of plane (v, edge k) on which the current crossing lies.  The crossing
+ * is between the endpoints of both its edges: the exact predicate is needed
+ * only if plane k separates the endpoints of each. */
+static int vis_cross_side(s_vis *q, int k)
+{
+    if (k == q->xi || k == q->xj) return 0;
+    if (q->cross[k] != 2) return q->cross[k];
+    const int *f = q->ed[q->xi], *e = q->ed[q->xj];
+    int r, s0 = vis_side(q, k, e[0]), s1 = vis_side(q, k, e[1]);
+    if (s0 * s1 >= 0) r = s0 ? s0 : s1;
+    else {
+        s0 = vis_side(q, k, f[0]); s1 = vis_side(q, k, f[1]);
+        if (s0 * s1 >= 0) r = s0 ? s0 : s1;
+        else {
+            *q->work += 8.0;
+            r = q->xsign * itest_normals_det(q->reg, q->v, q->pt[f[0]], q->pt[f[1]],
+                                             q->pt[e[0]], q->pt[e[1]],
+                                             q->pt[q->ed[k][0]], q->pt[q->ed[k][1]]);
+        }
+    }
+    q->cross[k] = (signed char)r;
+    return r;
+}
+
+/* Do the open arcs i, j cross?  Returns s != 0 such that the crossing is along
+ * s * (n_i x n_j), n = normal of plane (v, edge); 0 if they do not cross. */
+static int vis_arcs_cross(s_vis *q, int i, int j)
+{
+    const int *a = q->ed[i], *p = q->ed[j];
+    if (a[0] == p[0] || a[0] == p[1] || a[1] == p[0] || a[1] == p[1]) return 0;
+    int ip = vis_side(q, i, p[0]);
+    if (ip == 0 || vis_side(q, i, p[1]) != -ip) return 0;
+    if (vis_side(q, j, a[0]) != -ip || vis_side(q, j, a[1]) != ip) return 0;
+    return -ip;
+}
+
+static int vis_dir_side(s_vis *q, int k, const s_vis_dir *d)
+{
+    int s = d->d0 < 0 ? vis_cross_side(q, k) : vis_side(q, k, d->d0);
+    if (s == 0) s = vis_side(q, k, d->d1);
+    if (s == 0) s = d->sgn2 * vis_side(q, k, d->d2);
+    return s;
+}
+
+/* Is direction d strictly inside the triangle?  (Three equal signs would also
+ * accept the opposite direction: they must be the triangle's own.) */
+static bool vis_dir_in_tri(s_vis *q, const s_vis_tri *t, const s_vis_dir *d)
+{
+    for (int i = 0; i < 3; i++)
+        if (t->flip[i] * vis_dir_side(q, t->e[i], d) != t->det) return false;
+    return true;
+}
+
+/* Is direction d inside T and outside every shadow? */
+static bool vis_dir_open(s_vis *q, const s_vis_tri *faces, int nf,
+                         const s_vis_tri *shadows, int ns, const s_vis_dir *d)
+{
+    bool in = false;
+    *q->work += 0.1 * (nf + ns);
+    for (int i = 0; i < nf && !in; i++) in = vis_dir_in_tri(q, &faces[i], d);
+    for (int i = 0; i < ns && in; i++) in = !vis_dir_in_tri(q, &shadows[i], d);
+    return in;
+}
+
+static s_vis_tri vis_make_tri(s_vis *q, int a, int b, int c, int det)
+{
+    s_vis_tri t = { .v = { a, b, c }, .det = det };
+    for (int k = 0; k < 3; k++) t.e[k] = vis_edge(q, t.v[k], t.v[(k+1)%3], &t.flip[k]);
+    return t;
+}
+
+static int vis_sign_at(const signed char s[4], const int perm[4])
+{
+    for (int i = 0; i < 4; i++) if (s[perm[i]]) return s[perm[i]];
+    return 0;
+}
+
+/* Does the symbolic point of T given by perm lie in the shadow of w? */
+static bool vis_in_shadow(const s_vis_wall *w, const int perm[4])
+{
+    for (int j = 0; j < 3; j++) if (vis_sign_at(w->e[j], perm) != w->hv) return false;
+    return true;
+}
+
+/* Is the facing wall u (signs w) between v and T?  One common direction is
+ * enough to tell: a point of T inside the shadow, a vertex sector of u inside T,
+ * or a crossing of an edge of T and an edge of u. */
+static bool vis_wall_in_front(s_vis *q, const int u[3], const int t[4], const s_vis_wall *w)
+{
+    bool beyond = false, before = false;
+    for (int k = 0; k < 4; k++) {
+        if (w->h[k] == -w->hv) beyond = true;
+        if (w->h[k] ==  w->hv) before = true;
+    }
+    if (!beyond) return false;
+    if (!before) return true;
+
+    for (int i = 0; i < 24; i++)
+        if (vis_in_shadow(w, VIS_PERM4[i])) return vis_sign_at(w->h, VIS_PERM4[i]) == -w->hv;
+
+    int in_sign[4];      /* side of face f on which T lies */
+    int fv[4];           /* side on which v lies, times in_sign: -1 = face seen by v */
+    for (int f = 0; f < 4; f++) {
+        const int *F = VIS_FACE[f];
+        in_sign[f] = vis_orient(q, t[F[0]], t[F[1]], t[F[2]], t[F[3]]);
+        fv[f] = vis_orient(q, t[F[0]], t[F[1]], t[F[2]], q->v) * in_sign[f];
+    }
+    int te[4][4][3] = {0};   /* side of plane (v, t_a, t_b) on which u_k lies */
+    for (int a = 0; a < 4; a++)
+        for (int b = a + 1; b < 4; b++)
+            for (int k = 0; k < 3; k++) {
+                te[a][b][k] = vis_orient(q, t[a], t[b], u[k], q->v);
+                te[b][a][k] = -te[a][b][k];
+            }
+
+    for (int p = 0; p < 6; p++) {
+        const int *P = VIS_PERM3[p];
+        bool in = false;
+        for (int f = 0; f < 4 && !in; f++) {
+            if (fv[f] == 0) continue;
+            in = true;
+            for (int i = 0; i < 3 && in; i++) {
+                int a = VIS_FACE[f][i], b = VIS_FACE[f][(i+1)%3], s = 0;
+                for (int l = 0; l < 3 && s == 0; l++) s = te[a][b][P[l]];
+                in = (s == fv[f] * in_sign[f]);
+            }
+        }
+        if (!in) continue;
+        /* in front iff outside T through a face seen by v */
+        for (int f = 0; f < 4; f++) {
+            if (fv[f] >= 0) continue;
+            const int *F = VIS_FACE[f];
+            int s = 0;
+            for (int l = 0; l < 3 && s == 0; l++)
+                s = vis_orient(q, t[F[0]], t[F[1]], t[F[2]], u[P[l]]);
+            if (s * in_sign[f] < 0) return true;
+        }
+        return false;
+    }
+
+    for (int i = 0; i < 4; i++)
+        for (int j = i + 1; j < 4; j++)
+            for (int k = 0; k < 3; k++) {
+                int m = (k+1)%3, n = te[i][j][k];
+                if (n == 0 || te[i][j][m] != -n || w->e[k][i] != -n || w->e[k][j] != n) continue;
+                int o = vis_orient(q, t[i], t[j], u[k], u[m]);
+                if (o != 0) return o == vis_orient(q, t[i], t[j], u[k], q->v);
+            }
     return false;
+}
+
+/* Does v see some point of tet t behind the walls (int[3] each)?  wsigns: room
+ * for walls->N entries.  Adds its work (see GW_MAX_WORK_BASE) to *work.
+ * Returns 1 visible, 0 hidden, -1 if out of memory or if *work exceeds max_work. */
+static int sees_tet(s_implicit_pred_reg *reg, int v, const int t[4],
+                    const s_dynarray *walls, s_vis_wall *wsigns,
+                    double *work, double max_work)
+{
+    s_vis vis = { .reg = reg, .v = v, .work = work }, *q = &vis;
+    const unsigned n = walls->N, all = 0xFFFFFFu;
+    unsigned blocked = 0;
+
+    /* (a): is one of T's 24 symbolic points in no shadow? */
+    for (unsigned i = 0; i < n; i++) {
+        const int *u = (const int *)dynarray_get_ptr_c(walls, i);
+        s_vis_wall *w = &wsigns[i];
+        w->facing = false;
+        w->hv = (signed char)vis_orient(q, u[0], u[1], u[2], v);
+        if (w->hv == 0) continue;            /* seen edge-on: no shadow */
+        bool beyond = false;
+        for (int k = 0; k < 4; k++) {
+            w->h[k] = (signed char)vis_orient(q, u[0], u[1], u[2], t[k]);
+            if (w->h[k] == -w->hv) beyond = true;
+        }
+        if (!beyond) continue;
+        bool apart = false;                  /* T entirely outside one edge of the shadow */
+        for (int j = 0; j < 3 && !apart; j++) {
+            apart = true;
+            for (int k = 0; k < 4; k++) {
+                w->e[j][k] = (signed char)vis_orient(q, u[j], u[(j+1)%3], t[k], v);
+                if (w->e[j][k] == w->hv) apart = false;
+            }
+        }
+        if (apart) continue;
+        w->facing = true;
+        for (int c = 0; c < 24 && blocked != all; c++)
+            if (!(blocked >> c & 1) && vis_sign_at(w->h, VIS_PERM4[c]) == -w->hv &&
+                vis_in_shadow(w, VIS_PERM4[c])) blocked |= 1u << c;
+    }
+    if (blocked != all) return 1;
+
+    int res = -1;
+    unsigned nfacing = 0;
+    for (unsigned i = 0; i < n; i++) nfacing += wsigns[i].facing;
+    const size_t max_pt = 4 + 3 * (size_t)nfacing, max_ed = 6 + 3 * (size_t)nfacing;
+    s_vis_tri *shadows = (s_vis_tri *)malloc((nfacing + 1) * sizeof *shadows);
+    q->pt = (int *)malloc(max_pt * sizeof(int));
+    q->ed = malloc(max_ed * sizeof *q->ed);
+    signed char *cache = NULL;
+    if (!shadows || !q->pt || !q->ed) goto done;
+
+    int ns = 0, flip;
+    for (int k = 0; k < 4; k++) q->pt[q->np++] = t[k];
+    for (int a = 0; a < 4; a++)
+        for (int b = a + 1; b < 4; b++) vis_edge(q, a, b, &flip);
+    for (unsigned i = 0; i < n; i++) {
+        const int *u = (const int *)dynarray_get_ptr_c(walls, i);
+        if (!wsigns[i].facing || !vis_wall_in_front(q, u, t, &wsigns[i])) continue;
+        int a = vis_point(q, u[0]), b = vis_point(q, u[1]), c = vis_point(q, u[2]);
+        shadows[ns++] = vis_make_tri(q, a, b, c, wsigns[i].hv);
+    }
+    const size_t cells = (size_t)q->ne * (size_t)q->np;
+    cache = (signed char *)malloc(cells + (size_t)q->ne);
+    if (!cache) goto done;
+    memset(cache, 2, cells);
+    q->side = cache;
+    q->cross = cache + cells;
+
+    s_vis_tri faces[4];
+    int nf = 0;
+    for (int f = 0; f < 4; f++) {
+        faces[nf] = vis_make_tri(q, VIS_FACE[f][0], VIS_FACE[f][1], VIS_FACE[f][2], 0);
+        faces[nf].det = faces[nf].flip[0] * vis_side(q, faces[nf].e[0], faces[nf].v[2]);
+        if (faces[nf].det != 0) nf++;
+    }
+
+    /* (b): along each edge at a shadow's vertex, just outside the shadow (its
+     * inside is hidden) */
+    for (int i = 0; i < ns; i++)
+        for (int p = 0; p < 6; p++) {
+            const int *P = VIS_PERM3[p];
+            s_vis_dir d = { shadows[i].v[P[0]], shadows[i].v[P[1]], shadows[i].v[P[2]], -1 };
+            if (*work > max_work) goto done;
+            if (vis_dir_open(q, faces, nf, shadows, ns, &d)) { res = 1; goto done; }
+        }
+
+    /* (c): the four sectors of each crossing.  Edges of T never cross each other
+     * on T's outline, and only its outline matters. */
+    for (int i = 0; i < q->ne; i++) {
+        if (i < 6) {   /* an edge of T is on the outline unless it separates the other two vertices */
+            int s[2], m = 0;
+            for (int k = 0; k < 4; k++)
+                if (k != q->ed[i][0] && k != q->ed[i][1]) s[m++] = vis_side(q, i, k);
+            if (s[0] * s[1] < 0) continue;
+        }
+        for (int j = i < 6 ? 6 : i + 1; j < q->ne; j++) {
+            *work += 0.1;
+            if (*work > max_work) goto done;
+            int x = vis_arcs_cross(q, i, j);
+            if (x == 0) continue;
+            q->xi = i; q->xj = j; q->xsign = x;
+            memset(q->cross, 2, (size_t)q->ne);
+            for (int k = 0; k < 4; k++) {
+                s_vis_dir d = { -1, q->ed[i][k & 1], q->ed[j][k >> 1], +1 };
+                if (vis_dir_open(q, faces, nf, shadows, ns, &d)) { res = 1; goto done; }
+            }
+        }
+    }
+    res = 0;
+
+done:
+    free(shadows); free(q->pt); free(q->ed); free(cache);
+    return res;
 }
 
 /* Returns 1 if the tetrahedron <t0,t1,t2,t3> does NOT spuriously intersect
  * the boundary triangle <u0,u1,u2>. The sigma face is <t0,t1,t2>.
  * Mirrors the reference isTetIntersecting: 5 half-space early exits first,
- * then vertex-in-tet, apex edges vs triangle, triangle edges vs non-sigma faces. */
+ * then vertex-in-tet, apex edges vs triangle and its edges, triangle edges vs
+ * non-sigma faces. */
 static int no_spurious_intersect(s_implicit_pred_reg *reg, int t0, int t1, int t2, int t3,
                                   int u0, int u1, int u2)
 {
@@ -1935,13 +2214,24 @@ static int no_spurious_intersect(s_implicit_pred_reg *reg, int t0, int t1, int t
     /* Triangle vertices strictly inside tet (skip vertices shared with tet). */
     for (int i = 0; i < 3; i++) {
         if (uv[i] == t0 || uv[i] == t1 || uv[i] == t2 || uv[i] == t3) continue;
-        if (itest_point_in_tet(reg, uv[i], t0, t1, t2, t3)) return 0;
+        if (itest_orient3d(reg, t0, t1, t2, uv[i]) * apex_sign >= 0 &&
+            itest_orient3d(reg, t0, t1, uv[i], t3) * apex_sign >= 0 &&
+            itest_orient3d(reg, t0, uv[i], t2, t3) * apex_sign >= 0 &&
+            itest_orient3d(reg, uv[i], t1, t2, t3) * apex_sign >= 0) return 0;
     }
 
     /* Apex edges (t0-t3, t1-t3, t2-t3) vs triangle. */
     if (seg_tri_exact(reg, t0, t3, u0, u1, u2)) return 0;
     if (seg_tri_exact(reg, t1, t3, u0, u1, u2)) return 0;
     if (seg_tri_exact(reg, t2, t3, u0, u1, u2)) return 0;
+
+    /* Apex edges crossing a triangle edge at a point. */
+    for (int i = 0; i < 3; i++) {
+        int p = uv[i], q = uv[(i+1)%3], tt[3] = {t0, t1, t2};
+        for (int j = 0; j < 3; j++)
+            if (itest_orient3d(reg, p, q, tt[j], t3) == 0 &&
+                itest_inner_segs_cross(reg, p, q, tt[j], t3)) return 0;
+    }
 
     /* Triangle edges vs 3 non-sigma tet faces {t1,t2,t3}, {t0,t2,t3}, {t0,t1,t3}. */
     for (int ei = 0; ei < 3; ei++) {
@@ -2011,11 +2301,243 @@ static int coplanar_rel_orientation(s_implicit_pred_reg *reg, int f0, int f1, in
     return 0; /* unreachable: the 4 sentinels cannot all lie in one plane */
 }
 
+/* A gift-wrap gives up after this much work since the last tet it placed: a base
+ * plus so much per wall and vertex of the cavity.  Work is counted in sign
+ * evaluations (about 0.3 us each).  The largest seen in a successful wrap is 40
+ * per wall and vertex, for 80 walls and vertices; 15, for 2600. */
+#define GW_MAX_WORK_BASE 2e5
+#define GW_MAX_WORK_RATE 200.0
+
+/* State of one gift-wrap (one half-cavity). */
+typedef struct {
+    s_scplx *dt;
+    s_implicit_pred_reg *reg;
+    s_hash_table *front;        /* face -> s_bnd_face_val; odd count = active */
+    const s_dynarray *usable;   /* int, candidate apex vertices */
+    const s_dynarray *walls;    /* int[3], initial boundary, for the visibility test */
+    int va, vb, vc;             /* facet corners */
+    bool defer;                 /* leave on-plane faces with their void below (upper fill) */
+    s_cdt_scratch *sc;          /* active: faces to wrap; comm_cur: deferred ones */
+
+    double pad;                 /* bounds the rounding of Steiner coordinates */
+    int sigma[3], sign;         /* face being wrapped, side of its void */
+    int stamp;                  /* identifies sigma in side_stamp */
+    signed char *side;          /* per DT point, side of sigma (valid if stamped) */
+    int *side_stamp;
+    signed char *plane;         /* per DT point, side of the facet plane; 2 = unknown */
+    bool *tried;                /* per usable vertex, already rejected for sigma */
+    s_vis_wall *wsigns;         /* per wall, scratch of sees_tet */
+
+    double work, max_work;      /* since the last tet */
+    bool abort;                 /* out of work or of memory */
+} s_gw;
+
+static void gw_free(s_gw *g)
+{
+    free(g->side); free(g->side_stamp); free(g->plane); free(g->tried); free(g->wsigns);
+}
+
+static bool gw_init(s_gw *g)
+{
+    const size_t np = (size_t)g->dt->points.N;
+    g->side       = (signed char *)malloc(np);
+    g->side_stamp = (int *)calloc(np, sizeof(int));
+    g->plane      = (signed char *)malloc(np);
+    g->tried      = (bool *)malloc((g->usable->N + 1) * sizeof(bool));
+    g->wsigns     = (s_vis_wall *)malloc((g->walls->N + 1) * sizeof *g->wsigns);
+    if (!g->side || !g->side_stamp || !g->plane || !g->tried || !g->wsigns) return false;
+    memset(g->plane, 2, np);
+
+    double m = 0.0;
+    for (size_t i = 4; i < np; i++)
+        for (int k = 0; k < 3; k++) m = fmax(m, fabs(g->dt->points.p[i].coords[k]));
+    g->pad = 1e-12 * m;
+    g->max_work = GW_MAX_WORK_BASE + GW_MAX_WORK_RATE * (double)(g->walls->N + g->usable->N);
+    return true;
+}
+
+static int gw_side(s_gw *g, int v)
+{
+    const int *s = g->sigma;
+    if (v == s[0] || v == s[1] || v == s[2]) return 0;
+    if (g->side_stamp[v] != g->stamp) {
+        g->side_stamp[v] = g->stamp;
+        g->side[v] = (signed char)itest_orient3d(g->reg, s[0], s[1], s[2], v);
+        g->work += 1.0;
+    }
+    return g->side[v];
+}
+
+static bool gw_on_plane(s_gw *g, int v)
+{
+    if (g->plane[v] == 2) g->plane[v] = (signed char)itest_orient3d(g->reg, g->va, g->vb, g->vc, v);
+    return g->plane[v] == 0;
+}
+
+/* Is v inside the circumsphere of <sigma, w>?  w is on the void side of sigma. */
+static bool gw_insphere(s_gw *g, int w, int v)
+{
+    g->work += 1.0;
+    return itest_perturbed_insphere(g->reg, g->sigma[0], g->sigma[1], g->sigma[2], w, v) * g->sign == 1;
+}
+
+/* A face of the front that this fill must wrap (not closed, not deferred)? */
+static bool gw_is_active(s_gw *g, const int f[3], const s_bnd_face_val *val)
+{
+    if (!val || val->count % 2 == 0) return false;
+    if (!g->defer || !gw_on_plane(g, f[0]) || !gw_on_plane(g, f[1]) || !gw_on_plane(g, f[2])) return true;
+    return val->void_sign == coplanar_rel_orientation(g->reg, f[0], f[1], f[2], g->va, g->vb, g->vc);
+}
+
+/* Split the front into sc->active and sc->comm_cur (deferred faces). */
+static bool gw_collect_front(s_gw *g)
+{
+    dynarray_clear(&g->sc->active);
+    dynarray_clear(&g->sc->comm_cur);
+    for (size_t b = 0; b < g->front->nbuckets; b++)
+        for (s_hash_entry *e = g->front->buckets[b]; e; e = e->next) {
+            const s_bnd_face_val *val = (const s_bnd_face_val *)entry_value(g->front, e);
+            if (val->count % 2 == 0) continue;
+            const int *f = (const int *)entry_key(e);
+            if (!dynarray_push(gw_is_active(g, f, val) ? &g->sc->active : &g->sc->comm_cur, f)) return false;
+        }
+    return true;
+}
+
+/* Does the tet <sigma, w> cross none of the faces?  lo, hi: its bounding box. */
+static bool gw_clear_of(s_gw *g, int w, const s_dynarray *faces, const double lo[3], const double hi[3])
+{
+    const s_point *P = g->dt->points.p;
+    for (unsigned i = 0; i < faces->N; i++) {
+        const int *u = (const int *)dynarray_get_ptr_c(faces, i);
+        bool apart = false;
+        for (int k = 0; k < 3 && !apart; k++) {
+            double a = P[u[0]].coords[k], b = P[u[1]].coords[k], c = P[u[2]].coords[k];
+            apart = fmin(a, fmin(b, c)) > hi[k] + g->pad || fmax(a, fmax(b, c)) < lo[k] - g->pad;
+        }
+        g->work += 0.1;
+        if (apart) continue;
+        if (gw_side(g, u[0]) * g->sign <= 0 && gw_side(g, u[1]) * g->sign <= 0 &&
+            gw_side(g, u[2]) * g->sign <= 0) continue;
+        g->work += 20.0;
+        if (!no_spurious_intersect(g->reg, g->sigma[0], g->sigma[1], g->sigma[2], w, u[0], u[1], u[2]))
+            return false;
+    }
+    return true;
+}
+
+/* Does an on-plane face of <sigma, w> overlap improperly an on-plane face of the
+ * front?  (no_spurious_intersect cannot see coplanar overlap.)  The middle wall
+ * is NOT steered towards any prescribed tiling: it emerges from the fill, and
+ * membership (facet_conforming) verifies the result afterwards. */
+static bool gw_overlaps_on_plane(s_gw *g, int w)
+{
+    if (!gw_on_plane(g, w)) return false;
+    for (int k = 0; k < 3; k++) {
+        int p0 = g->sigma[k], p1 = g->sigma[(k+1)%3];
+        if (!gw_on_plane(g, p0) || !gw_on_plane(g, p1)) continue;
+        for (int half = 0; half < 2; half++) {
+            const s_dynarray *faces = half ? &g->sc->comm_cur : &g->sc->active;
+            for (unsigned i = 0; i < faces->N; i++) {
+                const int *u = (const int *)dynarray_get_ptr_c(faces, i);
+                if (!gw_on_plane(g, u[0]) || !gw_on_plane(g, u[1]) || !gw_on_plane(g, u[2])) continue;
+                g->work += 20.0;
+                if (coplanar_tris_improper_overlap(g->reg, p0, p1, w, u[0], u[1], u[2])) return true;
+            }
+        }
+    }
+    return false;
+}
+
+/* Can <sigma, w> be a tet of the fill?
+ *   (i)   w is on the void side of sigma (the caller checks it);
+ *   (ii)  it crosses no face of the front, active or deferred;
+ *   (iii) it is constrained Delaunay: its circumsphere contains no vertex that
+ *         sees it. */
+static bool gw_accepts(s_gw *g, int w)
+{
+    const int t[4] = { g->sigma[0], g->sigma[1], g->sigma[2], w };
+    double lo[3], hi[3];
+    for (int k = 0; k < 3; k++) {
+        lo[k] = hi[k] = g->dt->points.p[w].coords[k];
+        for (int j = 0; j < 3; j++) {
+            lo[k] = fmin(lo[k], g->dt->points.p[t[j]].coords[k]);
+            hi[k] = fmax(hi[k], g->dt->points.p[t[j]].coords[k]);
+        }
+    }
+    if (!gw_clear_of(g, w, &g->sc->active, lo, hi) ||
+        !gw_clear_of(g, w, &g->sc->comm_cur, lo, hi) ||
+        gw_overlaps_on_plane(g, w)) return false;
+
+    for (unsigned i = 0; i < g->usable->N; i++) {
+        int v; dynarray_get_value(g->usable, i, &v);
+        if (v == t[0] || v == t[1] || v == t[2] || v == t[3]) continue;
+        if (!gw_insphere(g, w, v)) continue;
+        int sees = sees_tet(g->reg, v, t, g->walls, g->wsigns, &g->work, g->max_work);
+        if (sees < 0) g->abort = true;
+        if (sees != 0) return false;
+    }
+    return true;
+}
+
+/* Apex for sigma, or -1.  Candidates are tried nearest first, in the order in
+ * which a sphere through sigma reaches them when it grows into the void: the
+ * first one is almost always the answer. */
+static int gw_find_apex(s_gw *g)
+{
+    memset(g->tried, 0, (g->usable->N + 1) * sizeof(bool));
+    for (;;) {
+        int w = -1;
+        unsigned wi = 0;
+        for (unsigned i = 0; i < g->usable->N; i++) {
+            int v; dynarray_get_value(g->usable, i, &v);
+            if (g->tried[i] || gw_side(g, v) != g->sign) continue;
+            if (w < 0 || gw_insphere(g, w, v)) { w = v; wi = i; }
+        }
+        if (w < 0) return -1;
+        if (gw_accepts(g, w)) return w;
+        if (g->work > g->max_work) g->abort = true;
+        if (g->abort) return -1;
+        g->tried[wi] = true;
+    }
+}
+
+/* Add tet <sigma, w> to the DT and update the front. */
+static bool gw_add_tet(s_gw *g, int w, s_dynarray *new_tets_out)
+{
+    s_scplx *dt = g->dt;
+    const int *s = g->sigma;
+    s_ncell *nc = malloc_ncell(dt);
+    if (!nc) return false;
+    memset(nc, 0, sizeof(s_ncell));
+    nc->vertex_id[0] = s[0]; nc->vertex_id[1] = s[1];
+    nc->vertex_id[2] = s[2]; nc->vertex_id[3] = w;
+    nc->next = dt->head; nc->prev = NULL;
+    if (dt->head) dt->head->prev = nc;
+    dt->head = nc;
+    dt->N_ncells++;
+    for (int j = 0; j < 4; j++)
+        if (!dt->point2tet[nc->vertex_id[j]])
+            dt->point2tet[nc->vertex_id[j]] = nc;
+    if (!dynarray_push(new_tets_out, &nc)) return false;
+
+    /* sigma closes.  For each new face, the sigma vertex NOT in it is inside the
+     * new tet, so the void is on the other side. */
+    if (!toggle_boundary_face(g->front, s[0], s[1], s[2], 0)) return false;
+    for (int k = 0; k < 3; k++) {
+        int f[3] = { s[k], s[(k+1)%3], w };
+        sort3(&f[0], &f[1], &f[2]);
+        int vs = -itest_orient3d(g->reg, f[0], f[1], f[2], s[(k+2)%3]);
+        if (!toggle_boundary_face(g->front, f[0], f[1], f[2], vs)) return false;
+    }
+    return true;
+}
+
 /* Gift-wrap one half-cavity.
  * toggle: face -> s_bnd_face_val {count, void_sign}; odd count = active.
  * usable_v: dynarray of int DT-indices of candidate apex vertices.
- * original_bnd: snapshot of the initial boundary (int[3] sorted triples) used
- *   for the occlusion test in condition (iii).
+ * walls: snapshot of the initial boundary (int[3] sorted triples), for the
+ *   visibility test.
  * comm_out: if non-NULL (upper-cavity fill), active faces lying entirely in
  *   the facet plane with their void BELOW the plane are not connected here;
  *   they are collected into comm_out and form the shared middle wall that the
@@ -2024,196 +2546,55 @@ static int coplanar_rel_orientation(s_implicit_pred_reg *reg, int f0, int f1, in
  *   triangulation is prescribed anywhere. */
 static int gw_half(s_scplx *dt,
                     s_hash_table *toggle,
-                    s_dynarray *usable_v,
+                    const s_dynarray *usable_v,
                     int va_dt, int vb_dt, int vc_dt,
                     s_dynarray *new_tets_out,
-                    const s_dynarray *original_bnd,
+                    const s_dynarray *walls,
                     s_dynarray *comm_out,
                     s_cdt_scratch *sc)
 {
-    int guard = 0;
+    s_gw g = { .dt = dt, .reg = dt->pred_reg, .front = toggle, .usable = usable_v, .walls = walls,
+               .va = va_dt, .vb = vb_dt, .vc = vc_dt, .defer = (comm_out != NULL), .sc = sc };
     /* A fill of n vertices needs O(n) tets; far more means the front is
      * folding back into filled space (degenerate geometry).  Fail fast. */
     const unsigned max_tets = new_tets_out->N + 6u * usable_v->N + 32u;
-    /* Work budget: candidate trials cost O(active + usable) exact predicate
-     * calls each; on degenerate cavities a single sweep can burn minutes.
-     * Cap the total so a hopeless wrap fails in seconds. */
-    const double   max_work = 2e8;
-    double         work     = 0.0;
+    int ok = 0;
 
+    if (!gw_init(&g)) goto done;
     for (;;) {
-        if (new_tets_out->N > max_tets) {
-            return 0;
+        /* One sweep over the faces active now; those it creates wait for the next. */
+        if (!gw_collect_front(&g)) goto done;
+        if (sc->active.N == 0) break;
+        dynarray_clear(&sc->sweep);
+        for (unsigned i = 0; i < sc->active.N; i++)
+            if (!dynarray_push(&sc->sweep, dynarray_get_ptr(&sc->active, i))) goto done;
+
+        bool progress = false;
+        for (unsigned i = 0; i < sc->sweep.N; i++) {
+            dynarray_get_value(&sc->sweep, i, g.sigma);
+            const s_bnd_face_val *val = (const s_bnd_face_val *)hash_get(toggle, g.sigma);
+            if (!gw_is_active(&g, g.sigma, val) || val->void_sign == 0) continue;
+            g.sign = val->void_sign;
+            g.stamp++;
+            int w = gw_find_apex(&g);
+            if (g.abort) goto done;
+            if (w < 0) continue;
+            if (!gw_add_tet(&g, w, new_tets_out) || !gw_collect_front(&g)) goto done;
+            if (new_tets_out->N > max_tets) goto done;
+            g.work = 0.0;
+            progress = true;
         }
-        if (++guard > 20000) {
-            return 0;
-        }
-        dynarray_clear(&sc->active);
-        dynarray_clear(&sc->comm_cur);
-
-        for (size_t b = 0; b < toggle->nbuckets; b++) {
-            for (s_hash_entry *e = toggle->buckets[b]; e; e = e->next) {
-                const s_bnd_face_val *val = (const s_bnd_face_val *)entry_value(toggle, e);
-                if (val->count % 2 == 0) continue;
-                const int *k = (const int *)entry_key(e);
-                if (comm_out &&
-                    itest_orient3d(dt->pred_reg, va_dt, vb_dt, vc_dt, k[0]) == 0 &&
-                    itest_orient3d(dt->pred_reg, va_dt, vb_dt, vc_dt, k[1]) == 0 &&
-                    itest_orient3d(dt->pred_reg, va_dt, vb_dt, vc_dt, k[2]) == 0) {
-                    /* On-plane face: defer to the lower fill unless its void
-                     * is above the plane (then this fill must consume it). */
-                    int krel = coplanar_rel_orientation(dt->pred_reg, k[0], k[1], k[2],
-                                                        va_dt, vb_dt, vc_dt);
-                    if (val->void_sign != krel) {
-                        if (!dynarray_push(&sc->comm_cur, k)) return 0;
-                        continue;
-                    }
-                }
-                if (!dynarray_push(&sc->active, k)) return 0;
-            }
-        }
-        if (sc->active.N == 0) {
-            if (comm_out) {
-                for (unsigned i = 0; i < sc->comm_cur.N; i++) {
-                    const int *k = (const int *)dynarray_get_ptr(&sc->comm_cur, i);
-                    if (!dynarray_push(comm_out, k)) return 0;
-                }
-            }
-            return 1;
-        }
-
-        bool made_progress = false;
-        work += (double)sc->active.N * (double)usable_v->N *
-                (double)(sc->active.N + usable_v->N);
-        if (work > max_work) {
-            return 0;
-        }
-        for (unsigned si = 0; si < sc->active.N && !made_progress; si++) {
-            const int *sigma = (const int *)dynarray_get_ptr(&sc->active, si);
-
-            /* int_sign: the cavity (void) side sign for this face.
-             * Stored as void_sign in the toggle at seeding/toggle time. */
-            const s_bnd_face_val *sv = (const s_bnd_face_val *)hash_get(toggle, sigma);
-            if (!sv || sv->void_sign == 0) {
-                continue;
-            }
-            int int_sign = sv->void_sign;
-
-            int apex = -1;
-            for (unsigned vi = 0; vi < usable_v->N; vi++) {
-                int w; dynarray_get_value(usable_v, vi, &w);
-                if (w < 0) continue;
-                /* (i) Correct side. */
-                int o_i = itest_orient3d(dt->pred_reg, sigma[0], sigma[1], sigma[2], w);
-                if (o_i != int_sign) continue;
-
-                /* (ii) No spurious intersections with active faces or the
-                 * deferred on-plane (comm) faces -- both are cavity walls a
-                 * candidate tet must not poke through. */
-                bool ok = true;
-                for (unsigned ai = 0; ai < sc->active.N && ok; ai++) {
-                    const int *u = (const int *)dynarray_get_ptr(&sc->active, ai);
-                    if (!no_spurious_intersect(dt->pred_reg, sigma[0], sigma[1], sigma[2], w,
-                                               u[0], u[1], u[2]))
-                        ok = false;
-                }
-                for (unsigned ci = 0; ci < sc->comm_cur.N && ok; ci++) {
-                    const int *u = (const int *)dynarray_get_ptr(&sc->comm_cur, ci);
-                    if (!no_spurious_intersect(dt->pred_reg, sigma[0], sigma[1], sigma[2], w,
-                                               u[0], u[1], u[2]))
-                        ok = false;
-                }
-
-                /* (ii-b) Any new face of the candidate that lies entirely in
-                 * the constraint plane must not improperly overlap the on-plane
-                 * cavity walls or the already-emerged middle-wall faces.  The
-                 * wall itself is NOT steered towards any prescribed tiling: it
-                 * emerges from the fill, and membership (facet_conforming)
-                 * verifies the result afterwards. */
-                if (ok && itest_orient3d(dt->pred_reg, va_dt, vb_dt, vc_dt, w) == 0) {
-                    for (int nf = 0; nf < 3 && ok; nf++) {
-                        int p0 = sigma[nf], p1 = sigma[(nf+1)%3], p2 = w;
-                        if (itest_orient3d(dt->pred_reg, va_dt, vb_dt, vc_dt, p0) != 0) continue;
-                        if (itest_orient3d(dt->pred_reg, va_dt, vb_dt, vc_dt, p1) != 0) continue;
-                        for (unsigned ai = 0; ai < sc->active.N && ok; ai++) {
-                            const int *u = (const int *)dynarray_get_ptr(&sc->active, ai);
-                            if (itest_orient3d(dt->pred_reg, va_dt, vb_dt, vc_dt, u[0]) != 0 ||
-                                itest_orient3d(dt->pred_reg, va_dt, vb_dt, vc_dt, u[1]) != 0 ||
-                                itest_orient3d(dt->pred_reg, va_dt, vb_dt, vc_dt, u[2]) != 0)
-                                continue;
-                            if (coplanar_tris_improper_overlap(dt->pred_reg, p0, p1, p2,
-                                                               u[0], u[1], u[2]))
-                                ok = false;
-                        }
-                        for (unsigned ci = 0; ci < sc->comm_cur.N && ok; ci++) {
-                            const int *u = (const int *)dynarray_get_ptr(&sc->comm_cur, ci);
-                            if (coplanar_tris_improper_overlap(dt->pred_reg, p0, p1, p2,
-                                                               u[0], u[1], u[2]))
-                                ok = false;
-                        }
-                    }
-                }
-                if (!ok) continue;
-
-                /* (iii) No VISIBLE vertex inside circumsphere (SoS).
-                 * v is visible if (a) it is on the same side of sigma as w,
-                 * and (b) no original boundary triangle occludes the line of
-                 * sight from v to the tet <sigma, w>. */
-                for (unsigned ui = 0; ui < usable_v->N && ok; ui++) {
-                    int v; dynarray_get_value(usable_v, ui, &v);
-                    if (v < 0 || v==sigma[0] || v==sigma[1] || v==sigma[2] || v==w)
-                        continue;
-                    int ov = itest_orient3d(dt->pred_reg, sigma[0], sigma[1], sigma[2], v);
-                    if (ov != 0 && ov != int_sign) continue; /* wrong side -> not visible */
-                    if (is_occluded(dt->pred_reg, v, sigma[0], sigma[1], sigma[2], w, original_bnd))
-                        continue; /* blocked by cavity wall -> not visible */
-                    if (itest_perturbed_insphere(dt->pred_reg, sigma[0], sigma[1], sigma[2], w, v) == 1)
-                        ok = false;
-                }
-                if (!ok) continue;
-
-                apex = w;
-                break;
-            }
-            if (apex < 0) {
-                continue;
-            }
-
-
-            /* Create tet and link into dt. */
-            s_ncell *nc = malloc_ncell(dt);
-            if (!nc) return 0;
-            memset(nc, 0, sizeof(s_ncell));
-            nc->vertex_id[0] = sigma[0]; nc->vertex_id[1] = sigma[1];
-            nc->vertex_id[2] = sigma[2]; nc->vertex_id[3] = apex;
-            nc->next = dt->head; nc->prev = NULL;
-            if (dt->head) dt->head->prev = nc;
-            dt->head = nc;
-            dt->N_ncells++;
-            for (int j = 0; j < 4; j++)
-                if (!dt->point2tet[nc->vertex_id[j]])
-                    dt->point2tet[nc->vertex_id[j]] = nc;
-            if (!dynarray_push(new_tets_out, &nc)) return 0;
-
-            /* Toggle boundary: remove sigma (void_sign irrelevant for inactive face).
-             * For each new face, void_sign = -orient3d(sorted_new_face, sigma_opposite_vertex).
-             * The sigma vertex NOT in the new face is inside the new tet (filled side),
-             * so negating its orient3d gives the cavity (void) side. */
-            int f01[3] = {sigma[0], sigma[1], apex}; sort3(&f01[0],&f01[1],&f01[2]);
-            int f12[3] = {sigma[1], sigma[2], apex}; sort3(&f12[0],&f12[1],&f12[2]);
-            int f20[3] = {sigma[2], sigma[0], apex}; sort3(&f20[0],&f20[1],&f20[2]);
-            int vs01 = -itest_orient3d(dt->pred_reg, f01[0],f01[1],f01[2], sigma[2]);
-            int vs12 = -itest_orient3d(dt->pred_reg, f12[0],f12[1],f12[2], sigma[0]);
-            int vs20 = -itest_orient3d(dt->pred_reg, f20[0],f20[1],f20[2], sigma[1]);
-            if (!toggle_boundary_face(toggle, sigma[0], sigma[1], sigma[2], 0) ||
-                !toggle_boundary_face(toggle, f01[0],   f01[1],   f01[2],   vs01) ||
-                !toggle_boundary_face(toggle, f12[0],   f12[1],   f12[2],   vs12) ||
-                !toggle_boundary_face(toggle, f20[0],   f20[1],   f20[2],   vs20))
-                return 0;
-            made_progress = true;
-        }
-        if (!made_progress) return 0;
+        if (!progress) goto done;   /* stuck */
     }
+
+    if (comm_out)
+        for (unsigned i = 0; i < sc->comm_cur.N; i++)
+            if (!dynarray_push(comm_out, dynarray_get_ptr(&sc->comm_cur, i))) goto done;
+    ok = 1;
+
+done:
+    gw_free(&g);
+    return ok;
 }
 
 /* Seed toggle and vertex lists for one half-cavity, then run gw_half.
@@ -2601,6 +2982,7 @@ s_scplx cdt_tetrahedralize(const s_trimesh *mesh, double TOL, bool keep_exterior
         .active       = { .item_size = sizeof(int[3]) },
         .lnc_info     = { .item_size = sizeof(s_lnc_info) },
         .comm_cur     = { .item_size = sizeof(int[3]) },
+        .sweep        = { .item_size = sizeof(int[3]) },
         .segs         = { .item_size = sizeof(s_seg) },
         .miss         = { .item_size = sizeof(int) },
         .orig_edges   = { .item_size = sizeof(int[2]) },
