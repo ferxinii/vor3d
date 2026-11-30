@@ -3021,6 +3021,11 @@ static int recover_facet(s_scplx *dt, s_hash_table *constrained,
     s_dynarray onp = {0};
 
     if (!build_half_cavities(dt, va, vb, vc, ring, &C1, &C2, sc)) goto done;
+    if (C1.tets.N == 0 || C2.tets.N == 0) {
+        /* In a valid mesh some tet crosses a missing facet, on both sides. */
+        cdt_fail(sc, "no tet crosses it (does the mesh intersect itself?)");
+        goto done;
+    }
 
     /* Expansion + wall-agreement loop.  The two half local DTs induce
      * the same middle wall iff they triangulate the SAME on-plane

@@ -162,6 +162,20 @@ static void test_tol_dup(void)
     free_trimesh(&T);
 }
 
+/* Two tets that cross: not a valid mesh, must fail cleanly. */
+static void test_self_intersecting(void)
+{
+    s_point p[8] = { {{{0,0,0}}}, {{{1,0,0}}}, {{{0,1,0}}}, {{{0,0,1}}},
+                     {{{0.2,0.2,-0.5}}}, {{{0.9,0.3,-0.5}}}, {{{0.3,0.9,-0.5}}}, {{{0.3,0.3,0.3}}} };
+    int f[24] = { 0,2,1, 0,1,3, 1,2,3, 0,3,2,  4,6,5, 4,5,7, 5,6,7, 4,7,6 };
+    s_trimesh T = trimesh_from_arrays(p, 8, f, 8);
+    CHECK(trimesh_is_valid(&T), "crossing tets: constructor");
+    s_tetmesh M = tetrahedralize_trimesh(NULL, &T);
+    CHECK(!tetmesh_is_valid(&M), "crossing tets must fail");
+    free_tetmesh(&M);
+    free_trimesh(&T);
+}
+
 static int cmp3(const void *a, const void *b) { return memcmp(a, b, 3 * sizeof(int)); }
 static void sort3(int *v)
 {
@@ -235,6 +249,7 @@ int main(void)
     const char *meshes[] = { "torus_coarse", "lshape", "cross", "bowl", "ushape", "trefoil", "torus" };
     for (size_t i = 0; i < sizeof meshes / sizeof *meshes; i++) test_trimesh(meshes[i]);
     test_tol_dup();
+    test_self_intersecting();
     test_alpha_tets(500, false, 0.02, 6);
     test_alpha_tets(3000, false, 0.005, 7);
     test_alpha_tets(3000, false, NAN, 8);
