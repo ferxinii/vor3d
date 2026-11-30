@@ -148,6 +148,20 @@ static void test_trimesh(const char *name)
     free_trimesh(&T);
 }
 
+/* tol_dup is for input points: below their smallest distance it changes nothing,
+ * although Steiner points may be closer than that to a vertex. */
+static void test_tol_dup(void)
+{
+    s_trimesh T = trimesh_from_obj("example/meshes/lshape.obj");
+    s_tetmesh A = tetrahedralize_trimesh(NULL, &T);
+    s_tetmesh B = tetrahedralize_trimesh(&(s_vor3d_opts){ .tol_dup = 0.5 }, &T);   /* spacing 1 */
+    CHECK(tetmesh_is_valid(&A) && tetmesh_is_valid(&B), "tol_dup: invalid");
+    CHECK(A.points.N == B.points.N && A.N_tets == B.N_tets &&
+          memcmp(A.tets, B.tets, (size_t)A.N_tets * 4 * sizeof(int)) == 0, "tol_dup changed the result");
+    free_tetmesh(&A); free_tetmesh(&B);
+    free_trimesh(&T);
+}
+
 static int cmp3(const void *a, const void *b) { return memcmp(a, b, 3 * sizeof(int)); }
 static void sort3(int *v)
 {
@@ -220,6 +234,7 @@ int main(void)
     test_delaunay(2000, true, 5);
     const char *meshes[] = { "torus_coarse", "lshape", "cross", "bowl", "ushape", "trefoil", "torus" };
     for (size_t i = 0; i < sizeof meshes / sizeof *meshes; i++) test_trimesh(meshes[i]);
+    test_tol_dup();
     test_alpha_tets(500, false, 0.02, 6);
     test_alpha_tets(3000, false, 0.005, 7);
     test_alpha_tets(3000, false, NAN, 8);

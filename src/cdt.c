@@ -504,8 +504,7 @@ static int build_segments(const s_trimesh *mesh, s_cdt_scratch *sc)
  * explicit input vertices), so it lies exactly on the original segment no matter
  * how deep the subdivision goes -- u composes along the parent, it does not
  * accumulate rounding through intermediate Steiners. */
-static int segment_recovery(s_dt_builder *b, const s_trimesh *mesh, double TOL,
-                            s_cdt_scratch *sc)
+static int segment_recovery(s_dt_builder *b, const s_trimesh *mesh, s_cdt_scratch *sc)
 {
     /* Registry: in exact mode dt_builder_begin_exact already created and
      * registered every initial point; in coordinate mode we must create and
@@ -568,11 +567,14 @@ static int segment_recovery(s_dt_builder *b, const s_trimesh *mesh, double TOL,
              * w.r.t. the original endpoints at any subdivision depth. */
             const double u = split_u(&b->dt, &cur, oe, refpt_id);
 
+            /* Tolerance 0 below: the input's duplicate tolerance is for input
+             * points.  It would drop Steiners that come close to a vertex, and
+             * their segment would stay missing. */
             const int new_id = b->dt.points.N;
             /* Point = (1-u)*V[oe0] + u*V[oe1].  itest_point_set_lnc's convention is
              * s*V[v1] + (1-s)*V[v2], hence s = 1-u. */
             if (b->dt.exact_ids) {
-                if (!dt_builder_extend_lnc(b, oe[0], oe[1], 1.0 - u, TOL)) return 0;
+                if (!dt_builder_extend_lnc(b, oe[0], oe[1], 1.0 - u, 0.0)) return 0;
             } else {
                 s_point A = b->dt.points.p[oe[0]];
                 s_point B = b->dt.points.p[oe[1]];
@@ -580,17 +582,17 @@ static int segment_recovery(s_dt_builder *b, const s_trimesh *mesh, double TOL,
                               .y = (1.0-u)*A.y + u*B.y,
                               .z = (1.0-u)*A.z + u*B.z };
                 s_points single = { .N = 1, .p = &M };
-                if (!dt_builder_extend(b, &single, TOL)) return 0;
+                if (!dt_builder_extend(b, &single, 0.0)) return 0;
                 if (b->dt.points.N > new_id)
                     itest_point_set_lnc(b->dt.pred_reg, new_id, oe[0], oe[1], 1.0 - u);
             }
 
-            /* Dropped as a near-duplicate of an existing vertex: the segment
+            /* Dropped, its rounded coordinates being those of a vertex: the segment
              * would stay missing forever, so fail rather than spin. */
-            if (b->dt.points.N == new_id) {
+            if (b->_ignored[new_id]) {
                 snprintf(sc->fail_reason, sizeof sc->fail_reason,
-                         "edge recovery: a Steiner point on edge (%d,%d) duplicates a vertex (tolerance %g)",
-                         oe[0] - 4, oe[1] - 4, TOL);
+                         "edge recovery: a Steiner point on edge (%d,%d) coincides with a vertex",
+                         oe[0] - 4, oe[1] - 4);
                 return 0;
             }
 
@@ -3152,7 +3154,7 @@ static s_scplx cdt_build(s_trimesh *working, double TOL, s_cdt_scratch *sc, bool
     s_dt_builder b = dt_builder_begin_exact(&working->points, TOL, NULL, NULL, NULL, NULL, 0);
     if (!b._stack) return (s_scplx){0};
 
-    if (!segment_recovery(&b, working, TOL, sc)) {
+    if (!segment_recovery(&b, working, sc)) {
         dt = dt_builder_end(&b, false, NULL, NULL, 0);
         goto fail;
     }
