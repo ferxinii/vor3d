@@ -96,6 +96,11 @@ typedef struct {
     s_dynarray f_lines;   /* int    -- per ring vertex, bitmask of edges it lies on */
     s_dynarray f_cover;   /* int[3] -- DT faces currently covering the facet    */
     s_dynarray fl1, fl2;  /* s_ncell* -- ldt tets inside each half-cavity       */
+
+    /* Why the build failed, for the message: facet (-1: none) and reason
+     * ("": unexpected, or out of memory). */
+    int  fail_fi;
+    char fail_reason[128];
 } s_cdt_scratch;
 
 /* edge_steiner holds one dynarray per original edge; free those first. */
@@ -131,6 +136,11 @@ static void cdt_scratch_free(s_cdt_scratch *sc)
     dynarray_free(&sc->f_cover);
     dynarray_free(&sc->fl1);
     dynarray_free(&sc->fl2);
+}
+
+static void cdt_fail(s_cdt_scratch *sc, const char *reason)
+{
+    snprintf(sc->fail_reason, sizeof sc->fail_reason, "%s", reason);
 }
 
 static size_t ncell_ptr_hash(const void *key)
@@ -526,10 +536,9 @@ static int segment_recovery(s_dt_builder *b, const s_trimesh *mesh, double TOL,
 
     for (pass = 0; ; pass++) {
         if (pass >= RIDGE_MAX_PASSES) {
-            fprintf(stderr,
-                "[cdt] segment recovery did not converge after %d passes "
-                "(%d Steiner points added). Giving up.\n",
-                pass, b->dt.points.N - n_points_0);
+            snprintf(sc->fail_reason, sizeof sc->fail_reason,
+                     "edge recovery did not converge after %d passes (%d Steiner points)",
+                     pass, b->dt.points.N - n_points_0);
             return 0;
         }
 
@@ -577,12 +586,11 @@ static int segment_recovery(s_dt_builder *b, const s_trimesh *mesh, double TOL,
             }
 
             /* Dropped as a near-duplicate of an existing vertex: the segment
-             * would stay missing forever, so fail loudly rather than spin. */
+             * would stay missing forever, so fail rather than spin. */
             if (b->dt.points.N == new_id) {
-                fprintf(stderr,
-                    "[cdt] segment recovery: Steiner point on edge (%d,%d) at u=%g "
-                    "was rejected as a duplicate (TOL=%g). Giving up.\n",
-                    oe[0], oe[1], u, TOL);
+                snprintf(sc->fail_reason, sizeof sc->fail_reason,
+                         "edge recovery: a Steiner point on edge (%d,%d) duplicates a vertex (tolerance %g)",
+                         oe[0] - 4, oe[1] - 4, TOL);
                 return 0;
             }
 
@@ -603,10 +611,9 @@ static int segment_recovery(s_dt_builder *b, const s_trimesh *mesh, double TOL,
             if (!dynarray_push(st, &new_id)) return 0;
 
             if (b->dt.points.N - n_points_0 > max_steiner) {
-                fprintf(stderr,
-                    "[cdt] segment recovery exceeded its Steiner budget "
-                    "(%d points added for %d input vertices). Giving up.\n",
-                    b->dt.points.N - n_points_0, n_points_0 - 4);
+                snprintf(sc->fail_reason, sizeof sc->fail_reason,
+                         "edge recovery needs too many Steiner points (%d for %d vertices)",
+                         b->dt.points.N - n_points_0, n_points_0 - 4);
                 return 0;
             }
         }
@@ -2330,6 +2337,7 @@ typedef struct {
 
     double work, max_work;      /* since the last tet */
     bool abort;                 /* out of work or of memory */
+    bool work_limit;            /* it was the work */
 } s_gw;
 
 static void gw_free(s_gw *g)
@@ -2496,7 +2504,7 @@ static int gw_find_apex(s_gw *g)
         }
         if (w < 0) return -1;
         if (gw_accepts(g, w)) return w;
-        if (g->work > g->max_work) g->abort = true;
+        if (g->work > g->max_work) g->abort = g->work_limit = true;
         if (g->abort) return -1;
         g->tried[wi] = true;
     }
@@ -2577,14 +2585,23 @@ static int gw_half(s_scplx *dt,
             g.sign = val->void_sign;
             g.stamp++;
             int w = gw_find_apex(&g);
-            if (g.abort) goto done;
+            if (g.abort) {
+                if (g.work_limit) cdt_fail(sc, "gift-wrapping reached its work limit");
+                goto done;
+            }
             if (w < 0) continue;
             if (!gw_add_tet(&g, w, new_tets_out) || !gw_collect_front(&g)) goto done;
-            if (new_tets_out->N > max_tets) goto done;
+            if (new_tets_out->N > max_tets) {
+                cdt_fail(sc, "gift-wrapping makes too many tets");
+                goto done;
+            }
             g.work = 0.0;
             progress = true;
         }
-        if (!progress) goto done;   /* stuck */
+        if (!progress) {
+            cdt_fail(sc, "gift-wrapping is stuck");
+            goto done;
+        }
     }
 
     if (comm_out)
@@ -2713,7 +2730,7 @@ static bool iarr_contains(const s_dynarray *a, int v)
  * kept half induced (comm seeding -- paper Sec 4.4: the wall triangulation of
  * one side is inherited by the other).
  * On failure the cavity tets are already removed, so the caller must abort
- * the whole attempt (same contract as gift_wrap_face). */
+ * the whole build (same contract as gift_wrap_face). */
 static int commit_mixed(s_scplx *dt,
                         s_half_cavity *Ckeep, const s_dynarray *flkeep, int *l2g,
                         s_half_cavity *Cwrap, int wrap_side,
@@ -2917,51 +2934,10 @@ static void classify_interior_exterior(s_scplx *dt, s_hash_table *constrained,
  * Public entry point
  * ----------------------------------------------------------------------- */
 
-/* Split face fi of mesh into 3 subfaces at its centroid.  The centroid lies
- * on the input surface, so the described domain is unchanged.
- * Returns 1 on success, 0 on allocation failure. */
-static int split_trimesh_face_centroid(s_trimesh *mesh, int fi)
-{
-    int v0 = mesh->faces[fi*3], v1 = mesh->faces[fi*3+1], v2 = mesh->faces[fi*3+2];
-    s_point p0 = mesh->points.p[v0], p1 = mesh->points.p[v1], p2 = mesh->points.p[v2];
-    s_point c = { .x = (p0.x + p1.x + p2.x) / 3.0,
-                  .y = (p0.y + p1.y + p2.y) / 3.0,
-                  .z = (p0.z + p1.z + p2.z) / 3.0 };
-
-    s_point *np = realloc(mesh->points.p, (size_t)(mesh->points.N + 1) * sizeof(s_point));
-    if (!np) return 0;
-    np[mesh->points.N] = c;
-    mesh->points.p = np;
-    int cid = mesh->points.N++;
-
-    int new_Nf = mesh->Nf + 2;
-    int     *nf  = realloc(mesh->faces,    (size_t)new_Nf * 3 * sizeof(int));
-    if (!nf) return 0;
-    mesh->faces = nf;
-    s_point *nn  = realloc(mesh->fnormals, (size_t)new_Nf     * sizeof(s_point));
-    if (!nn) return 0;
-    mesh->fnormals = nn;
-
-    s_point fn = mesh->fnormals[fi];
-    /* Replace fi by (v0,v1,c); append (v1,v2,c) and (v2,v0,c). */
-    mesh->faces[fi*3]   = v0; mesh->faces[fi*3+1] = v1; mesh->faces[fi*3+2] = cid;
-    mesh->faces[mesh->Nf*3]   = v1; mesh->faces[mesh->Nf*3+1] = v2; mesh->faces[mesh->Nf*3+2] = cid;
-    mesh->fnormals[mesh->Nf]  = fn;
-    mesh->Nf++;
-    mesh->faces[mesh->Nf*3]   = v2; mesh->faces[mesh->Nf*3+1] = v0; mesh->faces[mesh->Nf*3+2] = cid;
-    mesh->fnormals[mesh->Nf]  = fn;
-    mesh->Nf++;
-
-    free(mesh->adjacency);
-    mesh->adjacency = NULL;
-    return 1;
-}
-
-static s_scplx cdt_attempt(s_trimesh *working, double TOL,
-                            s_cdt_scratch *sc, int *fail_fi, bool keep_exterior);
+static s_scplx cdt_build(s_trimesh *working, double TOL, s_cdt_scratch *sc, bool keep_exterior);
 
 /* keep_exterior selects the classify policy (see classify_interior_exterior /
- * ncell_is_deleted). */
+ * ncell_is_deleted).  On failure, prints the reason and returns an empty complex. */
 s_scplx cdt_tetrahedralize(const s_trimesh *mesh, double TOL, bool keep_exterior)
 {
     if (!trimesh_is_valid(mesh)) return (s_scplx){0};
@@ -2993,41 +2969,24 @@ s_scplx cdt_tetrahedralize(const s_trimesh *mesh, double TOL, bool keep_exterior
         .f_cover      = { .item_size = sizeof(int[3]) },
         .fl1          = { .item_size = sizeof(s_ncell *) },
         .fl2          = { .item_size = sizeof(s_ncell *) },
+        .fail_fi      = -1,
     };
 
-    /* Steiner-split retry loop: if one face resists recovery (near-degenerate
-     * local configuration), split it at its centroid -- a new point ON the
-     * input surface, so the domain geometry is unchanged -- and rebuild.
-     * (TetGen-style fallback; each round only perturbs the failing spot.)
-     * BACKSTOP ONLY: with the exact one-geometry CDT this should never fire.
-     * A split is a LOUD warning -- it flags a genuine recovery bug to fix at
-     * source, not a routine degeneracy to paper over. */
-    s_scplx result = {0};
-    const int MAX_ROUNDS = 8;
-    for (int round = 0; round < MAX_ROUNDS; round++) {
-        int fail_fi = -1;
-        result = cdt_attempt(&working, TOL, &sc, &fail_fi, keep_exterior);
-        if (result.head) break;
-        if (fail_fi < 0) break;   /* failure not tied to a specific face */
-        fprintf(stderr,
-            "\n**** UNINTENDED CDT FALLBACK (band-aid) ****\n"
-            "  The exact one-geometry CDT FAILED to recover constraint face "
-            "fi=%d and is\n  splitting it at its centroid (round %d/8) to force "
-            "recovery.\n  This is NOT expected and indicates a real recovery "
-            "bug that should be\n  fixed at the source, not papered over.  The "
-            "output remains geometrically\n  correct but the triangulation now "
-            "contains extra Steiner points on the\n  surface (a refinement of "
-            "the input mesh).  PLEASE REPORT with the input.\n"
-            "********************************************\n\n",
-            fail_fi, round);
-        if (!split_trimesh_face_centroid(&working, fail_fi)) break;
+    s_scplx result = cdt_build(&working, TOL, &sc, keep_exterior);
+    if (!result.head) {
+        const char *why = sc.fail_reason[0] ? sc.fail_reason : "internal error or out of memory";
+        if (sc.fail_fi >= 0) {
+            const int *f = &mesh->faces[3 * sc.fail_fi];
+            fprintf(stderr, "cdt_tetrahedralize: face %d (vertices %d, %d, %d) could not be recovered: %s\n",
+                    sc.fail_fi, f[0], f[1], f[2], why);
+        } else fprintf(stderr, "cdt_tetrahedralize: failed: %s\n", why);
     }
 
     cdt_scratch_free(&sc);
     free_trimesh(&working);
 
     /* The build ran in exact_ids mode against a s_implicit_pred_reg that is
-     * destroyed once construction finishes (see cdt_attempt). Reset the
+     * destroyed once construction finishes (see cdt_build). Reset the
      * returned complex to coordinate predicates so it is safe to walk /
      * point-locate afterwards (dtp_orient in exact mode would dereference the
      * freed registry). */
@@ -3046,7 +3005,7 @@ s_tetmesh tetrahedralize_trimesh(const s_vor3d_opts *opts, const s_trimesh *mesh
  * expansion when the two half local DTs agree on the middle wall, a mixed commit
  * when they do not, gift-wrapping when an expansion fails. On success the DT
  * faces now tiling the facet are marked constrained. Returns 1 on success, 0 on
- * failure (the caller abandons the attempt). */
+ * failure (the caller abandons the build). */
 static int recover_facet(s_scplx *dt, s_hash_table *constrained,
                          int va, int vb, int vc, const s_dynarray *ring,
                          s_cdt_scratch *sc)
@@ -3132,7 +3091,7 @@ static int recover_facet(s_scplx *dt, s_hash_table *constrained,
                                           &C2, &sc->fl2, l2g2, sc);
     } else if (ok1 && ok2) {
         /* On failure the cavity is already removed; abandoning the whole
-         * attempt is the only sound continuation. */
+         * build is the only sound continuation. */
         face_ok = commit_mixed(dt, &C1, &sc->fl1, l2g1, &C2, -1, va, vb, vc, sc);
     } else {
         /* try_cavity_expansion GROWS C1/C2 in place (appends verts/tets,
@@ -3154,7 +3113,11 @@ static int recover_facet(s_scplx *dt, s_hash_table *constrained,
     /* Safety net: a "successful" recovery that did not actually produce the
      * facet would make the outer loop retry the same cavity forever. */
     bool conforms = false;
-    if (!facet_conforming(dt, ring, sc, &conforms) || !conforms) goto done;
+    if (!facet_conforming(dt, ring, sc, &conforms)) goto done;
+    if (!conforms) {
+        cdt_fail(sc, "its recovery did not produce it");
+        goto done;
+    }
 
     /* facet_conforming just refilled f_cover with the DT faces tiling the facet. */
     for (unsigned ci = 0; ci < sc->f_cover.N; ci++) {
@@ -3172,13 +3135,10 @@ done:
     return ok;
 }
 
-/* One full CDT attempt (all three stages) on the given working mesh.  On failure
- * returns an empty complex; if the failure is pinned to one constraint face,
- * *fail_fi is set to its index in working->faces (else left at -1).
- * The working mesh is mutated (segment-recovery edge splits, point sync) but remains a
- * valid refinement of the same surface, so the caller can retry with it. */
-static s_scplx cdt_attempt(s_trimesh *working, double TOL,
-                            s_cdt_scratch *sc, int *fail_fi, bool keep_exterior)
+/* The CDT (all three stages) of the working mesh.  On failure returns an empty
+ * complex; sc->fail_fi and sc->fail_reason say why.  The working mesh is mutated:
+ * its points become the DT's (Steiner points added). */
+static s_scplx cdt_build(s_trimesh *working, double TOL, s_cdt_scratch *sc, bool keep_exterior)
 {
     s_scplx dt = {0};
     s_hash_table constrained = {0};
@@ -3229,19 +3189,16 @@ static s_scplx cdt_attempt(s_trimesh *working, double TOL,
         any_missing = false;
 
         /* Guard against surgeries ping-ponging (face A's recovery breaking
-         * face B and vice versa): give up on the first missing face so the
-         * caller splits it. */
+         * face B and vice versa). */
         if (++pass > 30) {
-            for (int fi = 0; fi < working->Nf; fi++) {
+            cdt_fail(sc, "too many recovery passes");
+            for (int fi = 0; fi < working->Nf && sc->fail_fi < 0; fi++) {
                 int corner[3] = { working->faces[fi*3]   + 4,
                                   working->faces[fi*3+1] + 4,
                                   working->faces[fi*3+2] + 4 };
                 if (!facet_ring(sc, fi, corner)) continue;
                 bool conf = false;
-                if (!facet_conforming(&dt, &sc->f_ring, sc, &conf) || !conf) {
-                    *fail_fi = fi;
-                    break;
-                }
+                if (!facet_conforming(&dt, &sc->f_ring, sc, &conf) || !conf) sc->fail_fi = fi;
             }
             goto fail;
         }
@@ -3260,7 +3217,7 @@ static s_scplx cdt_attempt(s_trimesh *working, double TOL,
             bool conforms = false;
             if (!facet_ring(sc, fi, corner) ||
                 !facet_conforming(&dt, &sc->f_ring, sc, &conforms)) {
-                *fail_fi = fi;
+                sc->fail_fi = fi;
                 goto fail;
             }
             if (conforms) {
@@ -3273,7 +3230,7 @@ static s_scplx cdt_attempt(s_trimesh *working, double TOL,
             any_missing = true;
             if (!recover_facet(&dt, &constrained, corner[0], corner[1], corner[2],
                                &sc->f_ring, sc)) {
-                *fail_fi = fi;
+                sc->fail_fi = fi;
                 goto fail;
             }
         }
