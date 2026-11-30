@@ -323,7 +323,7 @@ static bool p_locally_redundant_in_ncell(const s_scplx *scplx, const s_ncell *nc
      * same perturbation as regularity (insphere_sos), matching the flips: p on
      * the orthosphere is NOT above the lifted hull and its power cell can be
      * full-dimensional, so "tie -> drop" would lose real points.  A p whose
-     * power cell is exactly flat is always dropped. */
+     * power cell is exactly flat is redundant in the perturbed input. */
     int s = test_orthosphere(4, v, w, scplx->points.p[p_id],
                              scplx->weights[p_id]);
     if (s == 0)

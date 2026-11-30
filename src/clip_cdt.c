@@ -41,9 +41,9 @@ struct inc_ctx {
     struct inc_memo *memo;
 };
 
-/* Close the incidence under tet face f == bisector {s, coinc[f]}.  Two
- * bisectors of s never coincide: the middle one of the three collinear seeds
- * would have a flat power cell, and the DT drops such seeds. */
+/* Close the incidence under tet face f == bisector {s, coinc[f]}.  Assumes
+ * that no two bisectors of s coincide: the middle one of the three collinear
+ * seeds would have a flat power cell, and the DT tie rule makes it redundant. */
 static void inc_close(s_vlabel *lb, const struct inc_ctx *X)
 {
     if (!X->tet_vids) return;
