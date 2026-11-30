@@ -240,15 +240,21 @@ struct clip_cellbuf {
         free((cb).memo.head); (cb).memo.head = NULL; dynarray_free(&(cb).memo.e); } while (0)
 
 /* Emit the outward facet fans of an exact piece lattice (pts/L = the candidates
- * it was built from) into the cell accumulator `acc` (items: s_surf_tri), each
+ * it was built from) into the cell accumulator `acc`: its vertices, then the fans, each
  * triangle tagged with its supporting plane: bisector {seed_id, t} or the GLOBAL
  * CDT face of local tet face f (tet_vids; NULL for an interior whole cell, whose
  * facets are all bisectors). Interior faces cancel in build_cell_surface. nbr:
  * the bisector partner, -1 on tet faces with bit set in bmask (domain boundary),
  * also when the face lies in a bisector. Returns 1 OK, 0 allocation error. */
 static int pcomb_emit(const s_pcomb *C, const s_point *pts, const s_vlabel *L,
-                      int seed_id, const int *tet_vids, unsigned bmask, s_dynarray *acc)
+                      int seed_id, const int *tet_vids, unsigned bmask, s_surf_acc *acc)
 {
+    int base = (int)acc->vtx.N;
+    for (int v = 0; v < C->nv; v++) {
+        int r = C->vrep[v];
+        s_surf_vtx sv = { .key = L[r].key, .p = pts[r] };
+        if (!dynarray_push(&acc->vtx, &sv)) return 0;
+    }
     for (int f = 0; f < C->nf; f++) {
         int c = C->fplane[f];
         s_pkey plane;
@@ -259,15 +265,11 @@ static int pcomb_emit(const s_pcomb *C, const s_point *pts, const s_vlabel *L,
         }
         int o = C->foff[f], k = C->foff[f+1] - o;
         for (int i = 1; i + 1 < k; i++) {
-            int v[3] = { C->fv[o], C->fv[o+i], C->fv[o+i+1] };
             s_surf_tri tri;
             tri.plane = plane;
             tri.nbr   = c >= 0 && !(C->fcoinc[f] >= 0 && (bmask >> C->fcoinc[f] & 1u)) ? c : -1;
-            for (int q = 0; q < 3; q++) {
-                int r = C->vrep[v[q]];
-                tri.v[q].key = L[r].key; tri.v[q].p = pts[r];
-            }
-            if (!dynarray_push(acc, &tri)) return 0;
+            tri.v[0] = base + C->fv[o]; tri.v[1] = base + C->fv[o+i]; tri.v[2] = base + C->fv[o+i+1];
+            if (!dynarray_push(&acc->tri, &tri)) return 0;
         }
     }
     return 1;
@@ -861,8 +863,8 @@ typedef struct { double w; int owner; int o; int r; } s_ms_heap;
 
 /* (plane, slot) record: per-cell PK_FACE adjacency grouping (piece components). */
 typedef struct { s_pkey plane; int piece; } s_ms_fr;   /* piece = slot index */
-/* Per-cell piece slot (filled by clip_cdt_domain): surface range start + piece index. */
-typedef struct { int off; int piece; double vol; } s_piece_slot;
+/* Per-cell piece slot (filled by clip_cdt_domain): start of its surface ranges + piece index. */
+typedef struct { int tri_off, vtx_off; int piece; double vol; } s_piece_slot;
 static int ms_fr_cmp(const void *A, const void *B)
 {
     const s_ms_fr *a = (const s_ms_fr *)A, *b = (const s_ms_fr *)B;
@@ -952,12 +954,12 @@ static size_t ms_tw_hash(const void *k)
     return h;
 }
 static bool ms_tw_equals(const void *a, const void *b) { return memcmp(a, b, sizeof(s_ms_twkey)) == 0; }
-static s_ms_twkey ms_tw_key(int cell, const s_surf_tri *tr)
+static s_ms_twkey ms_tw_key(int cell, const s_surf_tri *tr, const s_surf_vtx *sv)
 {
     s_ms_twkey k;
     memset(&k, 0, sizeof k);
     k.cell = cell; k.plane = tr->plane;
-    s_vkey v[3] = { tr->v[0].key, tr->v[1].key, tr->v[2].key };
+    s_vkey v[3] = { sv[tr->v[0]].key, sv[tr->v[1]].key, sv[tr->v[2]].key };
     for (int a = 0; a < 2; a++)
         for (int b = 0; b < 2 - a; b++)
             if (sv_vkey_cmp(v[b], v[b+1]) > 0) { s_vkey t = v[b]; v[b] = v[b+1]; v[b+1] = t; }
@@ -966,7 +968,7 @@ static s_ms_twkey ms_tw_key(int cell, const s_surf_tri *tr)
 }
 
 static int merge_stray_components(const s_points *real_seeds,
-                                  int N, s_dynarray *surf, s_dynarray *pcs,
+                                  int N, s_surf_acc *surf, s_dynarray *pcs,
                                   s_dynarray *piece_tri_off, s_vcell *vcells)
 {
     int rc = 0;
@@ -992,13 +994,13 @@ static int merge_stray_components(const s_points *real_seeds,
         for (int p = 0; p < np; p++) par[p] = p;
 
         /* Gather (PK_FACE plane, piece) records, sort, union pieces sharing a plane. */
-        size_t nt = surf[i].N;
+        size_t nt = surf[i].tri.N;
         s_ms_fr *fr = malloc((nt ? nt : 1) * sizeof(s_ms_fr));
         if (!fr) { free(par); goto cleanup; }
         int nfr = 0, p = 0;
         for (size_t t = 0; t < nt; t++) {
-            while (p + 1 < np && (int)t >= sl[p + 1].off) p++;   /* slot owning triangle t */
-            const s_surf_tri *tr = (const s_surf_tri *)dynarray_get_ptr_c(&surf[i], t);
+            while (p + 1 < np && (int)t >= sl[p + 1].tri_off) p++;   /* slot owning triangle t */
+            const s_surf_tri *tr = (const s_surf_tri *)dynarray_get_ptr_c(&surf[i].tri, t);
             if (tr->plane.tag == PK_FACE) fr[nfr++] = (s_ms_fr){ tr->plane, p };
         }
         qsort(fr, (size_t)nfr, sizeof(s_ms_fr), ms_fr_cmp);
@@ -1063,7 +1065,7 @@ static int merge_stray_components(const s_points *real_seeds,
 
     /* ---- component-adjacency graph from shared bisector edges ---- */
     size_t ner_max = 0;
-    for (int i = 0; i < N; i++) ner_max += 3 * surf[i].N;   /* 3 directed edges / triangle */
+    for (int i = 0; i < N; i++) ner_max += 3 * surf[i].tri.N;   /* 3 directed edges / triangle */
     s_ms_er *er = malloc((ner_max ? ner_max : 1) * sizeof(s_ms_er));
     if (!er) goto cleanup;
     int ner = 0;
@@ -1071,15 +1073,17 @@ static int merge_stray_components(const s_points *real_seeds,
         int np = (int)piece_tri_off[i].N - 1;
         if (np <= 0) continue;
         const s_piece_slot *sl = (const s_piece_slot *)piece_tri_off[i].items;
-        size_t nt = surf[i].N;
+        const s_surf_vtx *sv = (const s_surf_vtx *)surf[i].vtx.items;
+        size_t nt = surf[i].tri.N;
         int p = 0;
         for (size_t t = 0; t < nt; t++) {
-            while (p + 1 < np && (int)t >= sl[p + 1].off) p++;
-            const s_surf_tri *tr = (const s_surf_tri *)dynarray_get_ptr_c(&surf[i], t);
+            while (p + 1 < np && (int)t >= sl[p + 1].tri_off) p++;
+            const s_surf_tri *tr = (const s_surf_tri *)dynarray_get_ptr_c(&surf[i].tri, t);
             if (tr->plane.tag != PK_BIS) continue;
             int nd = node_off[i] + piece_comp[i][p];
             for (int k = 0; k < 3; k++) {
-                s_vkey va = tr->v[k].key, vb = tr->v[(k + 1) % 3].key;
+                const s_surf_vtx *A = &sv[tr->v[k]], *B = &sv[tr->v[(k + 1) % 3]];
+                s_vkey va = A->key, vb = B->key;
                 int cmp = sv_vkey_cmp(va, vb);
                 if (cmp == 0) continue;                    /* degenerate edge */
                 s_ms_er e;
@@ -1088,7 +1092,7 @@ static int merge_stray_components(const s_points *real_seeds,
                 e.hi = cmp < 0 ? vb : va;
                 e.node = nd;
                 e.sign = cmp < 0 ? 1 : -1;                 /* +1 if va<vb (edge lo->hi) */
-                e.len = norm(subtract_points(tr->v[k].p, tr->v[(k + 1) % 3].p));
+                e.len = norm(subtract_points(A->p, B->p));
                 er[ner++] = e;
             }
         }
@@ -1183,7 +1187,7 @@ static int merge_stray_components(const s_points *real_seeds,
     free(adj_off); free(adj_nbr); free(adj_w); free(heap);
 
     /* ---- re-extract merged surfaces + reassign pieces/volume ---- */
-    s_dynarray *merged = calloc((size_t)N, sizeof(s_dynarray));
+    s_surf_acc *merged = calloc((size_t)N, sizeof(s_surf_acc));
     int        *own_n  = calloc((size_t)N, sizeof(int));
     double     *own_v  = calloc((size_t)N, sizeof(double));
     s_convh   **newp   = calloc((size_t)N, sizeof(s_convh *));
@@ -1193,29 +1197,31 @@ static int merge_stray_components(const s_points *real_seeds,
         free(label); free(merged); free(own_n); free(own_v); free(newp); free(news); free(newsn);
         goto cleanup;
     }
-    for (int s = 0; s < N; s++) merged[s] = dynarray_initialize(sizeof(s_surf_tri), 8);
+    int merged_ok = 1;
+    for (int s = 0; s < N && merged_ok; s++) merged_ok = surf_acc_init(&merged[s]);
 
     /* Twin table: final owner of every bisector triangle, keyed by its emitting
      * cell, so each triangle's nbr can be rewritten to the owner across it. */
     size_t n_bis = 0;
     for (int i = 0; i < N; i++)
-        for (size_t t = 0; t < surf[i].N; t++)
-            if (((const s_surf_tri *)dynarray_get_ptr_c(&surf[i], t))->plane.tag == PK_BIS) n_bis++;
+        for (size_t t = 0; t < surf[i].tri.N; t++)
+            if (((const s_surf_tri *)dynarray_get_ptr_c(&surf[i].tri, t))->plane.tag == PK_BIS) n_bis++;
     s_hash_table tw, cp;
     int tw_ok = hash_init(&tw, sizeof(s_ms_twkey), sizeof(int), 2 * n_bis + 1, n_bis + 1,
                           ms_tw_hash, ms_tw_equals, NULL);
     int cp_ok = hash_init(&cp, sizeof(s_ms_cpkey), sizeof(int), 2 * n_bis + 1, n_bis + 1,
                           ms_cp_hash, ms_cp_equals, NULL);
-    int passA_ok = tw_ok && cp_ok;
+    int passA_ok = merged_ok && tw_ok && cp_ok;
     for (int i = 0; i < N && passA_ok; i++) {
         int np = (int)piece_tri_off[i].N - 1;
+        const s_surf_vtx *sv = (const s_surf_vtx *)surf[i].vtx.items;
         const s_piece_slot *sl = (const s_piece_slot *)piece_tri_off[i].items;
         for (int q = 0; q < np && passA_ok; q++) {
             int s = label[node_off[i] + piece_comp[i][q]];
-            for (int t = sl[q].off; t < sl[q + 1].off; t++) {
-                const s_surf_tri *tr = (const s_surf_tri *)dynarray_get_ptr_c(&surf[i], (size_t)t);
+            for (int t = sl[q].tri_off; t < sl[q + 1].tri_off; t++) {
+                const s_surf_tri *tr = (const s_surf_tri *)dynarray_get_ptr_c(&surf[i].tri, (size_t)t);
                 if (tr->plane.tag != PK_BIS) continue;
-                s_ms_twkey k = ms_tw_key(i, tr);
+                s_ms_twkey k = ms_tw_key(i, tr, sv);
                 int *o = (int *)hash_get_or_create(&tw, &k);
                 s_ms_cpkey kc = { i, tr->plane };
                 int *oc = (int *)hash_get_or_create(&cp, &kc);
@@ -1230,6 +1236,7 @@ static int merge_stray_components(const s_points *real_seeds,
     /* Pass A: tally owned pieces/volume and concatenate owned triangles per seed. */
     for (int i = 0; i < N && passA_ok; i++) {
         int np = (int)piece_tri_off[i].N - 1;
+        const s_surf_vtx *sv = (const s_surf_vtx *)surf[i].vtx.items;
         const s_piece_slot *sl = (const s_piece_slot *)piece_tri_off[i].items;
         for (int q = 0; q < np && passA_ok; q++) {
             int s = label[node_off[i] + piece_comp[i][q]];
@@ -1237,14 +1244,17 @@ static int merge_stray_components(const s_points *real_seeds,
                 own_n[s]++;
                 own_v[s] += sl[q].vol;
             }
-            for (int t = sl[q].off; t < sl[q + 1].off; t++) {
-                s_surf_tri tr = *(const s_surf_tri *)dynarray_get_ptr_c(&surf[i], (size_t)t);
+            int shift = (int)merged[s].vtx.N - sl[q].vtx_off;
+            for (int v = sl[q].vtx_off; v < sl[q + 1].vtx_off && passA_ok; v++)
+                passA_ok = dynarray_push(&merged[s].vtx, &sv[v]);
+            for (int t = sl[q].tri_off; t < sl[q + 1].tri_off && passA_ok; t++) {
+                s_surf_tri tr = *(const s_surf_tri *)dynarray_get_ptr_c(&surf[i].tri, (size_t)t);
                 if (tr.plane.tag == PK_BIS) {
                     int j = tr.plane.a == i ? tr.plane.b : tr.plane.a;
                     s_ms_cpkey kc = { j, tr.plane };
                     const int *o = (const int *)hash_get(&cp, &kc);
                     if (!o || *o <= 0) {
-                        s_ms_twkey k = ms_tw_key(j, &tr);
+                        s_ms_twkey k = ms_tw_key(j, &tr, sv);
                         o = (const int *)hash_get(&tw, &k);
                     }
                     if (!o || *o <= 0) {
@@ -1254,7 +1264,8 @@ static int merge_stray_components(const s_points *real_seeds,
                     }
                     tr.nbr = *o - 1;
                 }
-                if (!dynarray_push(&merged[s], &tr)) { passA_ok = 0; break; }
+                for (int k = 0; k < 3; k++) tr.v[k] += shift;
+                if (!dynarray_push(&merged[s].tri, &tr)) { passA_ok = 0; break; }
             }
         }
     }
@@ -1273,7 +1284,7 @@ static int merge_stray_components(const s_points *real_seeds,
         news[s] = sm; newsn[s] = sn;   /* r==0 -> sm NULL, sn 0 (empty surface) */
     }
 
-    for (int s = 0; s < N; s++) dynarray_free(&merged[s]);
+    for (int s = 0; s < N; s++) surf_acc_free(&merged[s]);
     free(merged);
 
     if (passB_ok) {
@@ -1329,7 +1340,7 @@ cleanup:
  * 0 flat (nothing kept), -1 error (message printed for a failed lattice). */
 static int keep_lattice_piece(const s_pcomb *pc, const struct clip_cellbuf *cb, int i,
                               const int *tet_vids, unsigned bmask,
-                              s_dynarray *surf_i, s_dynarray *pcs_i,
+                              s_surf_acc *surf_i, s_dynarray *pcs_i,
                               s_dynarray *slots_i, double *vol_i)
 {
     if (pc->status == PC_NOMEM) return -1;
@@ -1339,7 +1350,7 @@ static int keep_lattice_piece(const s_pcomb *pc, const struct clip_cellbuf *cb, 
     if (!pcomb_to_convh(pc, (const s_point *)cb->pts.items, &piece)) return -1;
     double v = pc->volume > 0.0 ? pc->volume : 0.0;
     if (slots_i) {
-        s_piece_slot sl = { (int)surf_i->N, (int)pcs_i->N, v };
+        s_piece_slot sl = { (int)surf_i->tri.N, (int)surf_i->vtx.N, (int)pcs_i->N, v };
         if (!dynarray_push(slots_i, &sl)) { free_convhull(&piece); return -1; }
     }
     if (!pcomb_emit(pc, (const s_point *)cb->pts.items, (const s_vlabel *)cb->cand.items,
@@ -1368,11 +1379,12 @@ int clip_cdt_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
     int  *resolved = NULL;                                /* per-dual containing tet id */
     char *cellkind = NULL;                                /* 0 interior, 1 boundary */
     s_dynarray *pcs   = calloc((size_t)N, sizeof(s_dynarray));
-    s_dynarray *surf  = calloc((size_t)N, sizeof(s_dynarray));
+    s_surf_acc *surf  = calloc((size_t)N, sizeof(s_surf_acc));
     /* merge_strays: per-cell s_piece_slot array. One slot per piece that
      * has a hull (pcs) and/or exact surface triangles (the two can differ at
-     * sub-ulp features); slot p's triangles are [off[p], off[p+1]) in surf[i],
-     * its hull is pcs[i][hull] (-1 none). A final {surf[i].N, -1} closes it. */
+     * sub-ulp features); slot p's triangles are [tri_off[p], tri_off[p+1]) in surf[i].tri,
+     * its vertices the same range of vtx_off in surf[i].vtx,
+     * its hull is pcs[i][hull] (-1 none). A final slot (piece -1) closes it. */
     s_dynarray *piece_tri_off = merge_strays ? calloc((size_t)N, sizeof(s_dynarray)) : NULL;
     double     *vol   = calloc((size_t)N, sizeof(double));
     int        *stamp = calloc((size_t)N, sizeof(int));   /* per-cell visit stamp */
@@ -1382,7 +1394,7 @@ int clip_cdt_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
         !vol || !stamp || !queue.items) goto err_early;
     for (int i = 0; i < N; i++) {
         pcs[i]  = dynarray_initialize(sizeof(s_convh), 2);
-        surf[i] = dynarray_initialize(sizeof(s_surf_tri), 8);
+        if (!surf_acc_init(&surf[i])) goto err;
         if (merge_strays) piece_tri_off[i] = dynarray_initialize(sizeof(s_piece_slot), 4);
     }
 
@@ -1584,7 +1596,7 @@ int clip_cdt_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
         /* Close each cell's piece_tri_off with the final offset (= end of
          * the last piece's triangles), now that all pieces are emitted. */
         for (int i = 0; i < N; i++) {
-            s_piece_slot sl = { (int)surf[i].N, -1, 0.0 };
+            s_piece_slot sl = { (int)surf[i].tri.N, (int)surf[i].vtx.N, -1, 0.0 };
             if (!dynarray_push(&piece_tri_off[i], &sl)) goto err;
         }
         /* Reassign stray components so each seed owns one connected
@@ -1593,7 +1605,7 @@ int clip_cdt_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
             goto err;   /* pieces still owned by pcs[]; err path frees them */
         for (int i = 0; i < N; i++) {
             dynarray_free(&pcs[i]);          /* buffer only; s_convh moved into vcells */
-            dynarray_free(&surf[i]);
+            surf_acc_free(&surf[i]);
             dynarray_free(&piece_tri_off[i]);
         }
     } else {
@@ -1622,14 +1634,14 @@ int clip_cdt_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
                         }
                         dynarray_free(&pcs[q]);
                     }
-                    for (int q = i; q < N; q++) dynarray_free(&surf[q]);
+                    for (int q = i; q < N; q++) surf_acc_free(&surf[q]);
                     goto err_early;
                 }
                 if (rs == 1) {
                     vcells[i].surface   = sm;
                     vcells[i].N_surface = sn;
                 }
-                dynarray_free(&surf[i]);
+                surf_acc_free(&surf[i]);
             }
         }
     }
@@ -1645,7 +1657,7 @@ err:
             s_convh pp; dynarray_get_value(&pcs[i], q, &pp); free_convhull(&pp);
         }
         dynarray_free(&pcs[i]);
-        if (surf) dynarray_free(&surf[i]);
+        if (surf) surf_acc_free(&surf[i]);
         if (piece_tri_off) dynarray_free(&piece_tri_off[i]);
     }
 err_early:

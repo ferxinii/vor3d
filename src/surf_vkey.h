@@ -55,7 +55,7 @@ typedef struct vlabel {
                                     vertex ids (1 vertex, 2 edge, 3 face), -1 unused */
 } s_vlabel;
 
-/* One triangle corner emitted to a cell's surface accumulator. */
+/* One vertex of a piece. */
 typedef struct surf_vtx {
     s_vkey  key;
     s_point p;
@@ -68,13 +68,34 @@ typedef struct surf_vtx {
 typedef enum { PK_BIS = 0, PK_FACE } e_pkind;
 typedef struct pkey { int32_t tag, a, b, c; } s_pkey;   /* 16 bytes, no padding */
 
-/* One facet-fan triangle emitted to the accumulator: supporting plane, 3 corners
+/* One facet-fan triangle: supporting plane, 3 corners (indices into s_surf_acc.vtx)
  * and the cell across it (bisector partner, -1 = domain boundary). */
 typedef struct surf_tri {
-    s_pkey     plane;
-    s_surf_vtx v[3];
-    int32_t    nbr;
+    s_pkey  plane;
+    int32_t v[3];
+    int32_t nbr;
 } s_surf_tri;
+
+/* Surface accumulator of one cell. */
+typedef struct surf_acc {
+    s_dynarray vtx;              /* s_surf_vtx, each vertex of a piece once */
+    s_dynarray tri;              /* s_surf_tri */
+} s_surf_acc;
+
+static inline void surf_acc_free(s_surf_acc *acc)
+{
+    dynarray_free(&acc->vtx); dynarray_free(&acc->tri);
+}
+
+/* Returns 0 on allocation error (*acc zeroed). */
+static inline int surf_acc_init(s_surf_acc *acc)
+{
+    acc->vtx = dynarray_initialize(sizeof(s_surf_vtx), 8);
+    acc->tri = dynarray_initialize(sizeof(s_surf_tri), 8);
+    if (acc->vtx.items && acc->tri.items) return 1;
+    surf_acc_free(acc);
+    return 0;
+}
 
 
 /* ---- small canonicalisation helpers ------------------------------------ */
@@ -217,11 +238,11 @@ static inline int vlabel_has_bis(const s_vlabel *L, int t)
 /* ---- per-cell assembly ----------------------------------------------------
  *
  * Every piece emits the outward fans of its exact facets (piece_comb.h), each
- * triangle tagged with its supporting plane (s_pkey) and corner keys. Piece
+ * triangle tagged with its supporting plane (s_pkey), each vertex with its key. Piece
  * facets are conforming (exact incidence: no T-junctions) and a fan starts at
  * the facet's min-key vertex, so the polygon cell ^ F of an interior CDT face F
  * is emitted twice with the SAME triangles, opposite orientation. The surface
- * is therefore: weld corners by key, cancel opposite (plane, vertex set)
+ * is therefore: weld vertices by key, cancel opposite (plane, vertex set)
  * triangle pairs, keep the rest. No coordinate is compared anywhere. */
 
 /* Undirected edge -> incident-triangle bucket, for splitting the assembled
@@ -259,45 +280,47 @@ static inline bool tkey_equals(const void *a, const void *b)
     return memcmp(a, b, sizeof(s_tkey)) == 0;
 }
 
-/* `tris` holds the facet-fan triangles of every piece of the cell. Assembles the
+/* `acc` holds the vertices and facet-fan triangles of every piece of the cell. Assembles the
  * boundary surface and splits it into connected components (a pinched cell yields
  * >1). On success fills *out_meshes (malloc'd array, caller frees each + the
  * array) and *out_n (>= 1). Returns 1 (built), 0 (empty), -1 (alloc, or a component
  * that is not a closed manifold: printed, the caller fails the whole diagram). */
-static inline int build_cell_surface(const s_dynarray *tris, int cell_seed,
+static inline int build_cell_surface(const s_surf_acc *acc, int cell_seed,
                                      s_vcell_surface **out_meshes, int *out_n)
 {
     *out_meshes = NULL; *out_n = 0;
-    size_t Ntri = tris->N;
+    size_t Ntri = acc->tri.N, Nsv = acc->vtx.N;
+    const s_surf_tri *tris = (const s_surf_tri *)acc->tri.items;
+    const s_surf_vtx *verts = (const s_surf_vtx *)acc->vtx.items;
     if (Ntri == 0) return 0;
 
-    /* 1. Weld corners by key (exact identity: equal keys <=> same point). */
+    /* 1. Weld vertices by key (exact identity: equal keys <=> same point), numbered
+     *    in the order the triangles first use them. */
     s_hash_table vh;                                  /* key -> 1-based vertex id */
-    if (!hash_init(&vh, sizeof(s_vkey), sizeof(int), 6 * Ntri + 1, 3 * Ntri,
+    if (!hash_init(&vh, sizeof(s_vkey), sizeof(int), 2 * Nsv + 1, Nsv,
                    vkey_hash, vkey_equals, NULL)) return -1;
-    s_point *coords = (s_point *)malloc(sizeof(s_point) * 3 * Ntri);
-    int     *tid    = (int *)malloc(sizeof(int) * 3 * Ntri);
-    if (!coords || !tid) { free(coords); free(tid); hash_free(&vh); return -1; }
+    s_point *coords = (s_point *)malloc(sizeof(s_point) * Nsv);
+    int     *wid    = (int *)calloc(Nsv, sizeof(int));        /* stored vertex -> welded, 0 unset */
+    if (!coords || !wid) { free(coords); free(wid); hash_free(&vh); return -1; }
     int Nv = 0, err = 0;
-    for (size_t t = 0; t < Ntri && !err; t++) {
-        const s_surf_tri *tr = (const s_surf_tri *)dynarray_get_ptr_c(tris, t);
-        for (int k = 0; k < 3; k++) {
-            int *slot = (int *)hash_get_or_create(&vh, &tr->v[k].key);
-            if (!slot) { err = 1; break; }
-            if (*slot == 0) { *slot = ++Nv; coords[Nv - 1] = tr->v[k].p; }
-            tid[3*t + k] = *slot - 1;
-        }
+    for (size_t t = 0; t < Ntri && !err; t++) for (int k = 0; k < 3; k++) {
+        int v = tris[t].v[k];
+        if (wid[v]) continue;
+        int *slot = (int *)hash_get_or_create(&vh, &verts[v].key);
+        if (!slot) { err = 1; break; }
+        if (*slot == 0) { *slot = ++Nv; coords[Nv - 1] = verts[v].p; }
+        wid[v] = *slot;
     }
     hash_free(&vh);
-    if (err) { free(coords); free(tid); return -1; }
+    if (err) { free(coords); free(wid); return -1; }
 
     /* 2. Cancel opposite copies of the same triangle on the same plane. */
     s_hash_table th;
     if (!hash_init(&th, sizeof(s_tkey), sizeof(s_tval), 2 * Ntri + 1, Ntri,
-                   tkey_hash, tkey_equals, NULL)) { free(coords); free(tid); return -1; }
+                   tkey_hash, tkey_equals, NULL)) { free(coords); free(wid); return -1; }
     for (size_t t = 0; t < Ntri && !err; t++) {
-        const s_surf_tri *tr = (const s_surf_tri *)dynarray_get_ptr_c(tris, t);
-        int32_t a = tid[3*t], b = tid[3*t+1], c = tid[3*t+2];
+        const s_surf_tri *tr = &tris[t];
+        int32_t a = wid[tr->v[0]] - 1, b = wid[tr->v[1]] - 1, c = wid[tr->v[2]] - 1;
         if (a == b || b == c || a == c) continue;     /* cannot happen: distinct piece vertices */
         int32_t s0 = a, s1 = b, s2 = c, par = 1;
         if (s0 > s1) { int32_t x = s0; s0 = s1; s1 = x; par = -par; }
@@ -313,7 +336,7 @@ static inline int build_cell_surface(const s_dynarray *tris, int cell_seed,
             r->tri[0] = a; r->tri[1] = b; r->tri[2] = c; r->nbr = tr->nbr;
         }
     }
-    free(tid);
+    free(wid);
     if (err) { hash_free(&th); free(coords); return -1; }
     size_t nk = th.size;
     s_tval *tv = (s_tval *)malloc(sizeof(s_tval) * (nk ? nk : 1));
