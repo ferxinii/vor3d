@@ -67,7 +67,7 @@ static int dd_pts(s_point a, s_point b, s_point c, s_point d, s_point e, s_point
  *
  * Returns test_orthosphere convention: +1 inside/conflict, -1 outside.
  * Resolution ladder on ties: L1 symbolic leading term (below); L2 exact finite
- * orthosphere (orthosphere_tiebreak); L3 weight-SoS (insphere_sos).  A 0 can
+ * orthosphere (orthosphere_tiebreak); L3 perturbation (insphere_sos).  A 0 can
  * only escape if the five points are exactly coplanar, which the flat-tet
  * guard upstream prevents. */
 /* Ladder level L2: finite-orthosphere evaluation of the same 5 points, used to
@@ -88,11 +88,16 @@ static int orthosphere_tiebreak(const s_scplx *scplx, const int def[4], int o_id
                             scplx->weights ? scplx->weights[o_id] : 0.0);
 }
 
-/* Ladder level L3: deterministic weight-SoS when the exact finite
+/* Ladder level L3: deterministic perturbation when the exact finite
  * determinant D5 of the 5 points (rows def[0..3], o) is itself zero, i.e. the
  * actual configuration is genuinely degenerate (weighted-cospherical).
  *
- * Perturbation model: w_i -> w_i + eps^(2^id_i), eps -> 0+.  Distinct global
+ * Weighted: first w_i -> w_i + delta |p_i|^2, delta -> 0+, whose sign is minus
+ * the unweighted insphere.  |p|^2 is strictly convex, so a seed whose power cell
+ * is exactly flat becomes redundant, for any input order.  Then (eps << delta)
+ * the weight-SoS by id.  Unweighted: only the latter.
+ *
+ * Weight-SoS by id: w_i -> w_i + eps^(2^id_i), eps -> 0+.  Distinct global
  * ids give distinct eps-powers; the SMALLEST id dominates (sentinels 0..3
  * resolve first, in fixed order).  D5 is linear in each w_j, which appears
  * only in entry (row j, lift column) with coefficient -1, so
@@ -115,6 +120,11 @@ static int insphere_sos(const s_scplx *scplx, const int def[4], int o_id)
 
     int base = or3_pts(P[0], P[1], P[2], P[3]);
     if (base == 0) return 0;   /* flat definers: pre-guarded upstream */
+
+    if (scplx->weights) {
+        int in = test_insphere(P, P[4]);
+        if (in != 0) return -in;
+    }
 
     int order[5] = { 0, 1, 2, 3, 4 };
     for (int i = 1; i < 5; i++) {   /* insertion sort by ascending id */
@@ -170,7 +180,7 @@ static int insphere_sentinel(const s_scplx *scplx, const int def[4], int o_id)
     if (r != 0) return r;                              /* L1: symbolic */
     r = orthosphere_tiebreak(scplx, def, o_id);        /* L2: exact finite */
     if (r != 0) return r;
-    return insphere_sos(scplx, def, o_id);             /* L3: weight-SoS */
+    return insphere_sos(scplx, def, o_id);             /* L3: perturbation */
 }
 
 bool are_locally_delaunay(const s_scplx *scplx, const s_ncell *ncell, int id_opposite,
@@ -200,7 +210,7 @@ bool are_locally_delaunay(const s_scplx *scplx, const s_ncell *ncell, int id_opp
 
         if (nsent == 0 && !o_sent) {
             /* Case A: all five points finite -> genuine finite orthosphere;
-             * exact tie (weighted-cospherical) resolved by weight-SoS. */
+             * exact tie (weighted-cospherical) resolved by insphere_sos. */
             s_point coords1[4]; extract_vertices_ncell(scplx, ncell, coords1);
             double weights1[4]; extract_weights_ncell(scplx, ncell, weights1);
             in1 = test_orthosphere(4, coords1, weights1,
@@ -293,7 +303,7 @@ static bool p_locally_redundant_in_ncell(const s_scplx *scplx, const s_ncell *nc
      * only decides the degenerate ON-hull ties (p exactly on a hull edge or
      * face of the current point set), where true redundancy DOES depend on
      * weights: L2 evaluates the finite orthosphere with the real weights, L3
-     * weight-SoS.  alpha-mol resolves those ties with weight-blind coordinate
+     * insphere_sos.  alpha-mol resolves those ties with weight-blind coordinate
      * SoS and tolerates the resulting flat tets; we forbid flat tets, so the
      * weight-aware drop at insertion is the consistent choice.  This replaces
      * the old blanket any-sentinel early-out (only approximate on ties). */
@@ -310,10 +320,10 @@ static bool p_locally_redundant_in_ncell(const s_scplx *scplx, const s_ncell *nc
      * Sec. 4).  test_orthosphere returns -1 exactly in that case (+1 == in
      * conflict, must insert).  The exact tie pi == 0 (p on the orthosphere,
      * e.g. grid data with cospherical equal-weight points) is resolved by the
-     * same weight-SoS chain as regularity: p on the orthosphere is NOT above
-     * the lifted hull, and its power cell can be full-dimensional, so the old
-     * "tie -> drop" heuristic silently lost real points; consistent SoS keeps
-     * or drops per the perturbed configuration, matching the flips. */
+     * same perturbation as regularity (insphere_sos), matching the flips: p on
+     * the orthosphere is NOT above the lifted hull and its power cell can be
+     * full-dimensional, so "tie -> drop" would lose real points.  A p whose
+     * power cell is exactly flat is always dropped. */
     int s = test_orthosphere(4, v, w, scplx->points.p[p_id],
                              scplx->weights[p_id]);
     if (s == 0)

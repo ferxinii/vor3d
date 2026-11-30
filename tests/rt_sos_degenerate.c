@@ -19,6 +19,11 @@
  *
  * Both run at weights all-0 and all-0.5 (RT invariant under uniform shift).
  *
+ * Fixture 3: weighted seeds where one power cell is exactly flat (a segment or
+ *   a square and its middle point, lifted point on the lower hull). The flat
+ *   seed must be dropped for every input order, and the diagrams on the lshape
+ *   (non-convex route) and on its hull (convex route) must fill the domain.
+ *
  * Built and run by CTest (tests/CMakeLists.txt).
  * --------------------------------------------------------------------------- */
 
@@ -27,6 +32,7 @@
 #include "gtests.h"
 #include "points.h"
 #include "convh.h"
+#include "vor3d.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
@@ -107,6 +113,68 @@ static void run_fixture(const char *name, const s_points *pts, double wval)
     free(w);
 }
 
+/* Seed 0 is flat. Every input order; pair: seeds 1 and 2 must be adjacent. */
+static void run_flat(const char *name, const s_vor3d_domain *dom, int N,
+                     const s_point *p, const double *w, int pair)
+{
+    int total = 1, bad_dgm = 0, bad_vol = 0, bad_kept = 0, bad_adj = 0;
+    for (int i = 2; i <= N; i++) total *= i;
+    for (int id = 0; id < total; id++) {
+        int ord[5], pos[5], kept[5];
+        s_point P[5]; double W[5];
+        for (int i = 0; i < N; i++) ord[i] = i;
+        for (int i = N - 1, x = id; i > 0; i--) {   /* id -> permutation */
+            int j = x % (i + 1), k = ord[i];
+            x /= i + 1; ord[i] = ord[j]; ord[j] = k;
+        }
+        for (int i = 0; i < N; i++) { P[i] = p[ord[i]]; W[i] = w[ord[i]]; pos[ord[i]] = i; }
+
+        s_points seeds = { N, P };
+        s_vdiagram vd = vdiagram_from_seeds(NULL, dom, &seeds, W, kept);
+        if (!vdiagram_is_valid(&vd)) { bad_dgm++; continue; }
+        if (!(fabs(vd.vol_rel_err) < 1e-12)) bad_vol++;
+        int ok = vd.seeds.N == N - 1 && kept[pos[0]] == -1;
+        for (int i = 1; i < N; i++) ok = ok && kept[pos[i]] >= 0;
+        if (!ok) bad_kept++;
+        else if (pair) {
+            int a = kept[pos[1]], b = kept[pos[2]], found = 0;
+            for (int k = vd.adj_offset[a]; k < vd.adj_offset[a+1]; k++)
+                if (vd.adj_neighbor[k] == b) found = 1;
+            if (!found) bad_adj++;
+        }
+        free_vdiagram(&vd);
+    }
+    printf("[flat: %s] %d orders\n", name, total);
+    check("valid diagram", bad_dgm == 0);
+    check("cells fill the domain", bad_vol == 0);
+    check("only the flat seed dropped", bad_kept == 0);
+    if (pair) check("its two neighbours adjacent", bad_adj == 0);
+}
+
+static void run_flat_all(void)
+{
+    s_trimesh m = trimesh_from_obj("example/meshes/lshape.obj");
+    s_vor3d_domain dom[2] = { vor3d_domain_from_trimesh(NULL, &m), vor3d_domain_from_points(&m.points) };
+    if (!vor3d_domain_is_valid(&dom[0]) || !vor3d_domain_is_valid(&dom[1])) {
+        check("lshape domains", 0);
+        return;
+    }
+    const s_point z[3]  = { {{{2.25, 0.625, 0}}}, {{{2.25, 0.5, 0}}}, {{{2.25, 0.75, 0}}} };
+    const s_point y[3]  = { {{{0, 3.125, 0}}}, {{{0, 3, 0}}}, {{{0, 3.25, 0}}} };
+    const s_point sq[5] = { {{{1, 1.5, 0.5}}}, {{{0.5, 1, 0.5}}}, {{{1.5, 1, 0.5}}},
+                            {{{0.5, 2, 0.5}}}, {{{1.5, 2, 0.5}}} };
+    const double w3[3] = { 0, 0, 0.03125 }, w5[5] = { 0.5, 1, 1, 1, 1 };
+    const char *route[2] = { "non-convex", "convex" };
+    for (int d = 0; d < 2; d++) {
+        char buf[64];
+        snprintf(buf, sizeof buf, "segment 1, %s", route[d]); run_flat(buf, &dom[d], 3, z, w3, 1);
+        snprintf(buf, sizeof buf, "segment 2, %s", route[d]); run_flat(buf, &dom[d], 3, y, w3, 1);
+        snprintf(buf, sizeof buf, "square, %s", route[d]);    run_flat(buf, &dom[d], 5, sq, w5, 0);
+        free_vor3d_domain(&dom[d]);
+    }
+    free_trimesh(&m);
+}
+
 int main(void)
 {
     /* --- Fixture 1: 30 lattice points on the radius-3 sphere --------------- */
@@ -142,6 +210,9 @@ int main(void)
     s_points grid_pts = { ng, grid };
     run_fixture("grid-4x4x4", &grid_pts, 0.0);
     run_fixture("grid-4x4x4", &grid_pts, 0.5);
+
+    /* --- Fixture 3: exactly flat power cells ------------------------------- */
+    run_flat_all();
 
     printf("%s\n", n_fail == 0 ? "ALL PASS" : "FAILURES PRESENT");
     return n_fail == 0 ? 0 : 1;

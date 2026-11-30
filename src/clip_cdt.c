@@ -41,9 +41,9 @@ struct inc_ctx {
     struct inc_memo *memo;
 };
 
-/* Close the incidence under tet face f == bisector {s, coinc[f]}.  Weighted
- * bisector == bisector coincidences (collinear seeds, matching weights) are not
- * detected (unsupported). */
+/* Close the incidence under tet face f == bisector {s, coinc[f]}.  Two
+ * bisectors of s never coincide: the middle one of the three collinear seeds
+ * would have a flat power cell, and the DT drops such seeds. */
 static void inc_close(s_vlabel *lb, const struct inc_ctx *X)
 {
     if (!X->tet_vids) return;
@@ -1539,8 +1539,7 @@ int clip_cdt_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
                                : -1;
                 /* Unweighted: only across the piece's bisector facets. The pieces of a tet
                  * are connected through them, and a facet lying in a tet face has nothing
-                 * of this tet behind it. Weighted: a flat cell can separate two pieces, so
-                 * expand to every neighbour. */
+                 * of this tet behind it. Weighted: expand to every neighbour. */
                 int by_facet = k == 1 && !seed_weights, ok = 1;
                 for (int q = 0; by_facet && ok && q < pc.nf; q++) {
                     int j = pc.fplane[q];
