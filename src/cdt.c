@@ -46,12 +46,18 @@ typedef struct {
  * The hub is chosen ONCE per original edge (the acute endpoint; if both are
  * acute, the SHARPER one -- largest cosine between two incident edges) and is
  * inherited unchanged by every sub-segment: all Steiners of the edge live on
- * concentric shells around that single hub. */
+ * concentric shells around that single hub.
+ *
+ * next links the segments that start (ep[0]) at the same vertex; a split never
+ * changes ep[0]. dirty: the segment may be missing, look it up (see
+ * mark_dirty_segments). */
 typedef struct {
     int    ep[2];
     int    oei;
     double u0, u1;
     int    shell;
+    int    next;
+    bool   dirty;
 } s_seg;
 
 /* Half-cavity from splitting the region Tf by the constraint plane.
@@ -71,8 +77,8 @@ static void half_cavity_free(s_half_cavity *c)
 
 /* Memory buffers used throughout */
 typedef struct {
-    s_dynarray ring;      /* s_ncell* -- face_in_dt, find_region_R seed, edge_in_dt */
-    s_dynarray out_ids;   /* int      -- edge_in_dt neighbor ids */
+    s_dynarray ring;      /* s_ncell* -- face_in_dt, find_region_R seed, vertex stars */
+    s_dynarray out_ids;   /* int      -- mark_dirty_segments neighbor ids */
     s_dynarray stack;     /* s_ncell* -- find_region_R BFS */
     s_dynarray in_R;      /* s_ncell* -- build_half_cavities */
     s_dynarray queue;     /* s_ncell* -- classify_interior_exterior */
@@ -87,6 +93,8 @@ typedef struct {
     /* Segment-recovery constraint set (fixed under splitting; see s_seg). */
     s_dynarray segs;         /* s_seg    -- current (sub)segments                  */
     s_dynarray miss;         /* int      -- indices into segs, missing this pass   */
+    s_dynarray seg_head;     /* int      -- per DT point, first segment starting at it (-1: none) */
+    s_dynarray nbr_stamp;    /* int      -- per DT point, last Steiner it was a neighbor of       */
     s_dynarray orig_edges;   /* int[2]   -- original mesh edges, DT ids            */
     s_dynarray face_edges;   /* int[3]   -- per input face, its 3 orig_edges ids   */
     s_dynarray edge_steiner; /* s_dynarray of int -- Steiner ids per original edge */
@@ -129,6 +137,8 @@ static void cdt_scratch_free(s_cdt_scratch *sc)
     dynarray_free(&sc->edge_steiner);
     dynarray_free(&sc->segs);
     dynarray_free(&sc->miss);
+    dynarray_free(&sc->seg_head);
+    dynarray_free(&sc->nbr_stamp);
     dynarray_free(&sc->orig_edges);
     dynarray_free(&sc->face_edges);
     dynarray_free(&sc->f_ring);
@@ -179,21 +189,34 @@ static inline int ncell_local_id(const s_ncell *nc, int v)
 }
 
 
-static bool edge_in_dt(s_scplx *dt, int va, int vb, s_cdt_scratch *sc)
+/* Push onto sc->ring every tet incident to v, stopping early at the first one
+ * that also has vertex stop (-1: none). 1 found stop, 0 not found, -1 out of memory. */
+static int vertex_star(s_scplx *dt, int v, int stop, s_cdt_scratch *sc)
 {
-    if (!dt->point2tet[va]) return false;
-
-    dynarray_clear(&sc->out_ids);
     dynarray_clear(&sc->ring);
+    s_ncell *nc = dt->point2tet[v];
+    if (!nc) return 0;
 
-    int va_lid = ncell_local_id(dt->point2tet[va], va);
-    vertex_neighbors(dt, va, dt->point2tet[va], va_lid, 0, &sc->out_ids, &sc->ring);
-
-    for (unsigned i = 0; i < sc->out_ids.N; i++) {
-        int nb; dynarray_get_value(&sc->out_ids, i, &nb);
-        if (nb == vb) return true;
+    const int stamp = ++dt->mark_stamp;
+    nc->mark_token2 = stamp;
+    if (!dynarray_push(&sc->ring, &nc)) return -1;
+    for (unsigned i = 0; i < sc->ring.N; i++) {
+        dynarray_get_value(&sc->ring, i, &nc);
+        if (stop >= 0 && ncell_local_id(nc, stop) >= 0) return 1;
+        for (int k = 0; k < 4; k++) {
+            s_ncell *o = nc->opposite[k];
+            if (nc->vertex_id[k] == v || !o || o->mark_token2 == stamp) continue;
+            o->mark_token2 = stamp;
+            if (!dynarray_push(&sc->ring, &o)) return -1;
+        }
     }
-    return false;
+    return 0;
+}
+
+/* 1 edge (va,vb) is in the DT, 0 it is not, -1 out of memory. */
+static int edge_in_dt(s_scplx *dt, int va, int vb, s_cdt_scratch *sc)
+{
+    return vertex_star(dt, va, vb, sc);
 }
 
 static size_t edge_pair_hash(const void *key)
@@ -413,7 +436,7 @@ static int build_segments(const s_trimesh *mesh, s_cdt_scratch *sc)
             int idx = (int)sc->orig_edges.N;
             int e_dt[2] = { key[0] + 4, key[1] + 4 };
             s_seg seg = { .ep = { e_dt[0], e_dt[1] }, .oei = idx,
-                          .u0 = 0.0, .u1 = 1.0, .shell = -1 };
+                          .u0 = 0.0, .u1 = 1.0, .shell = -1, .next = -1, .dirty = true };
             s_dynarray st = dynarray_initialize(sizeof(int), 2);
             if (!st.items ||
                 hash_insert(&emap, key, &idx) != 1 ||
@@ -493,6 +516,52 @@ static int build_segments(const s_trimesh *mesh, s_cdt_scratch *sc)
     return 1;
 }
 
+/* Fill sc->miss with the segments that are not in the DT, by increasing index:
+ * looks up the dirty ones, or all of them, and clears their flag.
+ * Returns 0 if out of memory. */
+static int find_missing_segments(s_scplx *dt, s_cdt_scratch *sc, bool all)
+{
+    dynarray_clear(&sc->miss);
+    s_seg *segs = (s_seg *)sc->segs.items;
+    for (int i = 0; i < (int)sc->segs.N; i++) {
+        if (!all && !segs[i].dirty) continue;
+        segs[i].dirty = false;
+        int found = edge_in_dt(dt, segs[i].ep[0], segs[i].ep[1], sc);
+        if (found < 0) return 0;
+        if (!found && !dynarray_push(&sc->miss, &i)) return 0;
+    }
+    return 1;
+}
+
+/* Mark dirty every segment that inserting p can have removed from the DT. The
+ * flips of an insertion only remove edges of faces opposite p, and never one at
+ * p: both ends of a removed edge are neighbors of p. Returns 0 if out of memory. */
+static int mark_dirty_segments(s_scplx *dt, int p, s_cdt_scratch *sc)
+{
+    if (vertex_star(dt, p, -1, sc) < 0) return 0;
+
+    int *stamp = (int *)sc->nbr_stamp.items;
+    dynarray_clear(&sc->out_ids);
+    for (unsigned i = 0; i < sc->ring.N; i++) {
+        s_ncell *nc; dynarray_get_value(&sc->ring, i, &nc);
+        for (int k = 0; k < 4; k++) {
+            int v = nc->vertex_id[k];
+            if (stamp[v] == p) continue;
+            stamp[v] = p;
+            if (!dynarray_push(&sc->out_ids, &v)) return 0;
+        }
+    }
+
+    const int *head = (const int *)sc->seg_head.items;
+    s_seg *segs = (s_seg *)sc->segs.items;
+    for (unsigned i = 0; i < sc->out_ids.N; i++) {
+        int v; dynarray_get_value(&sc->out_ids, i, &v);
+        for (int s = head[v]; s >= 0; s = segs[s].next)
+            if (stamp[segs[s].ep[1]] == p) segs[s].dirty = true;
+    }
+    return 1;
+}
+
 /* Segment recovery.
  * Every segment of the constraint set must be an edge of the DT: that is the
  * edge-protection precondition a CDT needs (Shewchuk; paper Sec 3.2-3.3).  A
@@ -503,7 +572,10 @@ static int build_segments(const s_trimesh *mesh, s_cdt_scratch *sc)
  * The Steiner is registered as an LNC of the ORIGINAL edge endpoints (which are
  * explicit input vertices), so it lies exactly on the original segment no matter
  * how deep the subdivision goes -- u composes along the parent, it does not
- * accumulate rounding through intermediate Steiners. */
+ * accumulate rounding through intermediate Steiners.
+ *
+ * A pass only looks up the dirty segments. When none of them is missing, all the
+ * segments are looked up once more, so a wrong flag cannot leave one unprotected. */
 static int segment_recovery(s_dt_builder *b, const s_trimesh *mesh, s_cdt_scratch *sc)
 {
     /* Registry: in exact mode dt_builder_begin_exact already created and
@@ -529,6 +601,19 @@ static int segment_recovery(s_dt_builder *b, const s_trimesh *mesh, s_cdt_scratc
 
     if (!build_segments(mesh, sc)) return 0;
 
+    const int none = -1;
+    dynarray_clear(&sc->seg_head);
+    dynarray_clear(&sc->nbr_stamp);
+    for (int i = 0; i < b->dt.points.N; i++)
+        if (!dynarray_push(&sc->seg_head, &none) ||
+            !dynarray_push(&sc->nbr_stamp, &none)) return 0;
+    for (int i = 0; i < (int)sc->segs.N; i++) {
+        s_seg *sg = (s_seg *)dynarray_get_ptr(&sc->segs, (size_t)i);
+        int *head = (int *)dynarray_get_ptr(&sc->seg_head, (size_t)sg->ep[0]);
+        sg->next = *head;
+        *head = i;
+    }
+
     const int n_points_0  = b->dt.points.N;                  /* sentinels included */
     const int max_steiner = RIDGE_MAX_STEINER_RATIO * (n_points_0 - 4);
     int       pass        = 0;
@@ -541,15 +626,9 @@ static int segment_recovery(s_dt_builder *b, const s_trimesh *mesh, s_cdt_scratc
             return 0;
         }
 
-        dynarray_clear(&sc->miss);
-        for (unsigned i = 0; i < sc->segs.N; i++) {
-            const s_seg *sg = (const s_seg *)dynarray_get_ptr(&sc->segs, i);
-            if (edge_in_dt(&b->dt, sg->ep[0], sg->ep[1], sc)) continue;
-            int idx = (int)i;
-            if (!dynarray_push(&sc->miss, &idx)) return 0;
-        }
+        if (!find_missing_segments(&b->dt, sc, false)) return 0;
+        if (sc->miss.N == 0 && pass > 0 && !find_missing_segments(&b->dt, sc, true)) return 0;
         if (sc->miss.N == 0) break;
-
 
         for (unsigned k = 0; k < sc->miss.N; k++) {
             int si; dynarray_get_value(&sc->miss, k, &si);
@@ -558,7 +637,9 @@ static int segment_recovery(s_dt_builder *b, const s_trimesh *mesh, s_cdt_scratc
             s_seg cur = *(const s_seg *)dynarray_get_ptr(&sc->segs, (size_t)si);
 
             /* An insertion earlier in this pass may already have recovered it. */
-            if (edge_in_dt(&b->dt, cur.ep[0], cur.ep[1], sc)) continue;
+            int found = edge_in_dt(&b->dt, cur.ep[0], cur.ep[1], sc);
+            if (found < 0) return 0;
+            if (found) continue;
 
             int oe[2]; dynarray_get_value(&sc->orig_edges, (size_t)cur.oei, oe);
 
@@ -603,11 +684,16 @@ static int segment_recovery(s_dt_builder *b, const s_trimesh *mesh, s_cdt_scratc
              * half.  Both halves inherit the shell state unchanged (see s_seg:
              * both-acute keeps BOTH candidate centers alive). */
             s_seg right = { .ep = { new_id, cur.ep[1] }, .oei = cur.oei,
-                            .u0 = u, .u1 = cur.u1, .shell = cur.shell };
-            if (!dynarray_push(&sc->segs, &right)) return 0;
+                            .u0 = u, .u1 = cur.u1, .shell = cur.shell, .next = -1, .dirty = true };
+            int right_id = (int)sc->segs.N;
+            if (!dynarray_push(&sc->segs, &right) ||
+                !dynarray_push(&sc->seg_head, &right_id) ||
+                !dynarray_push(&sc->nbr_stamp, &none)) return 0;
             s_seg *left = (s_seg *)dynarray_get_ptr(&sc->segs, (size_t)si);
             left->ep[1] = new_id;
             left->u1    = u;
+            left->dirty = true;
+            if (!mark_dirty_segments(&b->dt, new_id, sc)) return 0;
 
             s_dynarray *st = (s_dynarray *)dynarray_get_ptr(&sc->edge_steiner, (size_t)cur.oei);
             if (!dynarray_push(st, &new_id)) return 0;
@@ -2963,6 +3049,8 @@ s_scplx cdt_tetrahedralize(const s_trimesh *mesh, double TOL, bool keep_exterior
         .sweep        = { .item_size = sizeof(int[3]) },
         .segs         = { .item_size = sizeof(s_seg) },
         .miss         = { .item_size = sizeof(int) },
+        .seg_head     = { .item_size = sizeof(int) },
+        .nbr_stamp    = { .item_size = sizeof(int) },
         .orig_edges   = { .item_size = sizeof(int[2]) },
         .face_edges   = { .item_size = sizeof(int[3]) },
         .edge_steiner = { .item_size = sizeof(s_dynarray) },
