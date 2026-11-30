@@ -1351,9 +1351,9 @@ static int keep_lattice_piece(const s_pcomb *pc, const struct clip_cellbuf *cb, 
 
 /* Inverse (tet-outer) clip of the whole domain. For each interior CDT tet, find
  * the Voronoi cells that carve it (seed-DT point location of the tet centroid +
- * vertices, then a flood fill over Voronoi adjacency, keeping neighbours of any
- * cell whose clip is non-empty) and clip each, scattering the pieces into
- * per-cell accumulators. Fills vcells[0..N-1]. No AABBs, no candidate lists.
+ * vertices, then a flood fill over Voronoi adjacency from every cell whose clip is
+ * non-empty, see the main clip for which neighbours) and clip each, scattering the
+ * pieces into per-cell accumulators. Fills vcells[0..N-1]. No AABBs, no candidate lists.
  * The domain CDT may be interior-only or flagged (exterior pockets are skipped).
  * Returns 1 on success, 0 on allocation error. */
 int clip_cdt_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
@@ -1537,9 +1537,20 @@ int clip_cdt_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
                 int k = r == 1 ? keep_lattice_piece(&pc, &cb, i, nc->vertex_id, bm, &surf[i], &pcs[i],
                                                     merge_strays ? &piece_tri_off[i] : NULL, &vol[i])
                                : -1;
+                /* Unweighted: only across the piece's bisector facets. The pieces of a tet
+                 * are connected through them, and a facet lying in a tet face has nothing
+                 * of this tet behind it. Weighted: a flat cell can separate two pieces, so
+                 * expand to every neighbour. */
+                int by_facet = k == 1 && !seed_weights, ok = 1;
+                for (int q = 0; by_facet && ok && q < pc.nf; q++) {
+                    int j = pc.fplane[q];
+                    if (j < 0 || pc.fcoinc[q] >= 0 || stamp[j] == tet_stamp) continue;
+                    stamp[j] = tet_stamp;
+                    ok = dynarray_push(&queue, &j);
+                }
                 pcomb_free(&pc);
-                if (k < 0) goto err;
-                do_expand = k;
+                if (k < 0 || !ok) goto err;
+                do_expand = k && !by_facet;
             }
             if (do_expand)
                 for (int k = adj->offset[i]; k < adj->offset[i+1]; k++) {
