@@ -261,8 +261,6 @@ result that the matching `*_is_valid` function rejects.
 
 - **Single-threaded.** A diagram is built on one thread, and concurrent calls from several
   threads are not supported yet.
-- **Input order and speed.** Spatially sorted, degenerate input (a lattice listed in raster
-  order) pushes most predicates to the slow exact stage. Shuffle such input first.
 - **Misaligned `double` accesses in the vendored implicit predicates**
   (`external/geometry/external/implicit_predicates`, Attene's indirect predicates). Its expansion
   memory pool (`memPool.h`, `MultiPool`) prefixes every block with a 4-byte header and returns

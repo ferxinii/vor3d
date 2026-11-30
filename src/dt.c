@@ -9,6 +9,7 @@
 #include "predicates_basic.h"  /* orient3d_dd for the sentinel regularity reductions */
 #include "hlibs/dynarray.h"     /* star enumeration in the edge-unsplit preconditions */
 #include <assert.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -1881,7 +1882,7 @@ static int insert_one_point(s_scplx *scplx, int point_id, s_dstack *stack, doubl
     int close_lid = close_vertex_localid(scplx, container_ncell, point, TOL_dup);
     if (close_lid >= 0) {
         int v = container_ncell->vertex_id[close_lid];
-        /* Within TOL_dup of an existing vertex.  Unweighted: keep the first.
+        /* Within TOL_dup of an existing vertex.  Unweighted: the vertex stays.
          * Weighted: the lighter (or equal) one is dropped -- at the same
          * location power distances differ by a constant, so it is redundant.
          * A heavier one survives instead: by taking over v's star if the two
@@ -1989,12 +1990,29 @@ static void remove_ignored_points(s_scplx *scplx, bool *ignored, bool keep_big_t
 
 
 /* BUILDER */
+
+/* Random permutation of 0..n-1 (Fisher-Yates, xorshift64), always the same one
+ * for a given n.  NULL on allocation failure. */
+static int *random_permutation(int n)
+{
+    int *perm = malloc((size_t)(n > 0 ? n : 1) * sizeof(int));
+    if (!perm) return NULL;
+    uint64_t x = 88172645463325252ULL;
+    for (int i = 0; i < n; i++) perm[i] = i;
+    for (int i = n - 1; i > 0; i--) {
+        x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+        int j = (int)(x % (uint64_t)(i + 1));
+        int t = perm[i]; perm[i] = perm[j]; perm[j] = t;
+    }
+    return perm;
+}
+
 static s_dt_builder dt_builder_begin_impl(const s_points *seeds, const double *weights,
                               double TOL_dup, const s_point *bb_min_hint,
                               const s_point *bb_max_hint, bool exact,
                               const int *l2g_real, int scratch_base,
                               double (*randd01)(void *), void *rctx,
-                              s_implicit_pred_reg *shared_reg)
+                              s_implicit_pred_reg *shared_reg, bool shuffle)
 {
     s_dt_builder b = {0};
     assert(!(exact && weights) && "exact-id mode does not support weights");
@@ -2046,16 +2064,19 @@ static s_dt_builder dt_builder_begin_impl(const s_points *seeds, const double *w
             itest_point_set_explicit(b.dt.pred_reg, scratch_base + j, b.dt.points.p[j]);
     }
 
-    for (int ii = 4; ii < b.dt.points.N; ii++) {
-        if (insert_one_point(&b.dt, ii, stack, TOL_dup, ignored) == -1) {
-            free(ignored); stack_free(stack); free(stack);
-            free(b._l2g_ids);
-            /* Only the GLOBAL branch above owns pred_reg; a LOCAL/shared
-             * builder must leave the caller's registry alone. */
-            if (exact && !shared_reg) itest_registry_destroy(b.dt.pred_reg);
-            free_complex(&b.dt);
-            return (s_dt_builder){0};
-        }
+    int *perm = shuffle ? random_permutation(seeds->N) : NULL;
+    bool ok = !shuffle || perm;
+    for (int k = 0; k < seeds->N && ok; k++)
+        ok = insert_one_point(&b.dt, 4 + (perm ? perm[k] : k), stack, TOL_dup, ignored) != -1;
+    free(perm);
+    if (!ok) {
+        free(ignored); stack_free(stack); free(stack);
+        free(b._l2g_ids);
+        /* Only the GLOBAL branch above owns pred_reg; a LOCAL/shared
+         * builder must leave the caller's registry alone. */
+        if (exact && !shared_reg) itest_registry_destroy(b.dt.pred_reg);
+        free_complex(&b.dt);
+        return (s_dt_builder){0};
     }
 
     b._ignored = ignored;
@@ -2102,19 +2123,19 @@ static s_dt_builder dt_builder_begin_impl(const s_points *seeds, const double *w
 
 s_dt_builder dt_builder_begin(const s_points *seeds, const double *weights, double TOL_dup,
                               const s_point *bb_min_hint, const s_point *bb_max_hint,
-                              double (*randd01)(void *), void *rctx)
+                              double (*randd01)(void *), void *rctx, bool shuffle)
 {
     return dt_builder_begin_impl(seeds, weights, TOL_dup, bb_min_hint, bb_max_hint,
-                                 false, NULL, 0, randd01, rctx, NULL);
+                                 false, NULL, 0, randd01, rctx, NULL, shuffle);
 }
 
 s_dt_builder dt_builder_begin_exact(const s_points *seeds, double TOL_dup,
                                     const s_point *bb_min_hint, const s_point *bb_max_hint,
                                     s_implicit_pred_reg *reg, const int *l2g_real,
-                                    int scratch_base)
+                                    int scratch_base, bool shuffle)
 {
     return dt_builder_begin_impl(seeds, NULL, TOL_dup, bb_min_hint, bb_max_hint,
-                                 true, l2g_real, scratch_base, NULL, NULL, reg);
+                                 true, l2g_real, scratch_base, NULL, NULL, reg, shuffle);
 }
 
 
@@ -2289,7 +2310,7 @@ s_tetmesh delaunay_3d(const s_vor3d_opts *opts, const s_points *pts,
     int *kept = malloc((size_t)pts->N * sizeof(int));
     if (!kept) return (s_tetmesh){0};
     for (int i = 0; i < pts->N; i++) kept[i] = i;
-    s_dt_builder b = dt_builder_begin(pts, weights, c.tol_dup, NULL, NULL, c.randd01, c.rctx);
+    s_dt_builder b = dt_builder_begin(pts, weights, c.tol_dup, NULL, NULL, c.randd01, c.rctx, true);
     if (!b._stack) { free(kept); return (s_tetmesh){0}; }
     s_scplx dt = dt_builder_end(&b, /*keep_big_tetra=*/false, NULL, kept, pts->N);
 

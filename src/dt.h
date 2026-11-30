@@ -20,7 +20,7 @@ bool is_delaunay_3d(const s_scplx *scplx, e_delaunay_test_type type);
 
 /* Incremental DT builder - allows inserting extra points into an existing DT
  * without rebuilding from scratch.  Typical use:
- *   s_dt_builder b = dt_builder_begin(seeds, NULL, TOL, NULL, NULL, NULL, NULL);
+ *   s_dt_builder b = dt_builder_begin(seeds, NULL, TOL, NULL, NULL, NULL, NULL, true);
  *   // ... inspect b.dt for neighbor info, compute extra points ...
  *   dt_builder_extend(&b, extra, TOL);
  *   s_scplx dt = dt_builder_end(&b, false, &Nreal, NULL, 0);
@@ -42,12 +42,15 @@ typedef struct {
 /* bb_min_hint / bb_max_hint: optional AABB hint (e.g. bounding-polytope AABB) that
  * expands the big-tetrahedron to safely contain future extra points even when few
  * seeds are provided.  Pass NULL for both to use the seed bounding box only. */
+/* shuffle: insert the seeds in a random order, always the same one (input in a
+ * spatially coherent order is slow otherwise). Ids do not change; which copy of a
+ * duplicate survives does. */
 /* randd01/rctx: caller's RNG in [0,1) randomizing the point-location walks (start
  * + face order); stored on the returned complex, propagates through dt_builder_end.
  * NULL = fixed deterministic order. The complex must not outlive rctx. */
 s_dt_builder dt_builder_begin(const s_points *seeds, const double *weights, double TOL_dup,
                                const s_point *bb_min_hint, const s_point *bb_max_hint,
-                               double (*randd01)(void *), void *rctx);
+                               double (*randd01)(void *), void *rctx, bool shuffle);
 
 /* Exact-id build (CDT): all builder predicates run on an s_implicit_pred_reg
  * (registry index == scplx point index; see geometry/gtests_implicit.h), no
@@ -69,7 +72,7 @@ s_dt_builder dt_builder_begin(const s_points *seeds, const double *weights, doub
 s_dt_builder dt_builder_begin_exact(const s_points *seeds, double TOL_dup,
                                     const s_point *bb_min_hint, const s_point *bb_max_hint,
                                     s_implicit_pred_reg *reg, const int *l2g_real,
-                                    int scratch_base);
+                                    int scratch_base, bool shuffle);
 
 /* Extend: insert additional points into the existing DT.
  * Returns false on error. */

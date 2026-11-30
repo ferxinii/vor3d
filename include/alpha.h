@@ -46,8 +46,7 @@ typedef struct alpha_shape {
  * radius <= alpha, repaired to be edge-manifold. alpha = NAN: the smallest
  * alpha that keeps every point. opts: tol_dup, randd01/rctx,
  * alpha_shape_return_tets. out_kept_idx (nullable): index of input point i in
- * as.surface.points, -1 if not a surface vertex. Shuffle lattice-like inputs
- * (insertion order matters for speed). On failure as.alpha = NAN. */
+ * as.surface.points, -1 if not a surface vertex. On failure as.alpha = NAN. */
 s_alpha_shape alpha_shape_3d(const s_vor3d_opts *opts, const s_points *pts,
                              const double *weights, double alpha, int *out_kept_idx);
 bool alpha_shape_is_valid(const s_alpha_shape *as);

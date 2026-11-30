@@ -481,7 +481,7 @@ int build_seed_dt(const s_points *seeds, const double *weights,
     s_point big_max = { .x = c.x+(FAR+2)*h, .y = c.y+(FAR+2)*h, .z = c.z+(FAR+2)*h };
 
     s_dt_builder builder = dt_builder_begin(seeds, weights, TOL, &big_min, &big_max,
-                                              opts ? opts->randd01 : NULL, opts ? opts->rctx : NULL);
+                                              opts ? opts->randd01 : NULL, opts ? opts->rctx : NULL, true);
     if (!builder._stack) return 0;
     s_points aux_pts = { .N = 8, .p = aux };
     if (!dt_builder_extend(&builder, &aux_pts, TOL)) {

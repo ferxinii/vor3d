@@ -605,7 +605,7 @@ s_medax medax_from_trimesh(const s_vor3d_opts *opts, const s_trimesh *mesh)
     int *kept = malloc(sizeof(int) * (size_t)S.samples.N);
     if (!kept) { free_samples(&S); return MEDAX_INVALID; }
     for (int i = 0; i < S.samples.N; i++) kept[i] = i;
-    s_dt_builder b = dt_builder_begin(&S.samples, NULL, TOL, NULL, NULL, NULL, NULL);
+    s_dt_builder b = dt_builder_begin(&S.samples, NULL, TOL, NULL, NULL, NULL, NULL, false);
     if (!b._stack) { free(kept); free_samples(&S); return MEDAX_INVALID; }
     int Nreal = 0;
     s_scplx dt = dt_builder_end(&b, false, &Nreal, kept, S.samples.N);

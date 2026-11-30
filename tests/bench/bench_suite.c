@@ -109,7 +109,7 @@ static void bench_dt(const char *name, int N, int weighted)
     s_random_context rc = random_initialize(BENCH_SEED);
     bool rng = strstr(name, "rng") != NULL;
     double t0 = wall();
-    s_dt_builder b = dt_builder_begin(&pts, w, TOL, NULL, NULL, rng ? rnd01 : NULL, &rc);
+    s_dt_builder b = dt_builder_begin(&pts, w, TOL, NULL, NULL, rng ? rnd01 : NULL, &rc, true);
     int Nreal = 0;
     s_scplx dt = dt_builder_end(&b, false, &Nreal, NULL, 0);
     double el = wall() - t0;

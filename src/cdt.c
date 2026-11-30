@@ -1408,8 +1408,8 @@ static int try_cavity_expansion(s_scplx *dt,
          * above-vertex, local DT empty). */
         s_dt_builder lb = dt->exact_ids
             ? dt_builder_begin_exact(&lpts, 0.0, &bb_lo, &bb_hi, dt->pred_reg, l2g,
-                                     dt->points.N)
-            : dt_builder_begin(&lpts, NULL, 0.0, &bb_lo, &bb_hi, NULL, NULL);
+                                     dt->points.N, false)
+            : dt_builder_begin(&lpts, NULL, 0.0, &bb_lo, &bb_hi, NULL, NULL, false);
         free(lpts_arr);
         if (!lb._stack) { goto done; }
         ldt = dt_builder_end(&lb, true, NULL, NULL, 0);
@@ -3244,8 +3244,21 @@ static s_scplx cdt_build(s_trimesh *working, double TOL, s_cdt_scratch *sc, bool
      * the true implicit LNC Steiner positions.  (The float DT builder remains
      * for the Voronoi seed / weighted paths; only the CDT is exact.) */
     itest_init();  /* FPU rounding mode; idempotent */
-    s_dt_builder b = dt_builder_begin_exact(&working->points, TOL, NULL, NULL, NULL, NULL, 0);
+    s_dt_builder b = dt_builder_begin_exact(&working->points, TOL, NULL, NULL, NULL, NULL, 0, true);
     if (!b._stack) return (s_scplx){0};
+
+    /* A duplicate vertex was dropped, maybe the copy the faces use: insert in mesh
+     * order instead, which keeps the first one. */
+    bool dropped = false;
+    for (int i = 4; i < b.dt.points.N && !dropped; i++) dropped = b._ignored[i];
+    if (dropped) {
+        dt = dt_builder_end(&b, true, NULL, NULL, 0);
+        itest_registry_destroy(dt.pred_reg);
+        free_complex(&dt);
+        dt = (s_scplx){0};
+        b = dt_builder_begin_exact(&working->points, TOL, NULL, NULL, NULL, NULL, 0, false);
+        if (!b._stack) return (s_scplx){0};
+    }
 
     if (!segment_recovery(&b, working, sc)) {
         dt = dt_builder_end(&b, false, NULL, NULL, 0);

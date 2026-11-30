@@ -29,7 +29,7 @@
 /* Regular triangulation of pts (big tetra removed); {0} on error. */
 static s_scplx build_rt(const s_points *pts, const double *w, double TOL_dup)
 {
-    s_dt_builder b = dt_builder_begin(pts, w, TOL_dup, NULL, NULL, NULL, NULL);
+    s_dt_builder b = dt_builder_begin(pts, w, TOL_dup, NULL, NULL, NULL, NULL, true);
     if (!b._stack) return (s_scplx){0};
     return dt_builder_end(&b, false, NULL, NULL, 0);
 }

@@ -465,7 +465,7 @@ s_alpha_complex alpha_complex_3d(const s_vor3d_opts *opts, const s_points *pts,
     int *kept = malloc(pts->N * sizeof(int));
     if (!kept) return FAIL;
     for (int i = 0; i < pts->N; i++) kept[i] = i;
-    s_dt_builder b = dt_builder_begin(pts, weights, c.tol_dup, NULL, NULL, c.randd01, c.rctx);
+    s_dt_builder b = dt_builder_begin(pts, weights, c.tol_dup, NULL, NULL, c.randd01, c.rctx, true);
     if (!b._stack) { free(kept); return FAIL; }
     s_scplx dt = dt_builder_end(&b, /*keep_big_tetra=*/true, NULL, kept, pts->N);
 

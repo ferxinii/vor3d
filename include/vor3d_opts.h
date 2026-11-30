@@ -7,7 +7,9 @@
  * Prefixed fields affect only that function; others ignore them.
  * Per-thread: rctx is mutated during a call. */
 typedef struct vor3d_opts {
-    double   tol_dup;            /* points closer than this (absolute) are duplicates; 0 = exact only */
+    double   tol_dup;            /* points closer than this (absolute) are duplicates; 0 = exact only.
+                                    Duplicates are removed; which copy survives is unspecified
+                                    (weighted: the heaviest, unspecified among equal weights) */
     double (*randd01)(void *);   /* RNG in [0,1): walk order, medax scatter; NULL = fixed order */
     void    *rctx;               /* passed to randd01 */
 

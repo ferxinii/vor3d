@@ -93,7 +93,7 @@ static void test_delaunay(int N, bool weighted, unsigned seed)
     CHECK(bad_map == 0, "%s: %d bad kept_idx entries", tag, bad_map);
     CHECK(bad_order == 0, "%s: kept_idx not increasing (order lost)", tag);
     CHECK(n_kept == M.points.N, "%s: %d kept vs %d points", tag, n_kept, M.points.N);
-    CHECK(kept[N] == -1, "%s: duplicate kept (%d)", tag, kept[N]);
+    CHECK((kept[3] == -1) != (kept[N] == -1), "%s: copies kept (%d, %d)", tag, kept[3], kept[N]);
     if (weighted) CHECK(kept[N+1] == -1, "%s: redundant kept (%d)", tag, kept[N+1]);
     printf("  %-28s tets=%6d pts=%5d bnd=%4d vol=%.6f\n", tag, M.N_tets, M.points.N, nb, vol);
 out:
