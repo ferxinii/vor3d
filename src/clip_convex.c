@@ -1132,6 +1132,7 @@ int clip_convex_domain(const s_convh *hull, s_point center, const s_points *real
         }
         int seed_ok = 1;
         double clear2m = clear2 * (1.0 - 1e-9);
+        double rins2m = geom.r2ins * (1.0 - 1e-9);
         for (int ei = 0; ei < n_edge && seed_ok; ei++) {
             int j1 = ve[4*ei+0], j2 = ve[4*ei+1];
             int c1 = ve[4*ei+2], c2 = ve[4*ei+3];
@@ -1154,6 +1155,10 @@ int clip_convex_domain(const s_convh *hull, s_point center, const s_points *real
                 if (norm_squared(subtract_points(cc1, s)) < clear2m &&
                     norm_squared(subtract_points(cc2, s)) < clear2m)
                     continue;                        /* whole edge inside the hull */
+                /* same, both ends in the ball around center inscribed in the hull */
+                if (norm_squared(subtract_points(cc1, center)) < rins2m &&
+                    norm_squared(subtract_points(cc2, center)) < rins2m)
+                    continue;
                 cvx_seed_line(hull, &geom, cc1, subtract_points(cc2, cc1), 0.0, 1.0,
                               fstamp, face_stamp, &fqueue, &seed_ok);
             } else if (c1 >= 0 || c2 >= 0) {         /* half-infinite edge */
