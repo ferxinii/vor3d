@@ -65,8 +65,8 @@ bool vor3d_domain_is_valid(const s_vor3d_domain *d);
 void free_vor3d_domain(s_vor3d_domain *d);
 
 /* True iff p is inside the domain, or within tol_bdry (absolute; 0 = exact) of
- * its hull boundary. Exact, except for a non-convex domain built without
- * domain_store_exterior_tets, which may fall back to the winding number. */
+ * its hull boundary. Exact, except that a non-convex domain may fall back to the
+ * winding number (less often if built with domain_store_exterior_tets). */
 bool vor3d_domain_contains(const s_vor3d_domain *d, s_point p, double tol_bdry);
 
 

@@ -136,13 +136,11 @@ bool vor3d_domain_contains(const s_vor3d_domain *d, s_point p, double tol_bdry)
     if (d->is_convex) return t == TEST_IN || t == TEST_BOUNDARY;
 
     /* Non-convex: a walk that lands in a tet is conclusive (exact orientation
-     * tests). With exterior pockets kept the complex is the whole hull, so a
-     * walk that steps off it is conclusive too. The lean (interior-only)
-     * complex is not convex, so there a walk can leave through a concavity
-     * while p is inside: fall back to the winding number. */
+     * tests). A walk that leaves the complex is not: the interior-only complex
+     * has concavities, and even with the exterior stored the hull can have
+     * notches or wrongly oriented exterior tets. Then use the winding number. */
     const s_ncell *nc = in_ncell_walk(d->cdt, p);
     if (nc) return nc->interior;
-    if (d->cdt->has_exterior) return false;
     return point_in_trimesh_winding(&d->surface, p) == 1;
 }
 
