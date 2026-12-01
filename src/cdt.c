@@ -5,7 +5,7 @@
  * Four stages: segment recovery (every mesh edge becomes a DT edge, by
  * splitting segments at Steiner points), facet recovery (every mesh triangle
  * becomes a union of DT faces: cavity expansion, gift-wrapping fallback),
- * interior/exterior classification (flood fill from the sentinels), and swaps of
+ * interior/exterior classification (flood fill from the sentinels), and repair of
  * the interior tets that the rounding of Steiner points flattens or inverts. */
 
 #include "dt.h"
@@ -17,6 +17,7 @@
 #include "points.h"
 #include "gtests_implicit.h"
 #include <math.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -3028,14 +3029,16 @@ static void delete_exterior(s_scplx *dt, bool keep_exterior, int ext_stamp, int 
 }
 
 /* -----------------------------------------------------------------------
- * Swaps of the tets that rounding flattens or inverts (paper Sec 5.1)
+ * Repair of the tets that rounding flattens or inverts (paper Sec 5.1)
  * ----------------------------------------------------------------------- */
 
 /* The complex is valid for the exact Steiner points, but a tet is WRONG if the
  * stored (rounded) coordinates do not give it its exact orientation. Wrong interior
  * tets are swapped away: every new tet must have the exact orientation of the tets
  * it replaces, so the exact complex stays valid, and the number of wrong tets must
- * drop, so the swaps end. Constrained faces are kept, and so are the labels. */
+ * drop, so the swaps end. Constrained faces are kept, and so are the labels.
+ * Where no swap helps, the stored coordinates of Steiner vertices are moved by a few
+ * ulps (the exact points stay); the number of wrong tets must drop here too. */
 typedef struct {
     s_scplx       *dt;
     s_hash_table  *constrained;
@@ -3047,6 +3050,14 @@ typedef struct {
 /* Swaps consider edges with at most this many tets around them. */
 enum { SWAP_MAX_RING = 32 };
 
+enum { MOVE_MAX_ULPS = 16, MOVE_MAX_ROUNDS = 20 };
+
+/* A tet and its exact orientation. */
+typedef struct {
+    s_ncell *nc;
+    int      sign;
+} s_signed_tet;
+
 /* Orientation of the stored coordinates, with the sign convention of itest_orient3d. */
 static int orient_rounded(const s_scplx *dt, int a, int b, int c, int d)
 {
@@ -3054,17 +3065,21 @@ static int orient_rounded(const s_scplx *dt, int a, int b, int c, int d)
     return -test_orientation((s_point[3]){ p[a], p[b], p[c] }, p[d]);
 }
 
+static bool is_steiner(const s_swap *S, int v)
+{
+    s_lnc_info info;
+    return dynarray_get_value(&S->sc->lnc_info, (size_t)v, &info) && info.v1 >= 0;
+}
+
 static bool tet_is_wrong(const s_swap *S, const s_ncell *nc)
 {
     if (nc->mark_token != S->int_label) return false;
     const int *v = nc->vertex_id;
     bool steiner = false;
-    for (int k = 0; k < 4; k++) {
-        s_lnc_info info;
-        if (dynarray_get_value(&S->sc->lnc_info, (size_t)v[k], &info) && info.v1 >= 0) steiner = true;
-    }
-    return steiner && orient_rounded(S->dt, v[0], v[1], v[2], v[3]) !=
-                      itest_orient3d(S->dt->pred_reg, v[0], v[1], v[2], v[3]);
+    for (int k = 0; k < 4; k++) if (is_steiner(S, v[k])) steiner = true;
+    if (!steiner) return false;
+    int o = orient_rounded(S->dt, v[0], v[1], v[2], v[3]);
+    return o == 0 || o != itest_orient3d(S->dt->pred_reg, v[0], v[1], v[2], v[3]);
 }
 
 /* 0 if tet (a,b,c,d) would be right, 1 if wrong, -1 if its exact orientation is not g. */
@@ -3232,32 +3247,127 @@ static int swap_face(s_swap *S, s_ncell *nc, int fi)
     return swap_commit(S, (s_ncell *[2]){ nc, nb }, 2, nv, 3);
 }
 
-/* Swap away the wrong interior tets, as far as swaps can. Returns 1, 0 on failure. */
-static int swap_wrong_tets(s_scplx *dt, s_hash_table *constrained, s_cdt_scratch *sc, int int_label)
+/* Swap away the wrong interior tets, as far as swaps can; S->wrong ends with those
+ * that are left. Returns 1, 0 on failure. */
+static int swap_wrong_tets(s_swap *S)
+{
+    for (bool progress = true; progress; ) {
+        progress = false;
+        dynarray_clear(&S->wrong);
+        for (s_ncell *nc = S->dt->head; nc; nc = nc->next)
+            if (tet_is_wrong(S, nc) && !dynarray_push(&S->wrong, &nc)) return 0;
+
+        for (unsigned w = 0; w < S->wrong.N; w++) {
+            s_ncell *nc; dynarray_get_value(&S->wrong, w, &nc);
+            if (!nc) continue;
+            int r = 0;
+            for (int i = 0; i < 4 && !r; i++)
+                for (int j = i + 1; j < 4 && !r; j++) r = swap_edge(S, nc, i, j);
+            for (int fi = 0; fi < 4 && !r; fi++) r = swap_face(S, nc, fi);
+            if (r < 0) return 0;
+            if (r > 0) progress = true;
+        }
+    }
+    return 1;
+}
+
+/* The interior tets incident to v or w (v == w: just one vertex), with their exact
+ * orientations. Returns 1, 0 on failure. */
+static int signed_star(const s_swap *S, int v, int w, s_dynarray *star)
+{
+    dynarray_clear(star);
+    for (int s = 0; s < (v == w ? 1 : 2); s++) {
+        if (vertex_star(S->dt, s ? w : v, -1, S->sc) < 0) return 0;
+        for (unsigned i = 0; i < S->sc->ring.N; i++) {
+            s_signed_tet t; dynarray_get_value(&S->sc->ring, i, &t.nc);
+            if (t.nc->mark_token != S->int_label || (s && ncell_local_id(t.nc, v) >= 0)) continue;
+            const int *u = t.nc->vertex_id;
+            t.sign = itest_orient3d(S->dt->pred_reg, u[0], u[1], u[2], u[3]);
+            if (!dynarray_push(star, &t)) return 0;
+        }
+    }
+    return 1;
+}
+
+/* How many tets of the star are wrong; stops counting at limit. */
+static int star_wrong(const s_swap *S, const s_dynarray *star, int limit)
+{
+    const s_signed_tet *t = (const s_signed_tet *)star->items;
+    int n = 0;
+    for (unsigned i = 0; i < star->N && n < limit; i++) {
+        const int *u = t[i].nc->vertex_id;
+        int o = orient_rounded(S->dt, u[0], u[1], u[2], u[3]);
+        n += o == 0 || o != t[i].sign;
+    }
+    return n;
+}
+
+/* Move Steiner vertices v and w (v == w: just one) by 0 or +-ulps ulps in each
+ * coordinate, to the first place with fewer wrong tets around them.
+ * 1 done, 0 there is none, -1 failure. */
+static int move_vertices(const s_swap *S, int v, int w, int ulps, s_dynarray *star)
+{
+    static const int dir[3] = { 0, -1, 1 };
+    s_point *p = S->dt->points.p;
+    const s_point pv = p[v], pw = p[w];
+    const double size = fmax(fabs(pv.x), fmax(fabs(pv.y), fabs(pv.z)));
+    const double h = ulps * (nextafter(size, INFINITY) - size);
+
+    if (!signed_star(S, v, w, star)) return -1;
+    const int n_wrong = star_wrong(S, star, INT_MAX);
+    for (int m = 1; m < (v == w ? 27 : 729); m++) {
+        p[v] = (s_point){{{ pv.x + h * dir[m%3], pv.y + h * dir[m/3%3], pv.z + h * dir[m/9%3] }}};
+        if (v != w)
+            p[w] = (s_point){{{ pw.x + h * dir[m/27%3], pw.y + h * dir[m/81%3], pw.z + h * dir[m/243] }}};
+        if (star_wrong(S, star, n_wrong) < n_wrong) return 1;
+    }
+    p[v] = pv;
+    p[w] = pw;
+    return 0;
+}
+
+/* Move Steiner vertices of each tet in S->wrong, one or two at a time, by as few ulps
+ * as possible. 1 some moved, 0 none, -1 failure. */
+static int move_wrong_tets(const s_swap *S)
+{
+    s_dynarray star = { .item_size = sizeof(s_signed_tet) };
+    int moved = 0;
+    for (unsigned i = 0; i < S->wrong.N; i++) {
+        s_ncell *nc; dynarray_get_value(&S->wrong, i, &nc);
+        if (!tet_is_wrong(S, nc)) continue;
+        const int *v = nc->vertex_id;
+        int r = 0;
+        for (int ulps = 1; ulps <= MOVE_MAX_ULPS && !r; ulps *= 2)
+            for (int k = 0; k < 4 && !r; k++)
+                for (int l = k; l < 4 && !r; l++)
+                    if (is_steiner(S, v[k]) && is_steiner(S, v[l]))
+                        r = move_vertices(S, v[k], v[l], ulps, &star);
+        if (r < 0) { moved = -1; break; }
+        if (r > 0) moved = 1;
+    }
+    dynarray_free(&star);
+    return moved;
+}
+
+/* Repair the wrong interior tets by swaps and moves; fails if some are left: a
+ * rounding that keeps all the orientations need not exist. Returns 1, 0 on failure. */
+static int repair_wrong_tets(s_scplx *dt, s_hash_table *constrained, s_cdt_scratch *sc, int int_label)
 {
     s_swap S = { dt, constrained, sc, int_label, { .item_size = sizeof(s_ncell *) } };
     int ok = 0;
 
-    for (bool progress = true; progress; ) {
-        progress = false;
-        dynarray_clear(&S.wrong);
-        for (s_ncell *nc = dt->head; nc; nc = nc->next)
-            if (tet_is_wrong(&S, nc) && !dynarray_push(&S.wrong, &nc)) goto done;
-
-        for (unsigned w = 0; w < S.wrong.N; w++) {
-            s_ncell *nc; dynarray_get_value(&S.wrong, w, &nc);
-            if (!nc) continue;
-            int r = 0;
-            for (int i = 0; i < 4 && !r; i++)
-                for (int j = i + 1; j < 4 && !r; j++) r = swap_edge(&S, nc, i, j);
-            for (int fi = 0; fi < 4 && !r; fi++) r = swap_face(&S, nc, fi);
-            if (r < 0) goto done;
-            if (r > 0) progress = true;
+    for (int round = 0; swap_wrong_tets(&S); round++) {
+        if (S.wrong.N == 0) { ok = 1; break; }
+        int moved = round < MOVE_MAX_ROUNDS ? move_wrong_tets(&S) : 0;
+        if (moved < 0) break;
+        if (moved == 0) {
+            char why[96];
+            snprintf(why, sizeof why, "%u interior tet(s) flat or inverted once the Steiner points are rounded",
+                     (unsigned)S.wrong.N);
+            cdt_fail(sc, why);
+            break;
         }
     }
-    ok = 1;
-
-done:
     dynarray_free(&S.wrong);
     return ok;
 }
@@ -3591,7 +3701,7 @@ static s_scplx cdt_build(s_trimesh *working, double TOL, s_cdt_scratch *sc, bool
     /* Interior/exterior classification. */
     int ext_label, int_label;
     label_interior_exterior(&dt, &constrained, sc, &ext_label, &int_label);
-    if (!swap_wrong_tets(&dt, &constrained, sc, int_label)) goto fail;
+    if (!repair_wrong_tets(&dt, &constrained, sc, int_label)) goto fail;
     delete_exterior(&dt, keep_exterior, ext_label, int_label);
 
     hash_free(&constrained);

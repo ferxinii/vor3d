@@ -1,7 +1,7 @@
 /* Independent validation of cdt_tetrahedralize: the result is checked against the
  * input mesh only, never against the recovery code's own bookkeeping.
- *   - no flat tets, and the two tets on a face lie on opposite sides of it (exact;
- *     skipped if a Steiner point is involved: its stored coordinates are rounded);
+ *   - no flat tets, and the two tets on a face lie on opposite sides of it (exact; an
+ *     exterior tet with a Steiner point is skipped: its stored coordinates are rounded);
  *   - neighbours are mutual and share the face;
  *   - interior boundary: every face lies in one input facet, faces it outwards,
  *     and the faces in each facet add up to its area;
@@ -101,17 +101,17 @@ static void validate_mesh(const s_trimesh *m, const char *name)
             steiner |= c->vertex_id[k] >= m->points.N + 4;
         }
         double v = fabs(signed_volume_tetra(p));
-        if (!steiner && test_orientation(p, p[3]) == 0) n_flat++;
+        if ((c->interior || !steiner) && test_orientation(p, p[3]) == 0) n_flat++;
         v_all += v;
         if (c->interior) { v_int += v; n_int++; }
 
         for (int k = 0; k < 4; k++) {
             s_ncell *o = c->opposite[k];
             if (o && !mutual_neighbours(c, k)) n_nb++;
-            else if (o && !steiner) {
+            else if (o && ((c->interior && o->interior) || !steiner)) {
                 int w = -1;
                 for (int j = 0; j < 4; j++) if (o->opposite[j] == c) w = o->vertex_id[j];
-                if (w < m->points.N + 4 &&
+                if (((c->interior && o->interior) || w < m->points.N + 4) &&
                     face_side(&C, c, k, w) * face_side(&C, c, k, c->vertex_id[k]) >= 0) n_side++;
             }
             if (!c->interior || (o && o->interior)) continue;

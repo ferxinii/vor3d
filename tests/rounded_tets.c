@@ -1,5 +1,7 @@
 /* Meshes whose constrained Delaunay tetrahedralization is right for the exact Steiner
- * points, but has tets that their rounding flattens or inverts, and that swaps repair.
+ * points, but has tets that their rounding flattens or inverts. Swaps repair them,
+ * except in slot_3, slot_4 and ushape, which also need moves of Steiner points. (No
+ * mesh is known that neither repairs, so the failure in that case is not tested.)
  * Checked on the stored coordinates, with and without the exterior tets: no interior
  * tet is flat, interior neighbours are on opposite sides of their common face, links
  * are mutual, the volume is the mesh's; and a diagram is built.
