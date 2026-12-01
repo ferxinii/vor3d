@@ -26,7 +26,9 @@ domain volume to within 1.5e-14 (relative).
   filters; Attene's indirect predicates for points created during the constrained
   tetrahedralization). Ties are broken by symbolic perturbation. There is no epsilon to tune;
   `tol_dup` (merge nearly-duplicate points) defaults to exact duplicates only.
-  Coordinates and volumes are ordinary `double`s.
+  Coordinates and volumes are ordinary `double`s: a point where three planes meet (seed
+  bisectors, domain faces) is solved in floating point with a proven error bound, and exactly when
+  that bound exceeds 1e-11 of its distance to the seed.
 - **The cells tile the domain.** `vd.vol_rel_err = 1 - (sum of cell volumes) / (domain volume)`
   stays at rounding level: at most 2.2e-14 for up to 100,000 random seeds in each of the six
   gallery domains (see [Performance](#performance)), and no cell is ever lost.
@@ -76,15 +78,18 @@ picks the clip kernel by itself.
   faces, with no tetrahedralization. In the [benchmark](#performance), the convex sphere is
   about 2x faster than the cross (non-convex, 108 boundary triangles), and 17-110x faster than
   the torus, trefoil and hollow sphere (non-convex, 4k-10k boundary triangles).
-- **Non-convex domains** are tetrahedralized when the domain is built (an exact constrained
-  Delaunay tetrahedralization after Diazzi et al. 2023, also available on its own as
-  `tetrahedralize_trimesh`), and cells are clipped against those tets.
+- **Non-convex domains** are tetrahedralized when the domain is built, also available on its own
+  as `tetrahedralize_trimesh`, and cells are clipped against those tets. The construction is an
+  exact constrained Delaunay tetrahedralization after Diazzi et al. 2023, whose Steiner points (on
+  mesh edges) are then rounded to `double`s. Rounding can flatten or invert a tet. As in Sec. 5.1
+  of that paper, such interior tets are removed by local swaps; where swaps are not enough, Steiner
+  points are moved by a few ulps. Every returned tet has positive volume.
 
 Either way the domain is built once (`vor3d_domain_from_*`) and can be passed to any number of
 `vdiagram_from_seeds` calls; the diagram never copies or modifies it, and the tetrahedralization is
 not repeated.
 
-<p align="center"><img src="docs/img/cdt_torus.png" alt="Constrained Delaunay tetrahedralization of a torus, cut in half" width="420"></p>
+<p align="center"><img src="docs/img/cdt_torus.png" alt="Constrained tetrahedralization of a torus, cut in half" width="420"></p>
 
 ### Orphan merging
 
@@ -259,6 +264,15 @@ result that the matching `*_is_valid` function rejects.
 
 ## Known limitations
 
+- **Delaunay up to rounding.** A non-convex domain's tetrahedralization is the constrained Delaunay
+  one of the exact Steiner points. In the rounded coordinates the Delaunay property need not hold
+  exactly, and it can be lost where a tet was repaired. Mesh faces that contain Steiner points are
+  reproduced up to rounding. A rounding that keeps every tet valid need not exist (Diazzi et al.
+  2023, Sec. 6.2); if the repair fails, the call fails with a message. We know of no mesh where it
+  does.
+- **Some valid non-convex meshes fail.** Building the tetrahedralization can fail, mostly on very
+  thin slabs and slots and on spiky shapes (too many Steiner points, or a face that cannot be
+  recovered). It prints the reason to stderr and returns an empty result.
 - **Single-threaded.** A diagram is built on one thread, and concurrent calls from several
   threads are not supported yet.
 - **Misaligned `double` accesses in the vendored implicit predicates**

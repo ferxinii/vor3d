@@ -6,7 +6,8 @@
  * splitting segments at Steiner points), facet recovery (every mesh triangle
  * becomes a union of DT faces: cavity expansion, gift-wrapping fallback),
  * interior/exterior classification (flood fill from the sentinels), and repair of
- * the interior tets that the rounding of Steiner points flattens or inverts. */
+ * the interior tets that the rounding of Steiner points flattens or inverts
+ * (swaps as in the paper's Sec 5.1, then moves; can lose Delaunay there). */
 
 #include "dt.h"
 #include "scplx.h"

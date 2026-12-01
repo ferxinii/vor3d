@@ -54,8 +54,8 @@ typedef struct vor3d_domain {
 /* ---- Domain (built once, reusable; zeroed on error) ---- */
 
 /* Domain bounded by a closed, outward-oriented mesh. Convexity is tested
- * exactly; a non-convex mesh gets an interior CDT (to use the hull of a
- * near-convex mesh, build from its points). opts: tol_dup,
+ * exactly; a non-convex mesh gets its interior tetrahedralized (to use the
+ * hull of a near-convex mesh, build from its points). opts: tol_dup,
  * domain_store_exterior_tets. */
 s_vor3d_domain vor3d_domain_from_trimesh(const s_vor3d_opts *opts, const s_trimesh *mesh);
 /* Convex domain: the convex hull of the input. */

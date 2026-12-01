@@ -24,7 +24,9 @@ s_tetmesh delaunay_3d(const s_vor3d_opts *opts, const s_points *pts,
                       const double *weights, int *out_kept_idx);
 
 /* Constrained tetrahedralization of the interior of a closed, outward-oriented
- * trimesh. points: the mesh points, then Steiner points. opts: tol_dup.
+ * trimesh. points: the mesh points, then Steiner points, rounded to doubles:
+ * faces that contain them hold up to rounding, and tets that rounding would
+ * flatten or invert are repaired, which can lose Delaunay. opts: tol_dup.
  * Zeroed on failure. */
 s_tetmesh tetrahedralize_trimesh(const s_vor3d_opts *opts, const s_trimesh *mesh);
 
