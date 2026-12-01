@@ -6,14 +6,10 @@
  *   lattice 6^3 rotated lattice in a cube: nearly flat Delaunay tets
  * Domains: cube (convex route) and L-shape (non-convex route).
  * Each diagram must exist and its cells must add up to the volume of the domain.
- * Skipped: domains with a tet that the rounding of Steiner points makes flat or
- * inverted (not a defect of the clip); at most half of the runs of a mode.
  *
  * Built and run by CTest (tests/CMakeLists.txt). Exit 0 = all pass. */
 
 #include "vor3d.h"
-#include "scplx.h"
-#include "gtests.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
@@ -96,27 +92,6 @@ static int make_seeds(int mode, int r, s_point P[MAX_SEEDS], double W[MAX_SEEDS]
     return n;
 }
 
-/* No interior tet is flat, and tets that share a face are on opposite sides of it. */
-static int tets_consistent(const s_vor3d_domain *D)
-{
-    if (!D->cdt) return 1;
-    const s_point *p = D->cdt->points.p;
-    for (const s_ncell *c = D->cdt->head; c; c = c->next) {
-        if (!c->interior) continue;
-        for (int k = 0; k < 4; k++) {
-            s_point f[3];
-            for (int q = 0, n = 0; q < 4; q++) if (q != k) f[n++] = p[c->vertex_id[q]];
-            int o = test_orientation(f, p[c->vertex_id[k]]);
-            if (o == 0) return 0;
-            const s_ncell *d = c->opposite[k];
-            if (!d || !d->interior) continue;
-            for (int q = 0; q < 4; q++)
-                if (d->opposite[q] == c && test_orientation(f, p[d->vertex_id[q]]) != -o) return 0;
-        }
-    }
-    return 1;
-}
-
 int main(void)
 {
     static s_point P[MAX_SEEDS];
@@ -124,7 +99,7 @@ int main(void)
     static const int runs[N_MODES] = { 20, 10, 20, 10, 5 };
     int n_fail = 0;
     for (int mode = 0; mode < N_MODES; mode++) {
-        int bad = 0, skip = 0;
+        int bad = 0;
         double worst = 0;
         for (int r = 0; r < runs[mode]; r++) {
             rng = 88172645463325252ull + 1000003ull * (unsigned)r;
@@ -133,11 +108,6 @@ int main(void)
             s_points S = { make_seeds(mode, r, P, W), P };
             s_vor3d_domain D = mode == MIRROR_L ? make_lshape() : make_cube();
             s_vdiagram vd = {0};
-            if (vor3d_domain_is_valid(&D) && !tets_consistent(&D)) {
-                skip++;
-                free_vor3d_domain(&D);
-                continue;
-            }
             if (vor3d_domain_is_valid(&D))
                 vd = vdiagram_from_seeds(NULL, &D, &S, mode == MIRROR_CUBE_W ? W : NULL, NULL);
             if (!vdiagram_is_valid(&vd)) bad++;
@@ -145,9 +115,9 @@ int main(void)
             free_vdiagram(&vd);
             free_vor3d_domain(&D);
         }
-        int ok = !bad && 2*skip <= runs[mode] && worst <= VOL_TOL;
-        printf("%-22s %2d runs: %d failed, %d skipped, max volume error %.1e  %s\n",
-               NAME[mode], runs[mode], bad, skip, worst, ok ? "ok" : "FAIL");
+        int ok = !bad && worst <= VOL_TOL;
+        printf("%-22s %2d runs: %d failed, max volume error %.1e  %s\n",
+               NAME[mode], runs[mode], bad, worst, ok ? "ok" : "FAIL");
         n_fail += !ok;
     }
     return n_fail != 0;
