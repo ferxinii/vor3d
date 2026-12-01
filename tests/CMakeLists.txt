@@ -16,6 +16,8 @@ set(VOR3D_TESTS
     "convex_vs_ncvx|tests/convex_vs_ncvx.c|"
     "washer_annulus|tests/washer_annulus.c|"
     "clip_points|tests/clip_points.c|"
+    "domain_contains|tests/domain_contains.c|tests/meshes/contains_lshape.obj"
+    "rounded_tets|tests/rounded_tets.c|tests/meshes/rounded_slot_1.obj tests/meshes/rounded_slot_2.obj tests/meshes/rounded_lshape.obj tests/meshes/rounded_cross.obj"
     "scale_invariance|tests/scale_invariance.c|"
     "volsph_contrib|tests/volsph_contrib.c|"
     "alpha_api|tests/alpha_api.c|"

@@ -2,10 +2,11 @@
  * L. Diazzi, D. Panozzo, A. Vaxman, M. Attene, "Constrained Delaunay
  * Tetrahedrization: A Robust and Practical Approach", ACM TOG 42(6), 2023
  * ("the paper" below; "the reference" = its published implementation).
- * Three stages: segment recovery (every mesh edge becomes a DT edge, by
+ * Four stages: segment recovery (every mesh edge becomes a DT edge, by
  * splitting segments at Steiner points), facet recovery (every mesh triangle
- * becomes a union of DT faces: cavity expansion, gift-wrapping fallback), and
- * interior/exterior classification (flood fill from the sentinels). */
+ * becomes a union of DT faces: cavity expansion, gift-wrapping fallback),
+ * interior/exterior classification (flood fill from the sentinels), and swaps of
+ * the interior tets that the rounding of Steiner points flattens or inverts. */
 
 #include "dt.h"
 #include "scplx.h"
@@ -81,7 +82,7 @@ typedef struct {
     s_dynarray out_ids;   /* int      -- mark_dirty_segments neighbor ids */
     s_dynarray stack;     /* s_ncell* -- find_region_R BFS */
     s_dynarray in_R;      /* s_ncell* -- build_half_cavities */
-    s_dynarray queue;     /* s_ncell* -- classify_interior_exterior */
+    s_dynarray queue;     /* s_ncell* -- label_interior_exterior */
     s_dynarray new_tets;  /* s_ncell* -- commit_cavity_expansion, gift_wrap_face */
     s_dynarray orig_bnd;  /* int[3]   -- snapshot of initial cavity boundary for sees_tet */
     s_dynarray usable;    /* int      -- usable1/2 in gift_wrap_face */
@@ -2916,7 +2917,7 @@ static inline int ncell_has_sentinel(const s_ncell *nc)
     return 0;
 }
 
-/* Tets removed by classify's step 4:
+/* Tets removed by delete_exterior:
  *   keep_exterior=false: every externally-labelled tet (ghosts + pockets).
  *   keep_exterior=true : only ghost/sentinel tets, so the surviving complex is
  *                        the full convex-hull tetrahedralization (pockets kept,
@@ -2926,12 +2927,14 @@ static inline int ncell_is_deleted(const s_ncell *nc, bool keep_exterior, int ex
     return keep_exterior ? ncell_has_sentinel(nc) : (nc->mark_token == ext_stamp);
 }
 
-static void classify_interior_exterior(s_scplx *dt, s_hash_table *constrained,
-                                       s_cdt_scratch *sc, bool keep_exterior)
+/* Set every tet's mark_token to *ext_label or *int_label. */
+static void label_interior_exterior(s_scplx *dt, s_hash_table *constrained,
+                                    s_cdt_scratch *sc, int *ext_label, int *int_label)
 {
-    dt->has_exterior = keep_exterior;
     int ext_stamp = ++dt->mark_stamp;
     int int_stamp = ++dt->mark_stamp;
+    *ext_label = ext_stamp;
+    *int_label = int_stamp;
 
     dynarray_clear(&sc->queue);
 
@@ -2972,8 +2975,14 @@ static void classify_interior_exterior(s_scplx *dt, s_hash_table *constrained,
         }
     }
 
-    /* 4) Record the interior flag on every tet, then delete tets per the
-     * keep_exterior policy (ghosts only, or ghosts + pockets). Done in TWO passes
+}
+
+/* Record the interior flag on every (labelled) tet, then delete the exterior ones. */
+static void delete_exterior(s_scplx *dt, bool keep_exterior, int ext_stamp, int int_stamp)
+{
+    dt->has_exterior = keep_exterior;
+
+    /* Tets are deleted per the keep_exterior policy (ghosts only, or ghosts + pockets). Done in TWO passes
      * so no tet is ever read after it is freed: a deleted tet inspects its
      * neighbours' deleted-status (ncell_is_deleted), and adjacent deleted tets
      * would otherwise read each other across a free. Pass 1 rewires surviving
@@ -3019,13 +3028,248 @@ static void classify_interior_exterior(s_scplx *dt, s_hash_table *constrained,
 }
 
 /* -----------------------------------------------------------------------
+ * Swaps of the tets that rounding flattens or inverts (paper Sec 5.1)
+ * ----------------------------------------------------------------------- */
+
+/* The complex is valid for the exact Steiner points, but a tet is WRONG if the
+ * stored (rounded) coordinates do not give it its exact orientation. Wrong interior
+ * tets are swapped away: every new tet must have the exact orientation of the tets
+ * it replaces, so the exact complex stays valid, and the number of wrong tets must
+ * drop, so the swaps end. Constrained faces are kept, and so are the labels. */
+typedef struct {
+    s_scplx       *dt;
+    s_hash_table  *constrained;
+    s_cdt_scratch *sc;
+    int            int_label;
+    s_dynarray     wrong;   /* s_ncell* -- wrong tets to visit (NULL: replaced) */
+} s_swap;
+
+/* Swaps consider edges with at most this many tets around them. */
+enum { SWAP_MAX_RING = 32 };
+
+/* Orientation of the stored coordinates, with the sign convention of itest_orient3d. */
+static int orient_rounded(const s_scplx *dt, int a, int b, int c, int d)
+{
+    const s_point *p = dt->points.p;
+    return -test_orientation((s_point[3]){ p[a], p[b], p[c] }, p[d]);
+}
+
+static bool tet_is_wrong(const s_swap *S, const s_ncell *nc)
+{
+    if (nc->mark_token != S->int_label) return false;
+    const int *v = nc->vertex_id;
+    bool steiner = false;
+    for (int k = 0; k < 4; k++) {
+        s_lnc_info info;
+        if (dynarray_get_value(&S->sc->lnc_info, (size_t)v[k], &info) && info.v1 >= 0) steiner = true;
+    }
+    return steiner && orient_rounded(S->dt, v[0], v[1], v[2], v[3]) !=
+                      itest_orient3d(S->dt->pred_reg, v[0], v[1], v[2], v[3]);
+}
+
+/* 0 if tet (a,b,c,d) would be right, 1 if wrong, -1 if its exact orientation is not g. */
+static int swap_cost(const s_swap *S, int a, int b, int c, int d, int g)
+{
+    if (itest_orient3d(S->dt->pred_reg, a, b, c, d) != g) return -1;
+    return orient_rounded(S->dt, a, b, c, d) != g;
+}
+
+/* Replace the n_old interior tets by the n_new tets nv, which fill the same region.
+ * 1 done, -1 failure (the complex is then inconsistent; the caller must abort). */
+static int swap_commit(s_swap *S, s_ncell **old, int n_old, int (*nv)[4], int n_new)
+{
+    s_scplx *dt = S->dt;
+    int ok = -1;
+    s_half_cavity C1 = { .tets = { .item_size = sizeof(s_ncell *) } }, C2 = {0};
+    s_hash_table adj_map = {0};
+
+    for (int i = 0; i < n_old; i++)
+        if (!dynarray_push(&C1.tets, &old[i])) goto done;
+    for (unsigned w = 0; w < S->wrong.N; w++) {
+        s_ncell **slot = dynarray_get_ptr(&S->wrong, w);
+        for (int i = 0; i < n_old; i++) if (*slot == old[i]) *slot = NULL;
+    }
+    if (!remove_cavity_tets(dt, &C1, &C2, &adj_map)) goto done;
+
+    dynarray_clear(&S->sc->new_tets);
+    for (int i = 0; i < n_new; i++) {
+        s_ncell *nc = malloc_ncell(dt);
+        if (!nc) goto done;
+        memset(nc, 0, sizeof(s_ncell));
+        memcpy(nc->vertex_id, nv[i], sizeof nc->vertex_id);
+        nc->mark_token = S->int_label;
+
+        nc->next = dt->head;
+        if (dt->head) dt->head->prev = nc;
+        dt->head = nc;
+        dt->N_ncells++;
+
+        for (int j = 0; j < 4; j++)
+            if (!dt->point2tet[nc->vertex_id[j]]) dt->point2tet[nc->vertex_id[j]] = nc;
+        if (!dynarray_push(&S->sc->new_tets, &nc)) goto done;
+        if (tet_is_wrong(S, nc) && !dynarray_push(&S->wrong, &nc)) goto done;
+    }
+    if (link_new_tets(dt, &S->sc->new_tets, &adj_map)) ok = 1;
+
+done:
+    hash_free(&adj_map);
+    dynarray_free(&C1.tets);
+    return ok;
+}
+
+/* The tets around the edge of local vertices i, j of nc, and the ring of vertices
+ * around it: tets[k] has ring[k] and ring[k+1]. Returns how many, 0 if the edge lies
+ * on a constrained face or on the boundary of the interior, or has too many. */
+static int edge_ring(const s_swap *S, s_ncell *nc, int i, int j,
+                     s_ncell *tets[SWAP_MAX_RING], int ring[SWAP_MAX_RING])
+{
+    const int u = nc->vertex_id[i], w = nc->vertex_id[j];
+    int from = -1, to = -1;
+    for (int k = 0; k < 4; k++) {
+        if (k == i || k == j) continue;
+        if (from < 0) from = nc->vertex_id[k];
+        else to = nc->vertex_id[k];
+    }
+
+    int n = 0;
+    s_ncell *cur = nc;
+    do {
+        if (n == SWAP_MAX_RING || cur->mark_token != S->int_label ||
+            is_constrained_face(S->constrained, u, w, from)) return 0;
+        tets[n] = cur;
+        ring[n++] = from;
+
+        cur = cur->opposite[ncell_local_id(cur, from)];
+        if (!cur) return 0;
+        int next = -1;
+        for (int k = 0; k < 4; k++) {
+            int v = cur->vertex_id[k];
+            if (v != u && v != w && v != to) next = v;
+        }
+        from = to;
+        to = next;
+    } while (cur != nc);
+    return n;
+}
+
+/* The tets of both ends u, w of the edge over the triangles of ring[a..b]. */
+static int ring_tets(const int *ring, int split[SWAP_MAX_RING][SWAP_MAX_RING],
+                     int a, int b, int u, int w, int (*nv)[4], int n)
+{
+    if (b < a + 2) return n;
+    int k = split[a][b], A = ring[a], B = ring[b], K = ring[k];
+    memcpy(nv[n++], (int[4]){ u, A, K, B }, sizeof nv[0]);
+    memcpy(nv[n++], (int[4]){ w, A, B, K }, sizeof nv[0]);
+    n = ring_tets(ring, split, a, k, u, w, nv, n);
+    return ring_tets(ring, split, k, b, u, w, nv, n);
+}
+
+/* Remove the edge of local vertices i, j of nc: its ring is triangulated, with the
+ * fewest wrong tets, and each triangle is joined to both ends of the edge.
+ * 1 done, 0 no triangulation lowers the number of wrong tets, -1 failure. */
+static int swap_edge(s_swap *S, s_ncell *nc, int i, int j)
+{
+    s_ncell *tets[SWAP_MAX_RING];
+    int ring[SWAP_MAX_RING];
+    const int n = edge_ring(S, nc, i, j, tets, ring);
+    if (n < 3) return 0;
+
+    const int u = nc->vertex_id[i], w = nc->vertex_id[j];
+    const int g = itest_orient3d(S->dt->pred_reg, u, w, ring[0], ring[1]);
+    if (g == 0) return 0;
+    int n_wrong = 0;
+    for (int k = 0; k < n; k++) n_wrong += tet_is_wrong(S, tets[k]);
+
+    /* cost[a][b]: fewest wrong tets over the polygon ring[a..b], cut at split[a][b];
+     * n_wrong if that is not fewer than now, or not possible. */
+    int cost[SWAP_MAX_RING][SWAP_MAX_RING], split[SWAP_MAX_RING][SWAP_MAX_RING];
+    for (int d = 1; d < n; d++) for (int a = 0; a + d < n; a++) {
+        const int b = a + d;
+        cost[a][b] = d == 1 ? 0 : n_wrong;
+        for (int k = a + 1; k < b; k++) {
+            int c = cost[a][k] + cost[k][b];
+            if (c >= cost[a][b]) continue;
+            int cu = swap_cost(S, u, ring[a], ring[k], ring[b], g);
+            if (cu < 0 || c + cu >= cost[a][b]) continue;
+            int cw = swap_cost(S, w, ring[a], ring[b], ring[k], g);
+            if (cw < 0 || c + cu + cw >= cost[a][b]) continue;
+            cost[a][b] = c + cu + cw;
+            split[a][b] = k;
+        }
+    }
+    if (cost[0][n-1] >= n_wrong) return 0;
+
+    int nv[2 * SWAP_MAX_RING][4];
+    int n_new = ring_tets(ring, split, 0, n - 1, u, w, nv, 0);
+    return swap_commit(S, tets, n, nv, n_new);
+}
+
+/* Replace nc and its neighbour across face fi by the three tets around the edge that
+ * joins their apexes. Returns as swap_edge. */
+static int swap_face(s_swap *S, s_ncell *nc, int fi)
+{
+    s_ncell *nb = nc->opposite[fi];
+    int f[3]; FACE_IDS(nc, fi, f);
+    if (!nb || nb->mark_token != S->int_label ||
+        is_constrained_face(S->constrained, f[0], f[1], f[2])) return 0;
+
+    int a = nc->vertex_id[fi], b = -1;
+    for (int k = 0; k < 4; k++) if (nb->opposite[k] == nc) b = nb->vertex_id[k];
+    if (b < 0) return 0;
+
+    const int g = itest_orient3d(S->dt->pred_reg, a, f[0], f[1], f[2]);
+    if (g == 0) return 0;
+    const int n_wrong = tet_is_wrong(S, nc) + tet_is_wrong(S, nb);
+    int nv[3][4], cost = 0;
+    for (int k = 0; k < 3; k++) {
+        int x = f[k], y = f[(k+1) % 3];
+        int c = swap_cost(S, a, x, y, b, g);
+        if (c < 0) return 0;
+        cost += c;
+        memcpy(nv[k], (int[4]){ a, x, y, b }, sizeof nv[k]);
+    }
+    if (cost >= n_wrong) return 0;
+    return swap_commit(S, (s_ncell *[2]){ nc, nb }, 2, nv, 3);
+}
+
+/* Swap away the wrong interior tets, as far as swaps can. Returns 1, 0 on failure. */
+static int swap_wrong_tets(s_scplx *dt, s_hash_table *constrained, s_cdt_scratch *sc, int int_label)
+{
+    s_swap S = { dt, constrained, sc, int_label, { .item_size = sizeof(s_ncell *) } };
+    int ok = 0;
+
+    for (bool progress = true; progress; ) {
+        progress = false;
+        dynarray_clear(&S.wrong);
+        for (s_ncell *nc = dt->head; nc; nc = nc->next)
+            if (tet_is_wrong(&S, nc) && !dynarray_push(&S.wrong, &nc)) goto done;
+
+        for (unsigned w = 0; w < S.wrong.N; w++) {
+            s_ncell *nc; dynarray_get_value(&S.wrong, w, &nc);
+            if (!nc) continue;
+            int r = 0;
+            for (int i = 0; i < 4 && !r; i++)
+                for (int j = i + 1; j < 4 && !r; j++) r = swap_edge(&S, nc, i, j);
+            for (int fi = 0; fi < 4 && !r; fi++) r = swap_face(&S, nc, fi);
+            if (r < 0) goto done;
+            if (r > 0) progress = true;
+        }
+    }
+    ok = 1;
+
+done:
+    dynarray_free(&S.wrong);
+    return ok;
+}
+
+/* -----------------------------------------------------------------------
  * Public entry point
  * ----------------------------------------------------------------------- */
 
 static s_scplx cdt_build(s_trimesh *working, double TOL, s_cdt_scratch *sc, bool keep_exterior);
 
-/* keep_exterior selects the classify policy (see classify_interior_exterior /
- * ncell_is_deleted).  On failure, prints the reason and returns an empty complex. */
+/* keep_exterior: which tets are kept (see ncell_is_deleted).  On failure, prints
+ * the reason and returns an empty complex. */
 s_scplx cdt_tetrahedralize(const s_trimesh *mesh, double TOL, bool keep_exterior)
 {
     if (!trimesh_is_valid(mesh)) return (s_scplx){0};
@@ -3345,7 +3589,10 @@ static s_scplx cdt_build(s_trimesh *working, double TOL, s_cdt_scratch *sc, bool
     }
 
     /* Interior/exterior classification. */
-    classify_interior_exterior(&dt, &constrained, sc, keep_exterior);
+    int ext_label, int_label;
+    label_interior_exterior(&dt, &constrained, sc, &ext_label, &int_label);
+    if (!swap_wrong_tets(&dt, &constrained, sc, int_label)) goto fail;
+    delete_exterior(&dt, keep_exterior, ext_label, int_label);
 
     hash_free(&constrained);
     itest_registry_destroy(dt.pred_reg);
