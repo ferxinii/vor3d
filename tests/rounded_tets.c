@@ -2,6 +2,7 @@
  * points, but has tets that their rounding flattens or inverts. Swaps repair them,
  * except in slot_3, slot_4 and ushape, which also need moves of Steiner points. (No
  * mesh is known that neither repairs, so the failure in that case is not tested.)
+ * cdt_thin_slot (1e-9 wide) instead has facets whose cavity fill must not have holes.
  * Checked on the stored coordinates, with and without the exterior tets: no interior
  * tet is flat, interior neighbours are on opposite sides of their common face, links
  * are mutual, the volume is the mesh's; and a diagram is built.

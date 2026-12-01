@@ -46,10 +46,11 @@ typedef struct {
  *   -1  neither original endpoint is acute: Si's category-1 rule applies
  *    0  shell hub = orig_edges[oei][0]
  *    1  shell hub = orig_edges[oei][1]
- * The hub is chosen ONCE per original edge (the acute endpoint; if both are
- * acute, the SHARPER one -- largest cosine between two incident edges) and is
- * inherited unchanged by every sub-segment: all Steiners of the edge live on
- * concentric shells around that single hub.
+ *    2  both endpoints are acute, edge still whole: it is split at its midpoint,
+ *       and each half takes its own endpoint as hub (reference middleEdgeSplit)
+ * States 0 and 1 are inherited by every sub-segment: the Steiners of a half lie
+ * on spheres centered at its hub. One hub for a whole both-acute edge would not
+ * do: two edges that meet at the other end could split each other for ever.
  *
  * next links the segments that start (ep[0]) at the same vertex; a split never
  * changes ep[0]. dirty: the segment may be missing, look it up (see
@@ -283,52 +284,23 @@ static inline double pt_dist2(s_point a, s_point b)
     return dx*dx + dy*dy + dz*dz;
 }
 
-/* Coarsest dyadic value in the open interval (x, y), 0 < x < y: the multiple
- * of the largest power of two that fits strictly inside.  Exact in double. */
-static double dyadic_in(double x, double y)
-{
-    if (!(y > x) || y <= 0.0 || x < 0.0) return 0.5 * (x + y);
-    double step = exp2(floor(log2(y - x)));
-    for (int it = 0; it < 4; it++, step *= 0.5) {
-        double q = (floor(x / step) + 1.0) * step;
-        if (q > x && q < y) return q;
-    }
-    return 0.5 * (x + y);
-}
-
 /* Choose the split position u (on the ORIGINAL edge, strictly inside the
  * current span (u0,u1)) for a missing sub-segment.
  *
- * Segments with an acute endpoint (shell 0/1) use CONCENTRIC DYADIC SHELLS
- * around their hub (Shewchuk's shells; TetGen uses the same idea for acute
- * vertices): the Steiner goes at a distance from the hub that is a dyadic
- * number m*2^k -- the coarsest one inside the (band-shrunk) span.  All radii
- * of all segments therefore live on one shared, absolute ladder, so segments
- * of a BUNDLE (many near-parallel edges through one shared vertex, the
- * signature of thin-fan Voronoi cut facets) end up with EXACTLY equal radii
- * -- and two points at equal distance from the hub can never encroach each
- * other's sub-segments, whatever the angle between the edges
- * (|s-c|^2 - (rho/2)^2 = rho^2(1-cos t) > 0).  This is what makes bundles
- * converge with a handful of shells.
- *
- * We tried the reference's rules first (Si & Gaertner: sphere through the
- * encroaching point, per-half hub adoption for both-acute edges).  They fail
- * on full-length bundles for two measured reasons: (a) the outer half of a
- * both-acute edge anchors at the FAR endpoint, which the bundle does not
- * share, so radii cannot match; (b) every band/guard rejection falls back to
- * a midpoint whose radius is unique to that edge (lengths differ), minting a
- * fresh radius that must then propagate to every other edge of the bundle --
- * the radii set proliferates instead of stabilizing (measured: ~40-segment
- * plateau, ~4000 Steiner points on a 367-vertex cell whose spokes meet at
- * 0.05 deg).  Dyadic quantization makes the radii set finite by construction.
+ * Segments with a hub (shell 0/1) use the sphere centered at the hub through
+ * refpt, the deepest encroacher (reference splitStrategy2): two points at equal
+ * distance from a common hub never encroach each other's sub-segments, whatever
+ * the angle between the edges. If that sphere crosses the segment within 20% of
+ * an end, the midpoint is used instead.
  *
  * Segments with no acute endpoint use Si's category-1 rule (reference
- * splitStrategy1) with refpt = deepest encroacher: if |ep0-r| < |ep|/2 the
+ * splitStrategy1): if |ep0-r| < |ep|/2 the
  * Steiner goes at distance |ep0-r| from ep0; else mirrored; else midpoint. */
 static double split_u(const s_scplx *dt, const s_seg *sg, const int oe[2],
                       int refpt)
 {
     const double um = 0.5 * (sg->u0 + sg->u1);
+    if (refpt < 0) return um;
 
     if (sg->shell == 0 || sg->shell == 1) {
         const s_point H = dt->points.p[(sg->shell == 0) ? oe[0] : oe[1]];
@@ -339,32 +311,12 @@ static double split_u(const s_scplx *dt, const s_seg *sg, const int oe[2],
         const double a  = sg->u0 + dv, b = sg->u1 - dv;    /* banded u interval */
         const double rlo = ((sg->shell == 0) ? a : 1.0 - b) * L;  /* hub radii  */
         const double rhi = ((sg->shell == 0) ? b : 1.0 - a) * L;
-        if (!(rhi > rlo) || rhi <= 0.0) return um;
-
-        double rho = -1.0;
-        if (refpt >= 0) {
-            const double rr = sqrt(pt_dist2(H, dt->points.p[refpt]));
-            if (rr > 0.0) {
-                /* 1. the octave shell nearest the encroacher, if it fits */
-                const double oct = exp2(floor(log2(rr) + 0.5));
-                if (oct > rlo && oct < rhi) rho = oct;
-                /* 2. else copy the encroacher's own hub radius (Si's sphere
-                 *    through r): adaptive, and still matching -- in a bundle
-                 *    the encroacher IS a neighbour's shell point, so its
-                 *    radius is already on the shared ladder */
-                else if (rr > rlo && rr < rhi) rho = rr;
-            }
-        }
-        /* 3. else the coarsest dyadic radius in the band: never mints a
-         *    per-edge value (all fallbacks land on the shared ladder too) */
-        if (rho < 0.0) rho = dyadic_in(rlo, rhi);
-
+        const double rho = sqrt(pt_dist2(H, dt->points.p[refpt]));
+        if (!(rho > rlo && rho < rhi)) return um;
         const double q = rho / L;
         const double u = (sg->shell == 0) ? q : 1.0 - q;
         return (u > sg->u0 && u < sg->u1) ? u : um;
     }
-
-    if (refpt < 0) return um;
 
     /* No acute endpoint: anchor at the nearest current endpoint (Si cat. 1). */
     const s_point O0 = dt->points.p[oe[0]];
@@ -388,25 +340,17 @@ static double split_u(const s_scplx *dt, const s_seg *sg, const int oe[2],
     return um;
 }
 
-/* Divergence guards for segment recovery.  With the constraint set fixed (see
- * s_seg) the loop converges on any reasonably-shaped input; these caps exist so
- * that a pathological one (a surface with near-degenerate slivers, whose local
- * feature size is at double-precision resolution) fails cleanly in seconds
- * instead of hanging.
+/* Divergence guard for segment recovery: an input that needs far too many Steiner
+ * points fails cleanly. The budget is RIDGE_STEINER_RATIO per input vertex plus
+ * RIDGE_STEINER_BASE. Large meshes need few per vertex (0.5 measured), small ones
+ * with thin parts many (56 measured), hence the constant. Every pass that does
+ * not end the loop inserts a point, so no limit on the passes is needed.
  * NOTE: do NOT add a "missing set grew for k passes -> diverging" heuristic.
  * A healthy recovery routinely grows for several passes before it decays
  * (measured: 123 -> 159 -> 197 -> 223 -> 188 -> ... -> 0), because each Steiner
- * can break neighbouring segments before fixing its own.  Such a guard reports
- * false divergence on inputs that recover perfectly well; only the absolute
- * budgets below are trustworthy. */
-#define RIDGE_MAX_PASSES       100   /* hard bound on recovery passes (a healthy
-                                      * cut cell legitimately needs up to ~40)  */
-#define RIDGE_MAX_STEINER_RATIO 16   /* Steiner budget, x input vertex count.
-                                      * Healthy Voronoi cut cells measure at
-                                      * 1.9x-4.3x; repaired cells with residual
-                                      * near-parallel bundles need up to ~12x,
-                                      * so 16x keeps margin while still failing
-                                      * a genuine runaway quickly.             */
+ * can break neighbouring segments before fixing its own. */
+#define RIDGE_STEINER_RATIO 16
+#define RIDGE_STEINER_BASE  10000
 
 /* Enumerate the unique undirected edges of the input mesh into sc->orig_edges
  * (as DT ids), record each face's three edge ids in sc->face_edges, and seed
@@ -484,37 +428,25 @@ static int build_segments(const s_trimesh *mesh, s_cdt_scratch *sc)
             adj[off[a] + deg[a]++] = b;
             adj[off[b] + deg[b]++] = a;
         }
-        double *sharp = (double *)malloc((size_t)nv * sizeof(double));
-        if (!sharp) { free(deg); free(off); free(adj); free(acute); return 0; }
         for (int v = 0; v < nv; v++) {
             const s_point P = mesh->points.p[v];
-            double cmax = -2.0;
-            for (int i = off[v]; i < off[v + 1]; i++) {
+            for (int i = off[v]; i < off[v + 1] && !acute[v]; i++) {
                 const s_point A = mesh->points.p[adj[i]];
                 double ax = A.x - P.x, ay = A.y - P.y, az = A.z - P.z;
-                double la = sqrt(ax*ax + ay*ay + az*az);
-                for (int j = off[v]; j < i; j++) {
+                for (int j = off[v]; j < i && !acute[v]; j++) {
                     const s_point B = mesh->points.p[adj[j]];
                     double bx = B.x - P.x, by = B.y - P.y, bz = B.z - P.z;
-                    double lb = sqrt(bx*bx + by*by + bz*bz);
-                    if (la <= 0.0 || lb <= 0.0) continue;
-                    double c = (ax*bx + ay*by + az*bz) / (la * lb);
-                    if (c > cmax) cmax = c;
+                    acute[v] = (ax*bx + ay*by + az*bz > 0.0);
                 }
             }
-            sharp[v] = cmax;             /* cosine of the sharpest incident angle */
-            acute[v] = (cmax > 0.0);     /* some pair below 90 degrees            */
         }
         for (unsigned i = 0; i < sc->segs.N; i++) {
             s_seg *sg = (s_seg *)dynarray_get_ptr(&sc->segs, i);
             const int *e = (const int *)dynarray_get_ptr(&sc->orig_edges, (size_t)sg->oei);
             const int v0 = e[0] - 4, v1 = e[1] - 4;
-            if (acute[v0] && acute[v1])
-                sg->shell = (sharp[v0] >= sharp[v1]) ? 0 : 1;  /* sharper endpoint */
-            else
-                sg->shell = acute[v0] ? 0 : acute[v1] ? 1 : -1;
+            sg->shell = (acute[v0] && acute[v1]) ? 2 : acute[v0] ? 0 : acute[v1] ? 1 : -1;
         }
-        free(deg); free(off); free(adj); free(acute); free(sharp);
+        free(deg); free(off); free(adj); free(acute);
     }
     return 1;
 }
@@ -618,17 +550,10 @@ static int segment_recovery(s_dt_builder *b, const s_trimesh *mesh, s_cdt_scratc
     }
 
     const int n_points_0  = b->dt.points.N;                  /* sentinels included */
-    const int max_steiner = RIDGE_MAX_STEINER_RATIO * (n_points_0 - 4);
+    const int max_steiner = RIDGE_STEINER_RATIO * (n_points_0 - 4) + RIDGE_STEINER_BASE;
     int       pass        = 0;
 
     for (pass = 0; ; pass++) {
-        if (pass >= RIDGE_MAX_PASSES) {
-            snprintf(sc->fail_reason, sizeof sc->fail_reason,
-                     "edge recovery did not converge after %d passes (%d Steiner points)",
-                     pass, b->dt.points.N - n_points_0);
-            return 0;
-        }
-
         if (!find_missing_segments(&b->dt, sc, false)) return 0;
         if (sc->miss.N == 0 && pass > 0 && !find_missing_segments(&b->dt, sc, true)) return 0;
         if (sc->miss.N == 0) break;
@@ -646,7 +571,7 @@ static int segment_recovery(s_dt_builder *b, const s_trimesh *mesh, s_cdt_scratc
 
             int oe[2]; dynarray_get_value(&sc->orig_edges, (size_t)cur.oei, oe);
 
-            int refpt_id = scout_refpt(&b->dt, cur.ep[0], cur.ep[1]);
+            const int refpt_id = (cur.shell == 2) ? -1 : scout_refpt(&b->dt, cur.ep[0], cur.ep[1]);
             /* u is a position on the ORIGINAL edge, so the LNC below is exact
              * w.r.t. the original endpoints at any subdivision depth. */
             const double u = split_u(&b->dt, &cur, oe, refpt_id);
@@ -684,10 +609,10 @@ static int segment_recovery(s_dt_builder *b, const s_trimesh *mesh, s_cdt_scratc
             if (!dynarray_push(&sc->lnc_info, &info)) return 0;
 
             /* Subdivide: this segment becomes the left half, push the right
-             * half.  Both halves inherit the shell state unchanged (see s_seg:
-             * both-acute keeps BOTH candidate centers alive). */
+             * half. The shell state is inherited, see s_seg. */
             s_seg right = { .ep = { new_id, cur.ep[1] }, .oei = cur.oei,
-                            .u0 = u, .u1 = cur.u1, .shell = cur.shell, .next = -1, .dirty = true };
+                            .u0 = u, .u1 = cur.u1, .shell = (cur.shell == 2) ? 1 : cur.shell,
+                            .next = -1, .dirty = true };
             int right_id = (int)sc->segs.N;
             if (!dynarray_push(&sc->segs, &right) ||
                 !dynarray_push(&sc->seg_head, &right_id) ||
@@ -695,6 +620,7 @@ static int segment_recovery(s_dt_builder *b, const s_trimesh *mesh, s_cdt_scratc
             s_seg *left = (s_seg *)dynarray_get_ptr(&sc->segs, (size_t)si);
             left->ep[1] = new_id;
             left->u1    = u;
+            if (cur.shell == 2) left->shell = 0;
             left->dirty = true;
             if (!mark_dirty_segments(&b->dt, new_id, sc)) return 0;
 
@@ -1688,10 +1614,14 @@ static int link_new_tets(s_scplx *dt, s_dynarray *new_tets, s_hash_table *adj_ma
  * crossing any cavity-boundary face.  C->boundary triples are all faces of
  * the local DT (expansion guarantees it), so the flood is well defined; the
  * plane needs no explicit wall (this half has no vertices beyond it).
+ * The far corners of the local DT are finite: a real tet whose circumsphere holds
+ * one is missing, and the fill has a hole there. It shows as a wall with no tet
+ * of the fill, or a tet outside the fill across a face off the plane (va vb vc).
  * Pushes s_ncell* of ldt tets into out (cleared first).  Returns 1 on
- * success, 0 on failure (no seed / allocation). */
+ * success, 0 on failure (no seed / hole / allocation). */
 static int ldt_cavity_tets(s_scplx *ldt, const int *l2g,
-                           const s_half_cavity *C, s_dynarray *out)
+                           const s_half_cavity *C, int va, int vb, int vc,
+                           s_dynarray *out)
 {
     dynarray_clear(out);
 
@@ -1748,15 +1678,28 @@ static int ldt_cavity_tets(s_scplx *ldt, const int *l2g,
             if (fids[0] < 4 || fids[1] < 4 || fids[2] < 4) continue;
             int g[3] = { l2g[fids[0]-4], l2g[fids[1]-4], l2g[fids[2]-4] };
             sort3(&g[0], &g[1], &g[2]);
-            if (hash_get(&bnd, g)) continue;      /* cavity wall: do not cross */
+            int *iv = (int *)hash_get(&bnd, g);
+            if (iv) { *iv = -1; continue; }       /* cavity wall: filled, do not cross */
             s_ncell *nb = cur->opposite[fi];
             if (!nb || nb->mark_token == stamp) continue;
             bool sent = false;
             for (int j = 0; j < 4; j++) if (nb->vertex_id[j] < 4) { sent = true; break; }
-            if (sent) continue;                   /* ghost: outside the hull side */
+            if (sent) {                           /* ghost: outside the hull side */
+                for (int j = 0; j < 3; j++)
+                    if (itest_orient3d(ldt->pred_reg, va, vb, vc, g[j]) != 0) {
+                        hash_free(&bnd); return 0;
+                    }
+                continue;
+            }
             nb->mark_token = stamp;
             if (!dynarray_push(out, &nb)) { hash_free(&bnd); return 0; }
         }
+    }
+    for (unsigned i = 0; i < C->boundary.N; i++) {
+        const int *f = (const int *)dynarray_get_ptr_c(&C->boundary, i);
+        int key[3] = { f[0], f[1], f[2] };
+        const int *iv = (const int *)hash_get(&bnd, key);
+        if (!iv || *iv != -1) { hash_free(&bnd); return 0; }   /* wall with no tet */
     }
     hash_free(&bnd);
     return 1;
@@ -3506,8 +3449,8 @@ static int recover_facet(s_scplx *dt, s_hash_table *constrained,
         /* Prune each local DT to its inside-the-cavity tets; failure
          * here means the walls do not close (treat like a failed
          * expansion -> gift-wrap path). */
-        if (!ldt_cavity_tets(&ldt1, l2g1, &C1, &sc->fl1) ||
-            !ldt_cavity_tets(&ldt2, l2g2, &C2, &sc->fl2)) {
+        if (!ldt_cavity_tets(&ldt1, l2g1, &C1, va, vb, vc, &sc->fl1) ||
+            !ldt_cavity_tets(&ldt2, l2g2, &C2, va, vb, vc, &sc->fl2)) {
             ok2 = 0;
             break;
         }
