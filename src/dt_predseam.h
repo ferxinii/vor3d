@@ -34,7 +34,8 @@
  *       builder guaranteed a fixed tet orientation; it does not, so the exact
  *       dtp_insphere folds in the orientation sign explicitly.  It uses the
  *       SoS (never-0) perturbed insphere, so on cocircular inputs it returns a
- *       consistent nonzero sign instead of 0.
+ *       consistent nonzero sign instead of 0.  Its tie-break is the same
+ *       perturbation as insphere_sos in dt.c (default path).
  *
  * NOTE (Appendix A / determine_case): the exact determine_case mirror uses
  * itest_orient3d DIRECTLY and returns a CASE enum from RELATIVE sign comparisons

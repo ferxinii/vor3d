@@ -111,7 +111,8 @@ static int orthosphere_tiebreak(const s_scplx *scplx, const int def[4], int o_id
  * The predicate is in1 = sign(perturbed D5) * sign(orient3d(def)) as in the
  * master identity.  Validated in exact rational arithmetic against the
  * eps-perturbed determinant, incl. chain depth >= 2 and two-sided facet
- * consistency. */
+ * consistency.  Unweighted, this is the same perturbation as
+ * itest_perturbed_insphere (exact path, dtp_insphere): same ids, same signs. */
 static int insphere_sos(const s_scplx *scplx, const int def[4], int o_id)
 {
     int ids[5] = { def[0], def[1], def[2], def[3], o_id };
