@@ -48,7 +48,8 @@
 
 #include "scplx.h"           /* s_scplx, s_point (via points.h) */
 #include "gtests.h"          /* test_orientation, test_insphere */
-#include "gtests_implicit.h" /* itest_orient3d, itest_perturbed_insphere */
+#include "gtests_implicit.h" /* itest_orient3d, itest_orient3d_dd, itest_perturbed_insphere */
+#include "predicates_basic.h" /* orient3d_dd */
 
 /* Translate a scplx-local vertex id to a pred_reg registry id.  Identity
  * for the global CDT DT (l2g_ids == NULL); for the local cavity DTs it maps
@@ -65,6 +66,17 @@ static inline int dtp_orient(const s_scplx *s, int a, int b, int c, int d)
         return -itest_orient3d(s->pred_reg, dtp_g(s,a), dtp_g(s,b), dtp_g(s,c), dtp_g(s,d));
     const s_point *p = s->points.p;
     return test_orientation((s_point[3]){ p[a], p[b], p[c] }, p[d]);
+}
+
+/* sign det3(a-b, c-d, e-f), as orient3d_dd.  Args are scplx point indices. */
+static inline int dtp_dd(const s_scplx *s, int a, int b, int c, int d, int e, int f)
+{
+    if (s->exact_ids)
+        return itest_orient3d_dd(s->pred_reg, dtp_g(s,a), dtp_g(s,b), dtp_g(s,c),
+                                 dtp_g(s,d), dtp_g(s,e), dtp_g(s,f));
+    const s_point *p = s->points.p;
+    return orient3d_dd(p[a].x,p[a].y,p[a].z, p[b].x,p[b].y,p[b].z, p[c].x,p[c].y,p[c].z,
+                       p[d].x,p[d].y,p[d].z, p[e].x,p[e].y,p[e].z, p[f].x,p[f].y,p[f].z);
 }
 
 /* insphere of e vs circumsphere(a,b,c,d).  Args are scplx point indices.

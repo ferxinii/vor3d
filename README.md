@@ -268,8 +268,11 @@ result that the matching `*_is_valid` function rejects.
   one of the exact Steiner points. In the rounded coordinates the Delaunay property need not hold
   exactly, and it can be lost where a tet was repaired. Mesh faces that contain Steiner points are
   reproduced up to rounding. A rounding that keeps every tet valid need not exist (Diazzi et al.
-  2023, Sec. 6.2); if the repair fails, the call fails with a message. We know of no mesh where it
-  does.
+  2023, Sec. 6.2); if the repair fails, the call fails with a message. It does fail where nearly
+  flat parts of the surface fold by about a rounding error between neighbouring triangles: there
+  the exact tetrahedralization can hold tets thinner than one rounding step. Examples are surfaces
+  with computed vertices, such as the surface of a Voronoi cell, and shapes with edges within about
+  1e-6 degrees of flat. The reference implementation of Diazzi et al. fails on the same inputs.
 - **Some valid non-convex meshes fail.** Building the tetrahedralization can fail, mostly on very
   thin slabs and slots and on spiky shapes (too many Steiner points, or a face that cannot be
   recovered). It prints the reason to stderr and returns an empty result.

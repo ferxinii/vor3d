@@ -22,7 +22,7 @@ set(VOR3D_TESTS
     "volsph_contrib|tests/volsph_contrib.c|"
     "alpha_api|tests/alpha_api.c|"
     "tetmesh_api|tests/tetmesh_api.c|"
-    "cdt_validate|tests/cdt_validate.c|example/meshes/cross.obj example/meshes/lshape.obj example/meshes/ushape.obj example/meshes/torus_coarse.obj example/meshes/trefoil.obj tests/meshes/cdt_star_32.obj tests/meshes/cdt_star_32b.obj tests/meshes/rounded_ushape.obj tests/meshes/rounded_slot_3.obj tests/meshes/cdt_starprism.obj"
+    "cdt_validate|tests/cdt_validate.c|example/meshes/cross.obj example/meshes/lshape.obj example/meshes/ushape.obj example/meshes/torus_coarse.obj example/meshes/trefoil.obj tests/meshes/cdt_star_32.obj tests/meshes/cdt_star_32b.obj tests/meshes/rounded_ushape.obj tests/meshes/rounded_slot_3.obj tests/meshes/cdt_starprism.obj tests/meshes/cdt_slab_lshape.obj"
     # facets that need gift-wrapping (fail_3, fail_5, two8: hard only if it is forced)
     "cdt_giftwrap|tests/cdt_validate.c|tests/meshes/cdt_gw_min_2.obj tests/meshes/cdt_gw_min_4.obj tests/meshes/cdt_gw_min_6.obj tests/meshes/cdt_gw_min_6_20.obj tests/meshes/cdt_gw_fail_3.obj tests/meshes/cdt_gw_fail_5.obj tests/meshes/cdt_gw_two8.obj"
     # geometry's own tests (geometry has no test setup of its own)
@@ -50,3 +50,10 @@ foreach(entry ${VOR3D_TESTS})
     add_test(NAME ${name} COMMAND ${name} ${args}
              WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
 endforeach()
+
+# Known limitation: a Voronoi cell surface whose true CDT has tets that rounding
+# inverts; it must fail loudly. Once it builds, make it a normal cdt_validate input.
+add_test(NAME cdt_patch_sliver COMMAND cdt_validate tests/meshes/cdt_patch_sliver_cell.obj
+         WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
+set_tests_properties(cdt_patch_sliver PROPERTIES
+    PASS_REGULAR_EXPRESSION "flat or inverted once the Steiner points are rounded")

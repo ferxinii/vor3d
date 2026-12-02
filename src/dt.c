@@ -6,7 +6,6 @@
 #include "points.h"
 #include "gtests.h"
 #include "dt_predseam.h"  /* predicate seam: coordinate or exact-id predicates */
-#include "predicates_basic.h"  /* orient3d_dd for the sentinel regularity reductions */
 #include "hlibs/dynarray.h"     /* star enumeration in the edge-unsplit preconditions */
 #include <assert.h>
 #include <stdint.h>
@@ -21,13 +20,6 @@ static int or3_pts(s_point a, s_point b, s_point c, s_point d)
 {
     s_point plane[3] = {a, b, c};
     return test_orientation(plane, d);
-}
-
-/* sign det3(a-b, c-d, e-f), robust (voronoi_predicates.cpp). */
-static int dd_pts(s_point a, s_point b, s_point c, s_point d, s_point e, s_point f)
-{
-    return orient3d_dd(a.x,a.y,a.z, b.x,b.y,b.z, c.x,c.y,c.z,
-                       d.x,d.y,d.z, e.x,e.y,e.z, f.x,f.y,f.z);
 }
 
 /* Local regularity when ANY of the five points (four sphere-defining
@@ -68,7 +60,8 @@ static int dd_pts(s_point a, s_point b, s_point c, s_point d, s_point e, s_point
  *
  * Returns test_orthosphere convention: +1 inside/conflict, -1 outside.
  * Resolution ladder on ties: L1 symbolic leading term (below); L2 exact finite
- * orthosphere (orthosphere_tiebreak); L3 perturbation (insphere_sos).  A 0 can
+ * orthosphere (orthosphere_tiebreak); L3 perturbation (insphere_sos).  On
+ * exact-id builds L2 + L3 are dtp_insphere (exact insphere, SoS by id).  A 0 can
  * only escape if the five points are exactly coplanar, which the flat-tet
  * guard upstream prevents. */
 /* Ladder level L2: finite-orthosphere evaluation of the same 5 points, used to
@@ -147,39 +140,42 @@ static int insphere_sos(const s_scplx *scplx, const int def[4], int o_id)
 
 static int insphere_sentinel(const s_scplx *scplx, const int def[4], int o_id)
 {
-    s_point F[4], S[4];   /* Case B has 4 finite definers; Case X has 4 sentinels */
+    int F[4], S[4];   /* Case B has 4 finite definers; Case X has 4 sentinels */
     int nf = 0, ns = 0;
     for (int i = 0; i < 4; i++) {
-        if (def[i] < 4) S[ns++] = scplx->points.p[def[i]];
-        else            F[nf++] = scplx->points.p[def[i]];
+        if (def[i] < 4) S[ns++] = def[i];
+        else            F[nf++] = def[i];
     }
-    s_point o = scplx->points.p[o_id];
+    const int o = o_id;
+    const s_scplx *s = scplx;
 
     int r = 0;
     if (o_id >= 4) {   /* query finite */
         switch (ns) {
-            case 1: r = or3_pts(F[0], F[1], F[2], o)
-                      * or3_pts(F[0], F[1], F[2], S[0]);         break;
-            case 2: r = dd_pts(F[0],o, F[1],o, S[0],S[1])
-                      * or3_pts(F[0], F[1], S[0], S[1]);         break;
-            case 3: r = dd_pts(F[0],o, S[1],S[0], S[2],S[0])
-                      * or3_pts(F[0], S[0], S[1], S[2]);         break;
+            case 1: r = dtp_orient(s, F[0], F[1], F[2], o)
+                      * dtp_orient(s, F[0], F[1], F[2], S[0]);       break;
+            case 2: r = dtp_dd(s, F[0],o, F[1],o, S[0],S[1])
+                      * dtp_orient(s, F[0], F[1], S[0], S[1]);       break;
+            case 3: r = dtp_dd(s, F[0],o, S[1],S[0], S[2],S[0])
+                      * dtp_orient(s, F[0], S[0], S[1], S[2]);       break;
             case 4: return 1;
             default: assert(0 && "insphere_sentinel: bad pattern"); return 0;
         }
     } else {           /* query is a sentinel */
         switch (ns) {
             case 0: return -1;
-            case 1: r = dd_pts(F[1],F[0], F[2],F[0], S[0],o)
-                      * or3_pts(F[0], F[1], F[2], S[0]);         break;
-            case 2: r = -dd_pts(F[0],F[1], S[1],S[0], o,S[0])
-                      * or3_pts(F[0], F[1], S[0], S[1]);         break;
-            case 3: r = -or3_pts(S[1], S[2], o, S[0])
-                      * or3_pts(F[0], S[0], S[1], S[2]);         break;
+            case 1: r = dtp_dd(s, F[1],F[0], F[2],F[0], S[0],o)
+                      * dtp_orient(s, F[0], F[1], F[2], S[0]);       break;
+            case 2: r = -dtp_dd(s, F[0],F[1], S[1],S[0], o,S[0])
+                      * dtp_orient(s, F[0], F[1], S[0], S[1]);       break;
+            case 3: r = -dtp_orient(s, S[1], S[2], o, S[0])
+                      * dtp_orient(s, F[0], S[0], S[1], S[2]);       break;
             default: assert(0 && "insphere_sentinel: bad pattern"); return 0;
         }
     }
     if (r != 0) return r;                              /* L1: symbolic */
+    if (scplx->exact_ids)                              /* L2 + L3: exact insphere, SoS by id */
+        return dtp_insphere(scplx, def[0], def[1], def[2], def[3], o_id);
     r = orthosphere_tiebreak(scplx, def, o_id);        /* L2: exact finite */
     if (r != 0) return r;
     return insphere_sos(scplx, def, o_id);             /* L3: perturbation */
@@ -247,8 +243,15 @@ bool are_locally_delaunay(const s_scplx *scplx, const s_ncell *ncell, int id_opp
                 in1 = insphere_sos(scplx, v1, opp_face_vertex_id);
         }
     } else {
-        /* CDT/exact-ids path: untouched seam. */
-        in1 = dtp_insphere(scplx, v1[0], v1[1], v1[2], v1[3], opp_face_vertex_id);
+        /* CDT/exact-ids path: the same symbolic sentinel reductions, on exact
+         * predicates of the (possibly implicit) points. */
+        int nsent = 0;
+        for (int i = 0; i < 4; i++) if (v1[i] < 4) nsent++;
+
+        if (nsent > 0 || opp_face_vertex_id < 4)
+            in1 = insphere_sentinel(scplx, v1, opp_face_vertex_id);
+        else
+            in1 = dtp_insphere(scplx, v1[0], v1[1], v1[2], v1[3], opp_face_vertex_id);
     }
 
     switch (type) {
