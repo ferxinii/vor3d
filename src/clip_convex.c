@@ -371,7 +371,8 @@ static int cvx_rank3(const s_vlabel *L, int s, const s_points *seeds,
 
 /* Key from the incidence alone (cluster E = {s} + partners, sorted):
  * affinely independent 4 in E -> VV(smallest such 4); else hull vertex v -> DV(v);
- * two classes -> DE(classes, E[0..1]); one class -> DF(class, E[0..2]). With
+ * two classes -> DE(classes, first pair of E whose bisector meets the hull edge
+ * in one point); one class -> DF(class, E[0..2]). With
  * check_rank, a label of real-plane rank < 3 gets key.tag -1 instead. */
 static void cvx_label_finish(s_vlabel *L, int s, const s_points *seeds,
                              const struct cvx_dom *D, int check_rank)
@@ -390,7 +391,20 @@ static void cvx_label_finish(s_vlabel *L, int s, const s_points *seeds,
     const int32_t *C = L->cdt;
     if (ne >= 4 && seed_indep4(E, ne, seeds, k4)) L->key = vkey_VV(k4[0], k4[1], k4[2], k4[3]);
     else if (C[0] <= -2) L->key = (s_vkey){ VK_DV, -2 - C[0], -1, -1, -1, -1, -1 };
-    else if (C[1] >= 0)  L->key = (s_vkey){ VK_DE, C[0], C[1], E[0], E[1], -1, -1 };
+    else if (C[1] >= 0) {
+        int32_t a = E[0], b = E[1];
+        const int *e = pc_dom_pair(&D->pd, C[0], C[1]);
+        if (e) {
+            s_point A = D->pd.P[e[2]], B = D->pd.P[e[3]]; int done = 0;
+            for (int i = 0; i < ne && !done; i++) for (int j = i + 1; j < ne && !done; j++) {
+                s_point p = seeds->p[E[i]], q = seeds->p[E[j]];
+                if (lp2_D_T1_S(A.x,A.y,A.z, B.x,B.y,B.z, p.x,p.y,p.z, q.x,q.y,q.z)) { a = E[i]; b = E[j]; done = 1; }
+            }
+        }
+        L->key = (s_vkey){ VK_DE, C[0], C[1], a, b, -1, -1 };
+    }
+    /* Any triple pins the facet point: a kept tied triple is never collinear
+     * (the middle seed's power cell would be flat, so redundant). */
     else if (C[0] >= 0)  L->key = (s_vkey){ VK_DF, C[0], E[0], E[1], E[2], -1, -1 };
     else L->key.tag = -1;                    /* no vertex (rank < 3) */
 }

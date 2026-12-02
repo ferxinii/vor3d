@@ -5,6 +5,10 @@
  *   chamfer 58: cube with the edge x=y=1 chamfered by 1e-11, seeds near it
  *   cyl 35, 57, 65: prism whose rim has vertex pairs 1e-9 .. 1e-11 apart
  *   mirror 7: dyadic weighted seeds and mirror copies outside the cube, rotated
+ *   mirror 2, 5: the same, not rotated: the twins' bisectors hold the facet z=-1,
+ *     every twin cell must be empty
+ *   diag 1: dyadic weighted seeds and their x<->y swaps; the bisectors x=y hold
+ *     two cube edges, each pair of cells must have the same volume
  * Built and run by CTest. Exit 0 = all pass. */
 
 #include "vor3d.h"
@@ -41,12 +45,13 @@ static s_point P(double x, double y, double z)
 
 #define MAXP 256
 static s_point dp[MAXP], sp[MAXP]; static double sw[MAXP]; static int nd, ns, weighted;
+static int twin[MAXP];          /* mirror: 1 for an outside copy */
 static void D(double x, double y, double z) { dp[nd++] = P(x, y, z); }
 static void S(double x, double y, double z) { sw[ns] = weighted ? R(0, 0.02) : 0; sp[ns++] = P(x, y, z); }
 
 static void build(const char *fam, int i)
 {
-    nd = ns = 0; rs = 1000003ULL * (unsigned long long)(i + 1); U(); U();
+    nd = ns = 0; memset(twin, 0, sizeof twin); rs = 1000003ULL * (unsigned long long)(i + 1); U(); U();
     rotate = (i % 4) != 0; weighted = (i % 2) == 1; new_rot();
     if (!strcmp(fam, "chamfer")) {
         double w = pow(10, -(3 + i % 10));
@@ -75,7 +80,15 @@ static void build(const char *fam, int i)
             double x = ldexp(floor(R(-1, 1) * 1048576), -20), y = ldexp(floor(R(-1, 1) * 1048576), -20);
             double z = ldexp(floor(R(-1, 1) * 1048576), -20);
             S(x, y, z);
-            if (k % 2) { sw[ns] = sw[ns-1]; sp[ns++] = P(x, y, -2 - z); }
+            if (k % 2) { sw[ns] = sw[ns-1]; twin[ns] = 1; sp[ns++] = P(x, y, -2 - z); }
+        }
+    } else if (!strcmp(fam, "diag")) {
+        rotate = (i % 4) == 3;
+        for (int k = 0; k < 8; k++) D(k&1 ? 1 : -1, k&2 ? 1 : -1, k&4 ? 1 : -1);
+        for (int k = 0; k < 15; k++) {
+            double x = ldexp(floor(R(-1, 1) * 1048576), -20), y = ldexp(floor(R(-1, 1) * 1048576), -20);
+            double z = ldexp(floor(R(-1, 1) * 1048576), -20);
+            S(x, y, z); sw[ns] = sw[ns-1]; sp[ns++] = P(y, x, z);
         }
     }
 }
@@ -101,7 +114,23 @@ static int run(const char *fam, int i, int cell)
     } else if (cell >= 0 && !(kept[cell] >= 0 && vd.vcells[kept[cell]].volume > 0)) {
         printf("%s %d: cell %d is empty\n", fam, i, cell);
         fail = 1;
-    } else printf("%s %d: ok (%d seeds, vol_rel_err %.2e)\n", fam, i, ns, vd.vol_rel_err);
+    } else if (!strcmp(fam, "mirror") && !rotate) {
+        for (int k = 0; k < ns && !fail; k++)
+            if (twin[k] && kept[k] >= 0 && vd.vcells[kept[k]].volume != 0) {
+                printf("%s %d: twin cell %d not empty\n", fam, i, k);
+                fail = 1;
+            }
+    } else if (!strcmp(fam, "diag") && !rotate) {
+        for (int k = 0; k + 1 < ns && !fail; k += 2) {
+            double a = kept[k] >= 0 ? vd.vcells[kept[k]].volume : 0;
+            double b = kept[k+1] >= 0 ? vd.vcells[kept[k+1]].volume : 0;
+            if (!(fabs(a - b) <= 1e-12 * fmax(a, b))) {
+                printf("%s %d: cells %d, %d differ (%.17g, %.17g)\n", fam, i, k, k + 1, a, b);
+                fail = 1;
+            }
+        }
+    }
+    if (!fail) printf("%s %d: ok (%d seeds, vol_rel_err %.2e)\n", fam, i, ns, vd.vol_rel_err);
     if (vdiagram_is_valid(&vd)) free_vdiagram(&vd);
     free_vor3d_domain(&dom);
     return fail;
@@ -115,6 +144,9 @@ int main(void)
     fail += run("cyl", 57, -1);
     fail += run("cyl", 65, -1);
     fail += run("mirror", 7, 35);
+    fail += run("mirror", 2, -1);
+    fail += run("mirror", 5, -1);
+    fail += run("diag", 1, -1);
     printf("%s\n", fail ? "FAIL" : "all pass");
     return fail != 0;
 }
