@@ -76,8 +76,8 @@ static int build_face_adjacency(const s_convh *ch, int **out_fadj,
  *   type 1: hull vertices, to every cell containing them (global exact owner descent)
  *   type 2: hull edge ^ bisector crossings               (global 1D Voronoi edge-walk)
  *   type 3: Voronoi edge ^ face-triangle crossings       (per cell, per hit face)
- *   type 4: Voronoi vertices (duals) inside the hull     (clearance prescreen + exact
- *                                                         ray-exit test)
+ *   type 4: Voronoi vertices (duals) inside the hull     (certified clearance, then
+ *                                                         exact per face plane)
  * Incidence rule (what makes the lattice exact): a cell's label lists EVERY DT
  * neighbour bisector and EVERY domain class through the point. Types 1-2 collect
  * the point's tie cluster (completed by a DT walk at degenerate seeds) and keep,
@@ -130,7 +130,7 @@ static int build_vertex_faces(const s_convh *ch, int **out_off, int **out_lst)
     return 1;
 }
 
-/* Domain plane classes (s_pc_dom) + per-face class + float class normals. */
+/* Domain plane classes (s_pc_dom) + per-face class. */
 struct cvx_dom {
     s_pc_dom pd;
     int *cls; int ncls;            /* cls[f]: class of hull face f */
@@ -138,13 +138,15 @@ struct cvx_dom {
     int8_t *tsgn;
     uint8_t *ediff;                /* 3 per face: the face across edge k (faces[3f+k],
                                       faces[3f+(k+1)%3]) has another class */
-    double *nrm;                   /* 3 per class: float normal of tri (coincidence prescreen) */
+    int *rep;                      /* rep[c]: the hull face whose vertices are tri[3c..] */
+    int *esub, nesub;              /* every hull edge between two classes: {c1 < c2, va, vb},
+                                      sorted by (c1, c2) */
 };
 
 static void cvx_dom_free(struct cvx_dom *D)
 {
     free(D->cls); free(D->tri); free(D->vc_off); free(D->vc); free(D->pair);
-    free(D->tsgn); free(D->nrm); free(D->ediff);
+    free(D->tsgn); free(D->rep); free(D->esub); free(D->ediff);
     memset(D, 0, sizeof(*D));
 }
 
@@ -185,12 +187,13 @@ static int cvx_dom_build(const s_convh *hull, s_point W, const int *fadj,
     D->cls    = malloc(sizeof(int) * (size_t)(Nf ? Nf : 1));
     D->tri    = malloc(sizeof(int) * 3 * (size_t)(Nf ? Nf : 1));
     D->tsgn   = malloc((size_t)(Nf ? Nf : 1));
-    D->nrm    = malloc(sizeof(double) * 3 * (size_t)(Nf ? Nf : 1));
+    D->rep    = malloc(sizeof(int) * (size_t)(Nf ? Nf : 1));
+    D->esub   = malloc(sizeof(int) * 4 * (size_t)(n_hull_edges ? n_hull_edges : 1));
     D->vc_off = calloc((size_t)nv + 1, sizeof(int));
     D->vc     = malloc(sizeof(int) * (size_t)(3 * Nf ? 3 * Nf : 1));
     D->pair   = malloc(sizeof(int) * 6 * (size_t)(n_hull_edges ? n_hull_edges : 1));
     D->ediff  = malloc(3 * (size_t)(Nf ? Nf : 1));
-    if (!par || !D->cls || !D->tri || !D->tsgn || !D->nrm || !D->vc_off || !D->vc || !D->pair || !D->ediff) {
+    if (!par || !D->cls || !D->tri || !D->tsgn || !D->rep || !D->esub || !D->vc_off || !D->vc || !D->pair || !D->ediff) {
         free(par); cvx_dom_free(D); return 0;
     }
     for (int f = 0; f < Nf; f++) par[f] = f;
@@ -224,8 +227,7 @@ static int cvx_dom_build(const s_convh *hull, s_point W, const int *fadj,
         for (int q = 0; q < 3; q++) D->tri[3*n + q] = F[q];
         D->tsgn[n] = (int8_t)orient3d_dd(Q.x,Q.y,Q.z, A.x,A.y,A.z, R.x,R.y,R.z, A.x,A.y,A.z,
                                          W.x,W.y,W.z, A.x,A.y,A.z);
-        s_point nn = cross_prod(subtract_points(Q, A), subtract_points(R, A));
-        D->nrm[3*n] = nn.x; D->nrm[3*n+1] = nn.y; D->nrm[3*n+2] = nn.z;
+        D->rep[n] = f;
         if (!D->tsgn[n]) { free(par); cvx_dom_free(D); return -1; }
         n++;
     }
@@ -258,10 +260,13 @@ static int cvx_dom_build(const s_convh *hull, s_point W, const int *fadj,
         int c1 = D->cls[f1], c2 = D->cls[f2];
         if (c1 == c2) continue;
         if (c1 > c2) { int t = c1; c1 = c2; c2 = t; t = f1; f1 = f2; f2 = t; }
-        int *E = D->pair + 6 * np++;
+        int *E = D->pair + 6 * np, *S = D->esub + 4 * np++;
         E[0] = c1; E[1] = c2; E[2] = va; E[3] = vb;
         E[4] = cvx_third(hull, f1, va, vb); E[5] = cvx_third(hull, f2, va, vb);
+        S[0] = c1; S[1] = c2; S[2] = va; S[3] = vb;
     }
+    qsort(D->esub, (size_t)np, 4 * sizeof(int), cvx_pair_cmp);
+    D->nesub = np;
     qsort(D->pair, (size_t)np, 6 * sizeof(int), cvx_pair_cmp);
     int m = 0;
     for (int i = 0; i < np; i++)
@@ -624,199 +629,191 @@ static int cvx_face_crossings(const s_convh *ch, int fi, int seed_id,
     return 1;
 }
 
-/* Per-diagram float geometry cache for the surface locators: outward-oriented
- * face normals fno[3f..] and plane offsets fgo[f] (X inside face f iff
- * dot(fno_f, X) <= fgo_f), plus the squared circumscribed (R2max, over hull
- * points) and inscribed (r2ins, min center-plane distance) radii around the
- * interior center. Pure prescreen data -- no exact decision consumes it. */
-struct cvx_geom {
-    double *fno;    /* 3*Nf outward normals (unnormalized) */
-    double *fgo;    /* Nf plane offsets */
-    double  R2max, r2ins;
-    s_point center;
-};
+/* Certified float face planes. Face f = (A, Q, R) from its exact vertices:
+ * n = fl((Q-A) x (R-A)) oriented inward, h(p) = n.p - go. With the exact normal n*
+ * and h*(X) = n*.(X - A) (inside the hull iff h* >= 0 on every face):
+ *   |n - n*|_1 <= en,  |fl(h(p)) - h*(X)| <= eh  for |p - X|_inf <= ep  (cvx_h).
+ * sigma = orient3d(A, Q, R, interior centre): 0 iff n* = 0 (a collinear face,
+ * no constraint). u = 2^-53; the bounds assume no overflow or underflow. */
+#define CVX_U 0x1p-53
+struct cvx_cplane { double n[3], go, gA, en, n1, Ainf, n2up; int8_t sigma; };
 
-static int cvx_geom_build(const s_convh *ch, s_point center, struct cvx_geom *g)
+static struct cvx_cplane *cvx_cplanes_build(const s_convh *ch, s_point center)
 {
     int Nf = ch->Nf;
-    g->center = center;
-    g->fno = malloc(sizeof(double) * 3 * (size_t)(Nf > 0 ? Nf : 1));
-    g->fgo = malloc(sizeof(double) * (size_t)(Nf > 0 ? Nf : 1));
-    if (!g->fno || !g->fgo) { free(g->fno); free(g->fgo); return 0; }
-    double r2ins = 1e300;
+    struct cvx_cplane *P = malloc(sizeof(*P) * (size_t)(Nf > 0 ? Nf : 1));
+    if (!P) return NULL;
     for (int f = 0; f < Nf; f++) {
-        s_point nrm = ch->fnormals[f];
-        s_point fp  = ch->points.p[ch->faces[3*f]];
-        double so  = dot_prod(nrm, subtract_points(fp, center));
-        double sgn = (so >= 0) ? 1.0 : -1.0;
-        g->fno[3*f+0] = sgn * nrm.x;
-        g->fno[3*f+1] = sgn * nrm.y;
-        g->fno[3*f+2] = sgn * nrm.z;
-        g->fgo[f] = g->fno[3*f]*fp.x + g->fno[3*f+1]*fp.y + g->fno[3*f+2]*fp.z;
-        double n2 = norm_squared(nrm);
-        if (n2 > 0) { double d2 = (sgn*so)*(sgn*so)/n2; if (d2 < r2ins) r2ins = d2; }
+        s_point fc[3]; convh_get_face(ch, f, fc);
+        s_point A = fc[0], Q = fc[1], R = fc[2];
+        double d1[3] = { Q.x - A.x, Q.y - A.y, Q.z - A.z };
+        double d2[3] = { R.x - A.x, R.y - A.y, R.z - A.z };
+        double n[3] = { d1[1]*d2[2] - d1[2]*d2[1], d1[2]*d2[0] - d1[0]*d2[2], d1[0]*d2[1] - d1[1]*d2[0] };
+        /* gamma_4 per component, 5u with the float vs exact magnitudes */
+        double e = 5 * CVX_U * ((fabs(d1[1]*d2[2]) + fabs(d1[2]*d2[1])) +
+                                (fabs(d1[2]*d2[0]) + fabs(d1[0]*d2[2])) +
+                                (fabs(d1[0]*d2[1]) + fabs(d1[1]*d2[0])));
+        /* orient3d(A, Q, R, c) = -n*.(c - A): inward normal = -sign(orient3d) n */
+        int o = orient3d(A.x,A.y,A.z, Q.x,Q.y,Q.z, R.x,R.y,R.z, center.x,center.y,center.z);
+        double sg = o > 0 ? -1.0 : 1.0;
+        struct cvx_cplane *p = &P[f];
+        for (int k = 0; k < 3; k++) p->n[k] = sg * n[k];
+        p->go = p->n[0]*A.x + p->n[1]*A.y + p->n[2]*A.z;
+        p->gA = fabs(p->n[0]*A.x) + fabs(p->n[1]*A.y) + fabs(p->n[2]*A.z);
+        p->en = e * (1 + 16 * CVX_U);
+        p->n1 = fabs(n[0]) + fabs(n[1]) + fabs(n[2]);
+        p->Ainf = fmax(fabs(A.x), fmax(fabs(A.y), fabs(A.z)));
+        p->n2up = sqrt(n[0]*n[0] + n[1]*n[1] + n[2]*n[2]) * (1 + 4 * CVX_U) + p->en;
+        p->sigma = (int8_t)o;
     }
-    double R2max = 0.0;
-    for (int v = 0; v < ch->points.N; v++) {
-        double d2 = norm_squared(subtract_points(ch->points.p[v], center));
-        if (d2 > R2max) R2max = d2;
+    return P;
+}
+
+static inline double cvx_inf(s_point p) { return fmax(fabs(p.x), fmax(fabs(p.y), fabs(p.z))); }
+
+/* h of plane P at the float point p (pinf = |p|_inf) standing for X, |p - X|_inf <= ep;
+ * *eh bounds |h - h*(X)| and the rounding of h +- eh (two 3-term dots, one difference). */
+static inline double cvx_h(const struct cvx_cplane *P, s_point p, double pinf, double ep, double *eh)
+{
+    double a = P->n[0]*p.x + P->n[1]*p.y + P->n[2]*p.z;
+    double M = fabs(P->n[0]*p.x) + fabs(P->n[1]*p.y) + fabs(P->n[2]*p.z) + P->gA;
+    double h = a - P->go;
+    *eh = (6 * CVX_U * M + P->en * (pinf + P->Ainf) + (P->n1 + P->en) * ep) * (1 + 16 * CVX_U)
+          + 2 * CVX_U * fabs(h);
+    return h;
+}
+
+/* Bound of |cc - X|_inf for the dual cc of seed s returned by lp3_point_* (error
+ * <= LP3_POINT_TOL |X - s|_inf, then cc = s + q/2 rounded). */
+static inline double cvx_ep(s_point cc, s_point s)
+{
+    double d = fmax(fabs(cc.x - s.x), fmax(fabs(cc.y - s.y), fabs(cc.z - s.z)));
+    return 1.02 * LP3_POINT_TOL * d * (1 + 4 * CVX_U) + 3 * CVX_U * cvx_inf(cc);
+}
+
+/* Upper bound of |X - x|_2 for the true point X of the float cc (|cc - X|_inf <= ep). */
+static inline double cvx_dist_up(s_point cc, s_point x, double ep)
+{
+    return sqrt(norm_squared(subtract_points(cc, x))) * (1 + 8 * CVX_U) + 1.7320508075688773 * ep * (1 + 4 * CVX_U);
+}
+
+/* Certified lower bound of the distance from the exact point x to every face plane,
+ * 0 if x may be outside or on one. Then the ball of that radius around x lies in
+ * the hull and meets no face plane. */
+static double cvx_clear(const s_convh *ch, const struct cvx_cplane *P, s_point x)
+{
+    double xinf = cvx_inf(x), m = INFINITY;
+    for (int f = 0; f < ch->Nf; f++) {
+        if (!P[f].sigma) continue;
+        double eh, h = cvx_h(&P[f], x, xinf, 0.0, &eh);
+        double lo = h - eh;
+        if (lo <= 0) return 0;
+        double d = lo / P[f].n2up * (1 - 4 * CVX_U);
+        if (d < m) m = d;
     }
-    g->R2max = R2max; g->r2ins = r2ins;
+    return m;
+}
+
+/* Is the exact point x in the closed hull? Float verdict when certain, else orient3d. */
+static int cvx_in_hull(const s_convh *ch, const struct cvx_cplane *P, s_point x)
+{
+    double xinf = cvx_inf(x);
+    for (int f = 0; f < ch->Nf; f++) {
+        if (!P[f].sigma) continue;
+        double eh, h = cvx_h(&P[f], x, xinf, 0.0, &eh);
+        if (h - eh > 0) continue;
+        if (h + eh < 0) return 0;
+        s_point fc[3]; convh_get_face(ch, f, fc);
+        int o = orient3d(fc[0].x,fc[0].y,fc[0].z, fc[1].x,fc[1].y,fc[1].z, fc[2].x,fc[2].y,fc[2].z, x.x,x.y,x.z);
+        if (o * P[f].sigma < 0) return 0;
+    }
     return 1;
 }
 
-static void cvx_geom_free(struct cvx_geom *g) { free(g->fno); free(g->fgo); }
-
-/* Type 4 straggler test: is the Voronoi vertex dual to {s,t1,t2,t3} inside the hull?
- * Convexity: a point is inside the hull iff it is inside the plane of the face where
- * the ray center->point exits (the last plane the ray crosses). The float
- * circumcentre cc only LOCATES candidate exit faces (all faces within a
- * relative band of the minimal crossing t, plus the minimal face's edge
- * neighbours); each candidate is then decided by the implicit exact
- * lp3_feasible_SSS_T -- an inside point is inside EVERY plane, so testing a
- * superset that contains the true exit face is exact in both directions.
+/* Type 4 straggler test: is the Voronoi vertex X dual to {s,t1,t2,t3} (float cc,
+ * |cc - X|_inf <= ep) in the closed hull, i.e. inside every face plane? Certain
+ * float verdicts (balls around the centre: rins inscribed, Rup circumscribed;
+ * per-face bounds), else the exact lp3_feasible_SSS_T on that face.
  * w4: the 4 weights (NULL unweighted). Returns 1 inside (or on), 0 outside. */
-static int cvx_dual_in_hull(const s_convh *ch, const int *fadj,
-                            const struct cvx_geom *G, s_point center,
-                            s_point cc, s_point s, s_point t1, s_point t2, s_point t3,
+static int cvx_dual_in_hull(const s_convh *ch, const struct cvx_cplane *P,
+                            s_point center, double rins, double Rup,
+                            s_point cc, double ep, s_point s, s_point t1, s_point t2, s_point t3,
                             const double *w4)
 {
-    s_point d = subtract_points(cc, center);
-    /* Sphere prescreens: the hull lies between its inscribed and circumscribed
-     * spheres around the interior center, so these verdicts are certain (with
-     * a float safety margin); they kill the many far aux-cap duals cheaply. */
-    double d2 = norm_squared(d);
-    if (d2 > G->R2max * (1.0 + 1e-9)) return 0;
-    if (d2 < G->r2ins * (1.0 - 1e-9)) return 1;
-    const double *no = G->fno, *go = G->fgo;
-    double best_t = 1e300; int best = -1;
+    if (cvx_dist_up(cc, center, ep) < rins) return 1;
+    double dlo = sqrt(norm_squared(subtract_points(cc, center))) * (1 - 8 * CVX_U)
+                 - 1.7320508075688773 * ep * (1 + 4 * CVX_U);
+    if (dlo > Rup) return 0;
+    double ccinf = cvx_inf(cc);
     for (int f = 0; f < ch->Nf; f++) {
-        double nd = no[3*f]*d.x + no[3*f+1]*d.y + no[3*f+2]*d.z;
-        if (nd <= 0) continue;
-        double so = go[f] - (no[3*f]*center.x + no[3*f+1]*center.y + no[3*f+2]*center.z);
-        double t = so / nd;
-        if (t > 0 && t < best_t) { best_t = t; best = f; }
-    }
-    if (best < 0) return 1;                     /* cc == center: strictly inside */
-    if (best_t > 1.0 + 1e-6) return 1;          /* exit well beyond cc */
-    if (best_t < 1.0 - 1e-6) return 0;          /* cc well beyond the exit face */
-
-    /* Borderline: exact-test cc against every candidate exit face. */
-    for (int f = 0; f < ch->Nf; f++) {
-        int cand = (f == best) ||
-                   (fadj[3*best] == f || fadj[3*best+1] == f || fadj[3*best+2] == f);
-        if (!cand) {
-            double nd = no[3*f]*d.x + no[3*f+1]*d.y + no[3*f+2]*d.z;
-            if (nd <= 0) continue;
-            double so = go[f] - (no[3*f]*center.x + no[3*f+1]*center.y + no[3*f+2]*center.z);
-            double t = so / nd;
-            cand = (t > 0 && fabs(t - best_t) <= 1e-6 * (1.0 + fabs(best_t)));
-        }
-        if (!cand) continue;
-        s_point A, Q, R;
-        { s_point fc3[3]; convh_get_face(ch, f, fc3); A = fc3[0]; Q = fc3[1]; R = fc3[2]; }
-        int sigma = orient3d(A.x,A.y,A.z, Q.x,Q.y,Q.z, R.x,R.y,R.z,
-                             center.x, center.y, center.z);
+        if (!P[f].sigma) continue;
+        double eh, h = cvx_h(&P[f], cc, ccinf, ep, &eh);
+        if (h - eh > 0) continue;
+        if (h + eh < 0) return 0;
+        s_point fc[3]; convh_get_face(ch, f, fc);
+        s_point A = fc[0], Q = fc[1], R = fc[2];
         int r = w4 ? power_lp3_feasible_SSS_T(s.x,s.y,s.z, t1.x,t1.y,t1.z, t2.x,t2.y,t2.z,
                                               t3.x,t3.y,t3.z, A.x,A.y,A.z, Q.x,Q.y,Q.z,
                                               R.x,R.y,R.z, w4[0], w4[1], w4[2], w4[3])
                    : lp3_feasible_SSS_T(s.x,s.y,s.z, t1.x,t1.y,t1.z, t2.x,t2.y,t2.z,
                                         t3.x,t3.y,t3.z, A.x,A.y,A.z, Q.x,Q.y,Q.z,
                                         R.x,R.y,R.z);
-        if (sigma * r < 0) return 0;
+        if (P[f].sigma * r < 0) return 0;
     }
     return 1;
 }
 
-/* Seed patch faces where the line p + t*u (t in [t0,t1]) crosses the hull
- * surface. Float locator over the cached oriented planes; convexity gives the
- * inside interval [max entering t, min exiting t]. Seeds EVERY face tying with
- * an interval end within a float band (a triangulated flat facet stores
- * coplanar triangles with IDENTICAL crossing t; the crossing may lie in a tied
- * sibling's triangle) -- tracked single-pass in small tie lists, with a full
- * rescan only on overflow. Seeding is a completeness heuristic only: the
- * type-3 enumeration on every seeded face is exact, and the flood spreads from
- * each seed across its footprint component. Pushes unseen faces onto fqueue
- * (stamp-deduped); *ok is cleared on allocation failure. */
-#define NSL_MAX 8
-static void cvx_seed_line(const s_convh *ch, const struct cvx_geom *G,
-                          s_point p, s_point u,
-                          double t0, double t1, int fstamp, int *face_stamp,
-                          s_dynarray *fqueue, int *ok)
+/* {t in [0, 1] : v(t) >= 0} for v linear with v(0) = v0, v(1) = v1, as a superset
+ * (the root widened by 8u relative, outward). 0 = empty. */
+static inline int cvx_nonneg(double v0, double v1, double *lo, double *hi)
 {
-    int Nf = ch->Nf;
-    double te = -1e300, tx = 1e300;
-    struct { double t; int f; } le[NSL_MAX], lx[NSL_MAX];
-    int ne = 0, nx = 0, ovf_e = 0, ovf_x = 0;
-    const double *no = G->fno, *go = G->fgo;
-    double px = p.x, py = p.y, pz = p.z, ux = u.x, uy = u.y, uz = u.z;
-    for (int f = 0; f < Nf; f++) {
-        double nd = no[3*f]*ux + no[3*f+1]*uy + no[3*f+2]*uz;
-        double g0 = go[f] - (no[3*f]*px + no[3*f+1]*py + no[3*f+2]*pz);
-        if (nd == 0.0) {
-            if (g0 < 0) return;                              /* line outside this face */
-            continue;
-        }
-        double t = g0 / nd;
-        if (nd > 0) {                                        /* exiting: track min + ties */
-            double band = 1e-9 * (1.0 + fabs(t < tx ? t : tx));
-            if (t < tx) {
-                tx = t;
-                int m = 0;
-                for (int q = 0; q < nx; q++) if (lx[q].t <= tx + band) lx[m++] = lx[q];
-                nx = m;
-            }
-            if (t <= tx + band) {
-                if (nx < NSL_MAX) { lx[nx].t = t; lx[nx].f = f; nx++; }
-                else ovf_x = 1;
-            }
-        } else {                                             /* entering: track max + ties */
-            double band = 1e-9 * (1.0 + fabs(t > te ? t : te));
-            if (t > te) {
-                te = t;
-                int m = 0;
-                for (int q = 0; q < ne; q++) if (le[q].t >= te - band) le[m++] = le[q];
-                ne = m;
-            }
-            if (t >= te - band) {
-                if (ne < NSL_MAX) { le[ne].t = t; le[ne].f = f; ne++; }
-                else ovf_e = 1;
-            }
+    if (v0 >= 0 && v1 >= 0) { *lo = 0; *hi = 1; return 1; }
+    if (v0 < 0 && v1 < 0) return 0;
+    double r = v0 / (v0 - v1), w = 8 * CVX_U;          /* opposite signs: no cancellation */
+    if (v0 >= 0) { *lo = 0; *hi = fmin(1.0, r * (1 + w)); }
+    else         { *lo = r * (1 - w); *hi = 1; }
+    return 1;
+}
+
+/* Seed every face whose plane the true Voronoi edge X(t) = X1 + t (X2 - X1), t in
+ * [0, 1], can meet at a point that may be in the hull. h* is affine along the edge,
+ * so lo(t) <= h*_f(X(t)) <= hi(t) with lo, hi linear from the bounds at the duals
+ * p, q (errors ep, eq). S = {t : every hi_f >= 0} contains the inside part, and a
+ * crossing in face g's triangle has lo_g <= 0 <= hi_g there: seed f iff
+ * {lo_f <= 0 <= hi_f} meets S. fz: scratch of {f, zlo, zhi}. 1 OK, 0 alloc error. */
+static int cvx_seed_edge(const s_convh *ch, const struct cvx_cplane *P,
+                         s_point p, double ep, s_point q, double eq,
+                         int fstamp, int *face_stamp, s_dynarray *fqueue, s_dynarray *fz)
+{
+    double pinf = cvx_inf(p), qinf = cvx_inf(q);
+    double sl = 0, sh = 1;
+    fz->N = 0;
+    for (int f = 0; f < ch->Nf; f++) {
+        const struct cvx_cplane *F = &P[f];
+        double ea, a = cvx_h(F, p, pinf, ep, &ea);
+        double eb, b = cvx_h(F, q, qinf, eq, &eb);
+        double hlo, hhi;
+        if (!cvx_nonneg(a + ea, b + eb, &hlo, &hhi)) return 1;   /* certainly outside f */
+        if (hlo > sl) sl = hlo;
+        if (hhi < sh) sh = hhi;
+        if (sl > sh) return 1;
+        double llo, lhi;                                         /* where lo <= 0 */
+        if (!cvx_nonneg(-(a - ea), -(b - eb), &llo, &lhi)) continue;
+        double zlo = fmax(llo, hlo), zhi = fmin(lhi, hhi);
+        if (zlo > zhi) continue;
+        double rec[3] = { (double)f, zlo, zhi };
+        if (!dynarray_push(fz, rec)) return 0;
+    }
+    for (unsigned k = 0; k < fz->N; k++) {
+        const double *rec = (const double *)fz->items + 3 * k;
+        if (rec[1] > sh || rec[2] < sl) continue;
+        int f = (int)rec[0];
+        if (face_stamp[f] != fstamp) {
+            face_stamp[f] = fstamp;
+            if (!dynarray_push(fqueue, &f)) return 0;
         }
     }
-    double lo = te > t0 ? te : t0, hi = tx < t1 ? tx : t1;
-    if (lo > hi) return;                                     /* misses the hull in range */
-    int want_e = ne > 0 && te > t0 && te < t1;
-    int want_x = nx > 0 && tx > t0 && tx < t1;
-    if (want_x)
-        for (int q = 0; q < nx; q++)
-            if (fabs(lx[q].t - tx) <= 1e-9 * (1.0 + fabs(tx)) &&
-                face_stamp[lx[q].f] != fstamp) {
-                face_stamp[lx[q].f] = fstamp;
-                if (!dynarray_push(fqueue, &lx[q].f)) { *ok = 0; return; }
-            }
-    if (want_e)
-        for (int q = 0; q < ne; q++)
-            if (fabs(le[q].t - te) <= 1e-9 * (1.0 + fabs(te)) &&
-                face_stamp[le[q].f] != fstamp) {
-                face_stamp[le[q].f] = fstamp;
-                if (!dynarray_push(fqueue, &le[q].f)) { *ok = 0; return; }
-            }
-    if ((want_x && ovf_x) || (want_e && ovf_e)) {            /* rare: > NSL_MAX ties */
-        for (int f = 0; f < Nf; f++) {
-            double nd = no[3*f]*ux + no[3*f+1]*uy + no[3*f+2]*uz;
-            double g0 = go[f] - (no[3*f]*px + no[3*f+1]*py + no[3*f+2]*pz);
-            if (nd == 0.0) continue;
-            double t = g0 / nd;
-            int hit = 0;
-            if (nd > 0 && want_x) hit = fabs(t - tx) <= 1e-9 * (1.0 + fabs(tx));
-            if (nd < 0 && want_e) hit = fabs(t - te) <= 1e-9 * (1.0 + fabs(te));
-            if (hit && face_stamp[f] != fstamp) {
-                face_stamp[f] = fstamp;
-                if (!dynarray_push(fqueue, &f)) { *ok = 0; return; }
-            }
-        }
-    }
+    return 1;
 }
 
 /* Store an OK lattice as cell i's single piece + surface (nbr from the facet
@@ -844,16 +841,30 @@ static int cvx_store_lattice(s_vcell *vc, int i, const s_pcomb *pc, const s_poin
     return 1;
 }
 
+/* An unweighted seed in the closed convex domain owns a neighbourhood of itself:
+ * its cell is never empty. Returns 1 (and prints) if cell i is empty against that. */
+static int cvx_empty_wrong(int i, const s_convh *hull, const struct cvx_cplane *P,
+                           s_point s, int weighted)
+{
+    if (weighted || !cvx_in_hull(hull, P, s)) return 0;
+    fprintf(stderr, "vdiagram_from_seeds: exact cell %d (convex domain) is empty but its seed is "
+            "in the domain; no diagram returned\n", i);
+    return 1;
+}
+
 /* Lattice of cell i from its labelled candidates: OK -> stored, FLAT / none ->
- * empty cell. Returns 1, or 0 (allocation error, or failed lattice: printed). */
+ * empty cell (checked by cvx_empty_wrong). Returns 1, or 0 (allocation error, or
+ * failed lattice: printed). */
 static int cvx_cell_lattice(s_vcell *vc, int i, const s_point *pts, const s_vlabel *labs, int n,
-                            const s_pc_geom *G)
+                            const s_pc_geom *G, const s_convh *hull, const struct cvx_cplane *P,
+                            int weighted)
 {
     *vc = (s_vcell){ .seed_id = i };
-    if (n == 0) return 1;
+    if (n == 0) return !cvx_empty_wrong(i, hull, P, G->s, weighted);
     s_pcomb pc;
     int st = pcomb_build(pts, labs, n, G, &pc);
     int ok = st == PC_OK ? cvx_store_lattice(vc, i, &pc, pts) : st == PC_FLAT;
+    if (st == PC_FLAT && cvx_empty_wrong(i, hull, P, G->s, weighted)) { pcomb_free(&pc); return 0; }
     if (!ok && st != PC_NOMEM)
         fprintf(stderr, "vdiagram_from_seeds: exact cell %d (convex domain) failed (%s); no diagram "
                 "returned\n", i, st == PC_INCOMPLETE ? "incomplete vertex incidence" : pc.why ? pc.why : "?");
@@ -862,8 +873,8 @@ static int cvx_cell_lattice(s_vcell *vc, int i, const s_point *pts, const s_vlab
 }
 
 /* Bisectors of cell s coincident with a domain class, among the classes and
- * partners its labels use: {class, partner} pairs into dco (cap pairs). Float
- * parallelism prescreen, exact test: the class triangle lies in the bisector. */
+ * partners its labels use: {class, partner} pairs into dco (cap pairs). Exact
+ * test: the class triangle lies in the bisector. */
 static int cvx_coincidences(int s, const s_vlabel *L, int n, const s_points *seeds,
                             const double *w, const struct cvx_dom *D,
                             int *cstamp, int stamp, int *dco, int cap)
@@ -883,12 +894,7 @@ static int cvx_coincidences(int s, const s_vlabel *L, int n, const s_points *see
     }
     s_point sp = seeds->p[s];
     for (int a = 0; a < ncl; a++) {
-        const double *nn = D->nrm + 3 * cl[a];
-        double n2 = nn[0]*nn[0] + nn[1]*nn[1] + nn[2]*nn[2];
         for (int b = 0; b < npt; b++) {
-            s_point d = subtract_points(seeds->p[pt[b]], sp);
-            double cx = nn[1]*d.z - nn[2]*d.y, cy = nn[2]*d.x - nn[0]*d.z, cz = nn[0]*d.y - nn[1]*d.x;
-            if (cx*cx + cy*cy + cz*cz > 1e-20 * n2 * norm_squared(d)) continue;
             s_point st = seeds->p[pt[b]];
             int on = 1;
             for (int q = 0; q < 3 && on; q++) {
@@ -902,23 +908,26 @@ static int cvx_coincidences(int s, const s_vlabel *L, int n, const s_points *see
     return nd;
 }
 
-/* Hull vertex at the boundary dual cc lying on >= 3 classes cls[0..nc): the float-
- * nearest hull vertex, checked to carry every class. -1 if none. */
-static int cvx_find_vertex(const s_convh *hull, const struct cvx_dom *D, s_point cc,
-                           const int *cls, int nc)
+/* Hull vertex lying on the >= 3 classes cls[0..nc) (sorted), -1 if none. Three
+ * facets of a convex polytope meet at most in one polytope vertex, an endpoint of
+ * the hull edges shared by cls[0] and any class adjacent to it. */
+static int cvx_find_vertex(const struct cvx_dom *D, const int *cls, int nc)
 {
-    int best = -1; double bd = 1e300;
-    for (int v = 0; v < hull->points.N; v++) {
-        double d2 = norm_squared(subtract_points(hull->points.p[v], cc));
-        if (d2 < bd) { bd = d2; best = v; }
+    for (int j = 1; j < nc; j++) {
+        int key[2] = { cls[0], cls[j] }, lo = 0, hi = D->nesub;
+        while (lo < hi) {                                /* first entry >= key */
+            int mid = (lo + hi) >> 1;
+            if (cvx_pair_cmp(D->esub + 4 * mid, key) < 0) lo = mid + 1; else hi = mid;
+        }
+        for (; lo < D->nesub && !cvx_pair_cmp(D->esub + 4 * lo, key); lo++)
+            for (int e = 2; e < 4; e++) {
+                int v = D->esub[4*lo + e], k = 0;
+                for (int q = D->vc_off[v]; q < D->vc_off[v+1] && k < nc; q++)
+                    if (D->vc[q] == cls[k]) k++;
+                if (k == nc) return v;
+            }
     }
-    if (best < 0) return -1;
-    for (int k = 0; k < nc; k++) {
-        int found = 0;
-        for (int q = D->vc_off[best]; q < D->vc_off[best+1] && !found; q++) found = (D->vc[q] == cls[k]);
-        if (!found) return -1;
-    }
-    return best;
+    return -1;
 }
 
 /* Fill vcells[0..N-1] for the convex domain hull: one exact piece per cell (piece_comb.h
@@ -957,12 +966,13 @@ int clip_convex_domain(const s_convh *hull, s_point center, const s_points *real
     s_dynarray fqueue = dynarray_initialize(sizeof(int), 64);
     s_dynarray precs  = dynarray_initialize(sizeof(struct cvx_prec), 128);
     s_dynarray frecs  = dynarray_initialize(sizeof(struct cvx_frec), 128);
-    struct cvx_geom geom = {0};
+    struct cvx_cplane *cpl = NULL;                 /* certified face planes */
+    s_dynarray fz = dynarray_initialize(sizeof(double[3]), 64);   /* seeding scratch */
     if (!unbounded || !pts.items || !labs.items || !cpts.items || !clabs.items || !face_stamp ||
-        !fqueue.items || !precs.items || !frecs.items ||
+        !fqueue.items || !precs.items || !frecs.items || !fz.items ||
         !build_face_adjacency(hull, &fadj, &hull_edges, &n_hull_edges) ||
         !build_vertex_faces(hull, &vf_off, &vf_lst) ||
-        !cvx_geom_build(hull, center, &geom) ||
+        !(cpl = cvx_cplanes_build(hull, center)) ||
         !(degen = seed_degenerate_flags(seed_dt, real_seeds, seed_weights, N)))
         goto err;
     {
@@ -971,6 +981,13 @@ int clip_convex_domain(const s_convh *hull, s_point center, const s_points *real
         if (r != 1) goto err;
     }
     if (!(cstamp = calloc((size_t)(D.ncls ? D.ncls : 1), sizeof(int)))) goto err;
+    /* balls around the centre: inscribed (rins) and circumscribed (Rup), certified */
+    double rins = cvx_clear(hull, cpl, center), Rup = 0.0;
+    for (int v = 0; v < hull->points.N; v++) {
+        double d2 = norm_squared(subtract_points(hull->points.p[v], center));
+        if (d2 > Rup) Rup = d2;
+    }
+    Rup = sqrt(Rup) * (1 + 8 * CVX_U);
     s_pc_geom Gint = { NULL, {0}, real_seeds, { -1, -1, -1, -1 }, NULL, NULL, 0 };
     s_pc_geom Gbnd = { NULL, {0}, real_seeds, { -1, -1, -1, -1 }, &D.pd, NULL, 0 };
 
@@ -1034,22 +1051,12 @@ int clip_convex_domain(const s_convh *hull, s_point center, const s_points *real
         double s_w = seed_weights ? seed_weights[i] : 0.0;
 
         /* ---- classify INTERIOR / BOUNDARY ----
-         * A bounded (non-hull) cell is INTERIOR iff its whole convex Voronoi
-         * cell lies inside the hull. Cheap sufficient test: every dual circumradius
-         * (seed->dual distance) is below the seed's clearance to the nearest
-         * hull face plane. The clearance is a lower bound on the true boundary
-         * distance, so a boundary cell is never classified interior. clear2 is
-         * also the boundary branch's dual prescreen. */
-        double clear2 = 1e300;   /* squared clearance to nearest hull face plane */
-        for (int fi = 0; fi < Nf; fi++) {
-            s_point nrm = hull->fnormals[fi];
-            s_point fp  = hull->points.p[hull->faces[3*fi]];
-            double g = dot_prod(nrm, subtract_points(fp, s));
-            double n2 = norm_squared(nrm);
-            if (n2 <= 0) continue;
-            double d2 = (g > 0) ? (g * g / n2) : 0.0;
-            if (d2 < clear2) clear2 = d2;
-        }
+         * A bounded cell is INTERIOR iff its convex Voronoi cell (the hull of its
+         * duals) lies inside the hull. Sufficient test: every true dual lies in the
+         * ball of radius clr (certified clearance of s to every face plane) around
+         * s, which lies in the hull and meets no face plane; such a dual needs no
+         * domain test. clr also skips seed edges below. */
+        double clr = cvx_clear(hull, cpl, s);
         int boundary = unbounded[i];
         pts.N = 0; labs.N = 0;
         for (int vi = 0; vi < n_vtx; vi++) {
@@ -1064,22 +1071,20 @@ int clip_convex_domain(const s_convh *hull, s_point center, const s_points *real
             }
             if (!lp3_point_3bisectors(s, tetc[1], tetc[2], tetc[3], s_w, tetc_w[1], tetc_w[2], tetc_w[3],
                                       &cc)) { boundary = 1; continue; }
-            double r2 = norm_squared(subtract_points(cc, s));
-            int border = r2 >= clear2 * (1.0 - 1e-9);
+            double ep = cvx_ep(cc, s);
+            int border = !(cvx_dist_up(cc, s, ep) < clr);
             if (border) boundary = 1;
-            /* type 4: duals inside the hull (exact ray-exit test in the border band) */
-            if (border && !cvx_dual_in_hull(hull, fadj, &geom, center, cc, s,
+            /* type 4: duals inside the hull */
+            if (border && !cvx_dual_in_hull(hull, cpl, center, rins, Rup, cc, ep, s,
                                             tetc[1], tetc[2], tetc[3], tetc_w_ptr))
                 continue;
             int dc[64], ndc = 0;                         /* domain classes exactly through cc */
+            double ccinf = cvx_inf(cc);
             if (border) for (int c = 0; c < D.ncls; c++) {
                 const int *Tc = D.tri + 3 * c;
                 s_point T0 = hull->points.p[Tc[0]], T1 = hull->points.p[Tc[1]], T2 = hull->points.p[Tc[2]];
-                const double *nn = D.nrm + 3 * c;
-                s_point d = subtract_points(cc, T0);
-                double g = nn[0]*d.x + nn[1]*d.y + nn[2]*d.z;
-                double sc = sqrt(nn[0]*nn[0] + nn[1]*nn[1] + nn[2]*nn[2]) * (sqrt(norm_squared(d)) + 1e-300);
-                if (fabs(g) > 1e-8 * sc) continue;
+                double eh, h = cvx_h(&cpl[D.rep[c]], cc, ccinf, ep, &eh);
+                if (fabs(h) > eh) continue;              /* certainly off the class plane */
                 int on = seed_weights
                     ? power_lp3_feasible_SSS_T(s.x,s.y,s.z, tetc[1].x,tetc[1].y,tetc[1].z,
                                                tetc[2].x,tetc[2].y,tetc[2].z, tetc[3].x,tetc[3].y,tetc[3].z,
@@ -1090,7 +1095,7 @@ int clip_convex_domain(const s_convh *hull, s_point center, const s_points *real
                                          T0.x,T0.y,T0.z, T1.x,T1.y,T1.z, T2.x,T2.y,T2.z);
                 if (on == 0 && ndc < 64) dc[ndc++] = c;
             }
-            int dv = ndc >= 3 ? cvx_find_vertex(hull, &D, cc, dc, ndc) : -1;
+            int dv = ndc >= 3 ? cvx_find_vertex(&D, dc, ndc) : -1;
             s_vlabel lb;
             cvx_label_set(&lb, i, (int[]){ j1, j2, j3 }, 3, NULL, &D, dv, dc, ndc);
             if (degen[i]) vlabel_add_sphere_cluster(&lb, i, j1, j2, j3, real_seeds, seed_weights, nbr, NB);
@@ -1101,7 +1106,8 @@ int clip_convex_domain(const s_convh *hull, s_point center, const s_points *real
         if (!boundary) {                                 /* INTERIOR: lattice of the duals */
             Gint.s = s;
             if (!cvx_cell_lattice(&vcells[i], i, (const s_point *)pts.items,
-                                  (const s_vlabel *)labs.items, (int)pts.N, &Gint)) goto err;
+                                  (const s_vlabel *)labs.items, (int)pts.N, &Gint,
+                                  hull, cpl, seed_weights != NULL)) goto err;
             continue;
         }
 
@@ -1124,53 +1130,34 @@ int clip_convex_domain(const s_convh *hull, s_point center, const s_points *real
                 if (!dynarray_push(&fqueue, &f0)) goto err;
             }
         }
-        int seed_ok = 1;
-        double clear2m = clear2 * (1.0 - 1e-9);
-        double rins2m = geom.r2ins * (1.0 - 1e-9);
-        for (int ei = 0; ei < n_edge && seed_ok; ei++) {
+        for (int ei = 0; ei < n_edge; ei++) {
             int j1 = ve[4*ei+0], j2 = ve[4*ei+1];
             int c1 = ve[4*ei+2], c2 = ve[4*ei+3];
-            s_point t1 = real_seeds->p[j1], t2 = real_seeds->p[j2];
+            if (c1 < 0 || c2 < 0) {      /* ray or line (none with the aux seeds): every face */
+                for (int f = 0; f < Nf; f++)
+                    if (face_stamp[f] != fstamp) {
+                        face_stamp[f] = fstamp;
+                        if (!dynarray_push(&fqueue, &f)) goto err;
+                    }
+                continue;
+            }
+            s_point t1 = real_seeds->p[j1], t2 = real_seeds->p[j2], cc1, cc2;
             double wt1 = seed_weights ? seed_weights[j1] : 0.0;
             double wt2 = seed_weights ? seed_weights[j2] : 0.0;
-            if (c1 >= 0 && c2 >= 0) {
-                s_point cc1, cc2;
-                double wc1 = seed_weights ? seed_weights[c1] : 0.0;
-                double wc2 = seed_weights ? seed_weights[c2] : 0.0;
-                if (!lp3_point_3bisectors(s, t1, t2, real_seeds->p[c1], s_w, wt1, wt2, wc1, &cc1) ||
-                    !lp3_point_3bisectors(s, t1, t2, real_seeds->p[c2], s_w, wt1, wt2, wc2, &cc2)) continue;
-                if (norm_squared(subtract_points(cc1, s)) < clear2m &&
-                    norm_squared(subtract_points(cc2, s)) < clear2m)
-                    continue;                        /* whole edge inside the hull */
-                /* same, both ends in the ball around center inscribed in the hull */
-                if (norm_squared(subtract_points(cc1, center)) < rins2m &&
-                    norm_squared(subtract_points(cc2, center)) < rins2m)
-                    continue;
-                cvx_seed_line(hull, &geom, cc1, subtract_points(cc2, cc1), 0.0, 1.0,
-                              fstamp, face_stamp, &fqueue, &seed_ok);
-            } else if (c1 >= 0 || c2 >= 0) {         /* half-infinite edge */
-                int a = c1 >= 0 ? c1 : c2;
-                s_point cc1;
-                double wa = seed_weights ? seed_weights[a] : 0.0;
-                if (!lp3_point_3bisectors(s, t1, t2, real_seeds->p[a], s_w, wt1, wt2, wa, &cc1)) continue;
-                s_point u = cross_prod(subtract_points(t1, s), subtract_points(t2, s));
-                if (dot_prod(u, subtract_points(real_seeds->p[a], s)) > 0)
-                    u = (s_point){ .x = -u.x, .y = -u.y, .z = -u.z };
-                cvx_seed_line(hull, &geom, cc1, u, 0.0, 1e30,
-                              fstamp, face_stamp, &fqueue, &seed_ok);
-            } else {                                 /* full line (tiny N) */
-                s_point u = cross_prod(subtract_points(t1, s), subtract_points(t2, s));
-                s_point p0;   /* where it meets the plane of s, t1, t2 (0: collinear, no edge) */
-                if (!lp3_point_2bisectors_plane(s, t1, t2, s_w, wt1, wt2, s, t1, t2, &p0)) continue;
-                cvx_seed_line(hull, &geom, p0, u, -1e30, 1e30,
-                              fstamp, face_stamp, &fqueue, &seed_ok);
-            }
+            double wc1 = seed_weights ? seed_weights[c1] : 0.0;
+            double wc2 = seed_weights ? seed_weights[c2] : 0.0;
+            if (!lp3_point_3bisectors(s, t1, t2, real_seeds->p[c1], s_w, wt1, wt2, wc1, &cc1) ||
+                !lp3_point_3bisectors(s, t1, t2, real_seeds->p[c2], s_w, wt1, wt2, wc2, &cc2)) continue;
+            double e1 = cvx_ep(cc1, s), e2 = cvx_ep(cc2, s);
+            /* both ends in a ball inside the hull that meets no face plane: no crossing */
+            if (cvx_dist_up(cc1, s, e1) < clr && cvx_dist_up(cc2, s, e2) < clr) continue;
+            if (cvx_dist_up(cc1, center, e1) < rins && cvx_dist_up(cc2, center, e2) < rins) continue;
+            if (!cvx_seed_edge(hull, cpl, cc1, e1, cc2, e2, fstamp, face_stamp, &fqueue, &fz)) goto err;
         }
-        if (!seed_ok) goto err;
         unsigned n_seed_faces = fqueue.N;   /* seeds expand unconditionally */
         /* type 3: flood the hit-face patch from all seeds. Seed faces expand to
-         * their neighbours even when the filter rejects them (a float-located seed
-         * can land one face off the footprint); flooded faces expand only when
+         * their neighbours even when the filter rejects them (a seed face's plane,
+         * not always its triangle, meets the edge); flooded faces expand only when
          * they may truly hit the cell. */
         for (unsigned qh = 0; qh < fqueue.N; qh++) {
             int fi; dynarray_get_value(&fqueue, qh, &fi);
@@ -1208,11 +1195,12 @@ int clip_convex_domain(const s_convh *hull, s_point center, const s_points *real
         }
         Gbnd.s = s; Gbnd.dco = dco; Gbnd.ndco = ndco;
         if (!cvx_cell_lattice(&vcells[i], i, (const s_point *)cpts.items,
-                              (const s_vlabel *)clabs.items, (int)cpts.N, &Gbnd)) goto err;
+                              (const s_vlabel *)clabs.items, (int)cpts.N, &Gbnd,
+                              hull, cpl, seed_weights != NULL)) goto err;
     }
     rc = 1;
 err:
-    cvx_geom_free(&geom);
+    free(cpl); dynarray_free(&fz);
     cvx_dom_free(&D);
     free(degen); free(cstamp);
     dynarray_free(&labs); dynarray_free(&cpts); dynarray_free(&clabs);

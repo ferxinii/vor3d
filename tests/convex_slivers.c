@@ -1,0 +1,120 @@
+/* Convex domains with sliver facets and seeds at rounding distance from them:
+ * every diagram builds, the cell volumes sum to the hull volume, and a sliver
+ * cell of about 4e-21 is not dropped. Inputs are generated (fixed LCG and
+ * random rotation), each case named by family and instance:
+ *   chamfer 58: cube with the edge x=y=1 chamfered by 1e-11, seeds near it
+ *   cyl 35, 57, 65: prism whose rim has vertex pairs 1e-9 .. 1e-11 apart
+ *   mirror 7: dyadic weighted seeds and mirror copies outside the cube, rotated
+ * Built and run by CTest. Exit 0 = all pass. */
+
+#include "vor3d.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+
+static unsigned long long rs = 1;
+static double U(void)
+{
+    rs = rs * 6364136223846793005ULL + 1442695040888963407ULL;
+    return (double)(rs >> 11) / 9007199254740992.0;
+}
+static double R(double a, double b) { return a + (b - a) * U(); }
+
+static double M[3][3]; static int rotate;
+static void new_rot(void)
+{
+    double q[4], n = 0; for (int k = 0; k < 4; k++) { q[k] = R(-1, 1); n += q[k]*q[k]; }
+    n = sqrt(n); for (int k = 0; k < 4; k++) q[k] /= n;
+    double a = q[0], b = q[1], c = q[2], d = q[3];
+    double m[3][3] = {{a*a+b*b-c*c-d*d, 2*(b*c-a*d), 2*(b*d+a*c)},
+                      {2*(b*c+a*d), a*a-b*b+c*c-d*d, 2*(c*d-a*b)},
+                      {2*(b*d-a*c), 2*(c*d+a*b), a*a-b*b-c*c+d*d}};
+    memcpy(M, m, sizeof M);
+}
+static s_point P(double x, double y, double z)
+{
+    if (!rotate) return (s_point){{{x, y, z}}};
+    return (s_point){{{M[0][0]*x+M[0][1]*y+M[0][2]*z, M[1][0]*x+M[1][1]*y+M[1][2]*z,
+                       M[2][0]*x+M[2][1]*y+M[2][2]*z}}};
+}
+
+#define MAXP 256
+static s_point dp[MAXP], sp[MAXP]; static double sw[MAXP]; static int nd, ns, weighted;
+static void D(double x, double y, double z) { dp[nd++] = P(x, y, z); }
+static void S(double x, double y, double z) { sw[ns] = weighted ? R(0, 0.02) : 0; sp[ns++] = P(x, y, z); }
+
+static void build(const char *fam, int i)
+{
+    nd = ns = 0; rs = 1000003ULL * (unsigned long long)(i + 1); U(); U();
+    rotate = (i % 4) != 0; weighted = (i % 2) == 1; new_rot();
+    if (!strcmp(fam, "chamfer")) {
+        double w = pow(10, -(3 + i % 10));
+        for (int k = 0; k < 8; k++) {
+            double x = k&1 ? 1 : -1, y = k&2 ? 1 : -1, z = k&4 ? 1 : -1;
+            if (x > 0 && y > 0) { D(1 - w, 1, z); D(1, 1 - w, z); } else D(x, y, z);
+        }
+        for (int k = 0; k < 40; k++) S(R(-1, 1), R(-1, 1), R(-1, 1));
+        for (int k = 0; k < 20; k++) { double t = R(0, 3*w); S(1 - t*R(0,1), 1 - t*R(0,1), R(-1, 1)); }
+    } else if (!strcmp(fam, "cyl")) {
+        double e = pow(10, -(4 + i % 10)); int n = 40;
+        for (int k = 0; k < n; k++) for (int h = 0; h < 2; h++) {
+            double t = 2*M_PI*k/n;
+            D(cos(t), sin(t), h ? 1 : -1);
+            if (k % 3 == 0) D(cos(t + e), sin(t + e), h ? 1 : -1);
+        }
+        for (int k = 0; k < 60; ) { double x = R(-1,1), y = R(-1,1); if (x*x+y*y < 1) { S(x, y, R(-1, 1)); k++; } }
+        for (int k = 0; k < 20; k++) {
+            double t = 2*M_PI*(3*(k%13))/n + R(0, e), r = 1 - R(0, 1e-3);
+            S(r*cos(t), r*sin(t), R(-1, 1));
+        }
+    } else if (!strcmp(fam, "mirror")) {
+        rotate = (i % 4) == 3;
+        for (int k = 0; k < 8; k++) D(k&1 ? 1 : -1, k&2 ? 1 : -1, k&4 ? 1 : -1);
+        for (int k = 0; k < 30; k++) {
+            double x = ldexp(floor(R(-1, 1) * 1048576), -20), y = ldexp(floor(R(-1, 1) * 1048576), -20);
+            double z = ldexp(floor(R(-1, 1) * 1048576), -20);
+            S(x, y, z);
+            if (k % 2) { sw[ns] = sw[ns-1]; sp[ns++] = P(x, y, -2 - z); }
+        }
+    }
+}
+
+/* cell: input seed whose cell must have positive volume, -1 none. */
+static int run(const char *fam, int i, int cell)
+{
+    build(fam, i);
+    s_points dpts = { nd, dp }, spts = { ns, sp };
+    s_vor3d_domain dom = vor3d_domain_from_points(&dpts);
+    if (!vor3d_domain_is_valid(&dom) || !dom.is_convex) {
+        printf("%s %d: domain FAIL\n", fam, i);
+        free_vor3d_domain(&dom);
+        return 1;
+    }
+    int kept[MAXP];
+    s_vdiagram vd = vdiagram_from_seeds(NULL, &dom, &spts, weighted ? sw : NULL, kept);
+    int fail = 0;
+    if (!vdiagram_is_valid(&vd) || !(fabs(vd.vol_rel_err) <= 1e-6)) {
+        printf("%s %d: diagram FAIL (valid %d, vol_rel_err %.3e)\n", fam, i,
+               vdiagram_is_valid(&vd), vdiagram_is_valid(&vd) ? vd.vol_rel_err : 0.0);
+        fail = 1;
+    } else if (cell >= 0 && !(kept[cell] >= 0 && vd.vcells[kept[cell]].volume > 0)) {
+        printf("%s %d: cell %d is empty\n", fam, i, cell);
+        fail = 1;
+    } else printf("%s %d: ok (%d seeds, vol_rel_err %.2e)\n", fam, i, ns, vd.vol_rel_err);
+    if (vdiagram_is_valid(&vd)) free_vdiagram(&vd);
+    free_vor3d_domain(&dom);
+    return fail;
+}
+
+int main(void)
+{
+    int fail = 0;
+    fail += run("chamfer", 58, -1);
+    fail += run("cyl", 35, -1);
+    fail += run("cyl", 57, -1);
+    fail += run("cyl", 65, -1);
+    fail += run("mirror", 7, 35);
+    printf("%s\n", fail ? "FAIL" : "all pass");
+    return fail != 0;
+}
