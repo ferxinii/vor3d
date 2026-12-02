@@ -7,6 +7,9 @@
 #include "convh.h"
 #include "trimesh.h"
 #include "points.h"
+#include "predicates_lp.h"
+#include "predicates_lp_power.h"
+#include "predicates_basic.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -164,6 +167,9 @@ s_vdiagram vdiagram_from_seeds(const s_vor3d_opts *opts, const s_vor3d_domain *d
     s_cell_adjacency adj = {0};
     bool have_adj = false;
     s_vcell *vcells = NULL;
+    int *moved_off = NULL;
+    s_moved_tet *moved = NULL;
+    struct vdiagram_locate *loc = NULL;
 
     if (!build_seed_dt(seeds, weights, domain->bbox_min, domain->bbox_max, TOL, opts, out_kept_idx,
                        &seed_dt, &N))
@@ -184,8 +190,21 @@ s_vdiagram vdiagram_from_seeds(const s_vor3d_opts *opts, const s_vor3d_domain *d
             goto fail;
         }
     } else if (!clip_cdt_domain(domain, &real_seeds, &seed_dt, &adj,
-                                merge_strays, vcells)) {
+                                merge_strays, vcells, &moved_off, &moved)) {
         goto fail;
+    }
+
+    /* Point location data: the kept seeds' weights and the merged tets. */
+    if (seed_dt.weights || moved_off) {
+        loc = calloc(1, sizeof *loc);
+        if (loc && seed_dt.weights && (loc->weights = malloc(sizeof(double) * (size_t)N)))
+            memcpy(loc->weights, seed_dt.weights, sizeof(double) * (size_t)N);
+        if (!loc || (seed_dt.weights && !loc->weights)) {
+            for (int i = 0; i < N; i++) free_vcell(&vcells[i]);
+            goto fail;
+        }
+        loc->moved_off = moved_off; moved_off = NULL;
+        loc->moved     = moved;     moved = NULL;
     }
 
     s_vdiagram out = {0};
@@ -194,6 +213,7 @@ s_vdiagram vdiagram_from_seeds(const s_vor3d_opts *opts, const s_vor3d_domain *d
         for (int i = 0; i < N; i++) free_vcell(&vcells[i]);
         goto fail;
     }
+    out.loc = loc;
     out.vcells = vcells;
     /* Transfer the combinatorial adjacency (index-aligned with the compacted
      * seeds) into the result; the per-cell duals are freed below. */
@@ -212,6 +232,8 @@ s_vdiagram vdiagram_from_seeds(const s_vor3d_opts *opts, const s_vor3d_domain *d
 
 fail:
     free(vcells);
+    free(moved_off); free(moved);
+    if (loc) { free(loc->weights); free(loc->moved_off); free(loc->moved); free(loc); }
     if (have_adj) free_cell_adjacency(&adj);
     if (seed_dt.head || seed_dt.points.p) free_complex(&seed_dt);
     if (out_kept_idx) for (int i = 0; i < n_in; i++) out_kept_idx[i] = -1;
@@ -245,17 +267,56 @@ void free_vdiagram(s_vdiagram *vd)
     free_points(&vd->seeds);
     free(vd->adj_offset);
     free(vd->adj_neighbor);
+    if (vd->loc) {
+        free(vd->loc->weights);
+        free(vd->loc->moved_off);
+        free(vd->loc->moved);
+        free(vd->loc);
+    }
     memset(vd, 0, sizeof(s_vdiagram));
 }
 
-int vdiagram_find_cell(const s_vdiagram *vd, s_point x, double tol_bdry)
+/* sign(pow_j(x) - pow_i(x)) for seeds i, j; exact. */
+static int power_cmp(const s_vdiagram *vd, const double *w, s_point x, int i, int j)
 {
-    for (int ii=0; ii<vd->seeds.N; ii++) {
-        for (int p = 0; p < vd->vcells[ii].N_pieces; p++) {
-            e_geom_test test = test_point_in_convhull(&vd->vcells[ii].pieces[p], x, tol_bdry);
-            if (test == TEST_DEGENERATE || test == TEST_ERROR) fprintf(stderr, "vdiagram_find_cell: TEST_DEGENERATE or TEST_ERROR. Continuing.\n");
-            if (test == TEST_IN || test == TEST_BOUNDARY) return ii;
+    s_point si = vd->seeds.p[i], sj = vd->seeds.p[j];
+    return w ? power_lp2_feasible_T0_T1_S(x.x,x.y,x.z, si.x,si.y,si.z, sj.x,sj.y,sj.z, w[i], w[j])
+             : lp2_feasible_T0_T1_S(x.x,x.y,x.z, si.x,si.y,si.z, sj.x,sj.y,sj.z);
+}
+
+/* x inside the closed tet t (any orientation); exact. */
+static bool in_tet(const s_moved_tet *t, s_point x)
+{
+    const s_point *v = t->v;
+    int o = orient3d(v[0].x,v[0].y,v[0].z, v[1].x,v[1].y,v[1].z, v[2].x,v[2].y,v[2].z, v[3].x,v[3].y,v[3].z);
+    if (o == 0) return false;
+    for (int f = 0; f < 4; f++) {
+        s_point q[4] = { v[0], v[1], v[2], v[3] };
+        q[f] = x;
+        int s = orient3d(q[0].x,q[0].y,q[0].z, q[1].x,q[1].y,q[1].z, q[2].x,q[2].y,q[2].z, q[3].x,q[3].y,q[3].z);
+        if (s == -o) return false;
+    }
+    return true;
+}
+
+int vdiagram_find_cell(const s_vor3d_domain *domain, const s_vdiagram *vd, s_point x)
+{
+    if (vd->seeds.N <= 0 || !vor3d_domain_contains(domain, x)) return -1;
+    const double *w = vd->loc ? vd->loc->weights : NULL;
+    /* Nearest power seed: greedy descent over the Delaunay adjacency. A cell is
+     * the intersection of its neighbours' half-spaces, so a local minimum is the
+     * global one; each move is strictly closer, so the walk ends. */
+    int i = 0;
+    for (bool moved = true; moved; ) {
+        moved = false;
+        for (int k = vd->adj_offset[i]; k < vd->adj_offset[i+1]; k++) {
+            int j = vd->adj_neighbor[k];
+            if (power_cmp(vd, w, x, i, j) < 0) { i = j; moved = true; break; }
         }
     }
-    return -1;
+    /* Parts of cell i merged into another cell. */
+    if (vd->loc && vd->loc->moved_off)
+        for (int k = vd->loc->moved_off[i]; k < vd->loc->moved_off[i+1]; k++)
+            if (in_tet(&vd->loc->moved[k], x)) return vd->loc->moved[k].owner;
+    return i;
 }

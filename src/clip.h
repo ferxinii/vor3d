@@ -31,6 +31,19 @@ typedef struct cell_adjacency {
     int *edge;      /* 4 * edge_off[N] ints: {a, b, apex1, apex2} per Voronoi edge */
 } s_cell_adjacency;
 
+/* A tet (CDT vertex coordinates) whose part of one cell was merged into owner. */
+typedef struct moved_tet {
+    s_point v[4];
+    int     owner;
+} s_moved_tet;
+
+/* Private data of vdiagram_find_cell (s_vdiagram.loc). */
+struct vdiagram_locate {
+    double      *weights;     /* per kept seed; NULL = unweighted */
+    int         *moved_off;   /* CSR by origin cell (size N+1); NULL = nothing merged */
+    s_moved_tet *moved;       /* moved[moved_off[i] .. moved_off[i+1]-1] */
+};
+
 /* qsort comparator: int rows ordered by (x[0], x[1]). */
 static inline int cmp_edge_ab(const void *a, const void *b)
 {
@@ -78,9 +91,10 @@ int canonical_edge_cluster(int cell_seed, int j1, int j2,
 int clip_convex_domain(const s_convh *hull, s_point center, const s_points *real_seeds,
                        s_scplx *seed_dt, const s_cell_adjacency *adj,
                        s_vcell *vcells);
+/* merge_strays: *out_moved_off / *out_moved get the merged tets (both NULL if none). */
 int clip_cdt_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
                     s_scplx *seed_dt, const s_cell_adjacency *adj,
                     bool merge_strays,
-                    s_vcell *vcells);
+                    s_vcell *vcells, int **out_moved_off, s_moved_tet **out_moved);
 
 #endif

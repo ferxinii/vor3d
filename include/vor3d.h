@@ -20,7 +20,9 @@ typedef struct vcell_surface {
 
 /* A cell: convex pieces that tile it, and its boundary surface(s). Convex
  * domain: 1 piece, 1 surface. Non-convex: a boundary cell has one piece per CDT
- * tet it meets (slivers included). An empty cell keeps its slot, N_pieces = 0. */
+ * tet it meets (slivers included). An empty cell keeps its slot, N_pieces = 0.
+ * Piece vertices are rounded: point tests against a piece's triangles can fail
+ * near degenerate ones (use vdiagram_find_cell). */
 typedef struct vcell {
     int              seed_id;
     double           volume;
@@ -38,6 +40,7 @@ typedef struct vdiagram {
     double    domain_volume;
     double    vol_rel_err;    /* (domain_volume - sum of cell volumes) / domain_volume */
     bool      is_convex;      /* kernel that built it */
+    struct vdiagram_locate *loc;   /* private: for vdiagram_find_cell; may be NULL */
 } s_vdiagram;
 
 /* Region a diagram is clipped to; is_convex selects the clip kernel. */
@@ -82,8 +85,9 @@ s_vdiagram vdiagram_from_seeds(const s_vor3d_opts *opts, const s_vor3d_domain *d
                                const s_points *seeds, const double *weights, int *out_kept_idx);
 
 bool vdiagram_is_valid(const s_vdiagram *vd);
-/* Index of the cell containing x (within tol_bdry; 0 = exact), or -1. */
-int vdiagram_find_cell(const s_vdiagram *vd, s_point x, double tol_bdry);
+/* Index of the cell containing x, or -1 if x is outside the domain; exact.
+ * domain: the one vd was built on. On a face shared by cells: any of them. */
+int vdiagram_find_cell(const s_vor3d_domain *domain, const s_vdiagram *vd, s_point x);
 void free_vdiagram(s_vdiagram *vd);
 void free_vcell(s_vcell *c);
 

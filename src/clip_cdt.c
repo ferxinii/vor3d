@@ -846,8 +846,11 @@ typedef struct { double w; int owner; int o; int r; } s_ms_heap;
 
 /* (plane, slot) record: per-cell PK_FACE adjacency grouping (piece components). */
 typedef struct { s_pkey plane; int piece; } s_ms_fr;   /* piece = slot index */
-/* Per-cell piece slot (filled by clip_cdt_domain): start of its surface ranges + piece index. */
-typedef struct { int tri_off, vtx_off; int piece; double vol; } s_piece_slot;
+/* Per-cell piece slot (filled by clip_cdt_domain): start of its surface ranges + piece index,
+ * and the CDT tet it was clipped from (tet[0] = -1: none). */
+typedef struct { int tri_off, vtx_off; int piece; double vol; int tet[4]; } s_piece_slot;
+/* A merged piece's tet, before the CSR by origin cell. */
+typedef struct { int origin; s_moved_tet m; } s_ms_moved;
 static int ms_fr_cmp(const void *A, const void *B)
 {
     const s_ms_fr *a = (const s_ms_fr *)A, *b = (const s_ms_fr *)B;
@@ -950,9 +953,10 @@ static s_ms_twkey ms_tw_key(int cell, const s_surf_tri *tr, const s_surf_vtx *sv
     return k;
 }
 
-static int merge_stray_components(const s_points *real_seeds,
+static int merge_stray_components(const s_points *real_seeds, const s_points *cdt_pts,
                                   int N, s_surf_acc *surf, s_dynarray *pcs,
-                                  s_dynarray *piece_tri_off, s_vcell *vcells)
+                                  s_dynarray *piece_tri_off, s_vcell *vcells,
+                                  s_dynarray *moved)
 {
     int rc = 0;
 
@@ -1270,6 +1274,19 @@ static int merge_stray_components(const s_points *real_seeds,
     for (int s = 0; s < N; s++) surf_acc_free(&merged[s]);
     free(merged);
 
+    /* Tets whose part of cell i went to another owner (for point location). */
+    for (int i = 0; i < N && passB_ok; i++) {
+        int np = (int)piece_tri_off[i].N - 1;
+        const s_piece_slot *sl = (const s_piece_slot *)piece_tri_off[i].items;
+        for (int q = 0; q < np && passB_ok; q++) {
+            int s = label[node_off[i] + piece_comp[i][q]];
+            if (s == i || sl[q].tet[0] < 0) continue;
+            s_ms_moved r = { .origin = i, .m.owner = s };
+            for (int k = 0; k < 4; k++) r.m.v[k] = cdt_pts->p[sl[q].tet[k]];
+            passB_ok = dynarray_push(moved, &r);
+        }
+    }
+
     if (passB_ok) {
         /* Finalize (infallible): move pieces into their owner's array, set vcells. */
         int *cur = calloc((size_t)N, sizeof(int));
@@ -1315,6 +1332,22 @@ cleanup:
     return rc;
 }
 
+/* Merged tets grouped by origin cell (CSR, size N+1). 1 OK, 0 no memory. */
+static int moved_to_csr(const s_dynarray *moved, int N, int **out_off, s_moved_tet **out)
+{
+    const s_ms_moved *r = (const s_ms_moved *)moved->items;
+    int *off = calloc((size_t)N + 1, sizeof(int));
+    s_moved_tet *m = malloc(moved->N * sizeof(s_moved_tet));
+    int *cur = calloc((size_t)N, sizeof(int));
+    if (!off || !m || !cur) { free(off); free(m); free(cur); return 0; }
+    for (unsigned k = 0; k < moved->N; k++) off[r[k].origin + 1]++;
+    for (int i = 0; i < N; i++) off[i + 1] += off[i];
+    for (unsigned k = 0; k < moved->N; k++) m[off[r[k].origin] + cur[r[k].origin]++] = r[k].m;
+    free(cur);
+    *out_off = off; *out = m;
+    return 1;
+}
+
 /* Keep one piece of cell i from its exact lattice pc (cb holds its candidates):
  * the public piece, its outward facet triangles in surf_i, its volume in *vol_i.
  * An exactly non-flat piece whose float volume is <= 0 (sub-ulp sliver) is kept
@@ -1333,7 +1366,8 @@ static int keep_lattice_piece(const s_pcomb *pc, const struct clip_cellbuf *cb, 
     if (!pcomb_to_convh(pc, (const s_point *)cb->pts.items, &piece)) return -1;
     double v = pc->volume > 0.0 ? pc->volume : 0.0;
     if (slots_i) {
-        s_piece_slot sl = { (int)surf_i->tri.N, (int)surf_i->vtx.N, (int)pcs_i->N, v };
+        s_piece_slot sl = { (int)surf_i->tri.N, (int)surf_i->vtx.N, (int)pcs_i->N, v, { -1, -1, -1, -1 } };
+        if (tet_vids) for (int k = 0; k < 4; k++) sl.tet[k] = tet_vids[k];
         if (!dynarray_push(slots_i, &sl)) { free_convhull(&piece); return -1; }
     }
     if (!pcomb_emit(pc, (const s_point *)cb->pts.items, (const s_vlabel *)cb->cand.items,
@@ -1353,9 +1387,11 @@ static int keep_lattice_piece(const s_pcomb *pc, const struct clip_cellbuf *cb, 
 int clip_cdt_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
                     s_scplx *seed_dt, const s_cell_adjacency *adj,
                     bool merge_strays,
-                    s_vcell *vcells)
+                    s_vcell *vcells, int **out_moved_off, s_moved_tet **out_moved)
 {
     int N = real_seeds->N;
+    *out_moved_off = NULL; *out_moved = NULL;
+    s_dynarray moved = {0};
     const double *seed_weights = seed_dt->weights;        /* NULL = unweighted */
     int  *owner    = NULL;                                /* per-CDT-vertex owner cell */
     char *tie      = NULL;
@@ -1579,18 +1615,27 @@ int clip_cdt_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
         /* Close each cell's piece_tri_off with the final offset (= end of
          * the last piece's triangles), now that all pieces are emitted. */
         for (int i = 0; i < N; i++) {
-            s_piece_slot sl = { (int)surf[i].tri.N, (int)surf[i].vtx.N, -1, 0.0 };
+            s_piece_slot sl = { (int)surf[i].tri.N, (int)surf[i].vtx.N, -1, 0.0, { -1, -1, -1, -1 } };
             if (!dynarray_push(&piece_tri_off[i], &sl)) goto err;
         }
         /* Reassign stray components so each seed owns one connected
          * region. Fills vcells[] and MOVES the pieces out of pcs[] on success. */
-        if (!merge_stray_components(real_seeds, N, surf, pcs, piece_tri_off, vcells))
+        moved = dynarray_initialize(sizeof(s_ms_moved), 16);
+        if (!moved.items) goto err;
+        if (!merge_stray_components(real_seeds, &domain->cdt->points, N, surf, pcs, piece_tri_off,
+                                    vcells, &moved))
             goto err;   /* pieces still owned by pcs[]; err path frees them */
         for (int i = 0; i < N; i++) {
             dynarray_free(&pcs[i]);          /* buffer only; s_convh moved into vcells */
             surf_acc_free(&surf[i]);
             dynarray_free(&piece_tri_off[i]);
         }
+        if (moved.N > 0 && !moved_to_csr(&moved, N, out_moved_off, out_moved)) {
+            for (int i = 0; i < N; i++) free_vcell(&vcells[i]);
+            dynarray_free(&moved);
+            goto err_early;
+        }
+        dynarray_free(&moved);
     } else {
         /* Assemble per-cell vcells, transferring each accumulator's buffer directly
          * (no copy / no further allocation that could fail here). */
@@ -1635,6 +1680,7 @@ int clip_cdt_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
     return 1;
 
 err:
+    dynarray_free(&moved);
     for (int i = 0; i < N; i++) {
         for (unsigned q = 0; q < pcs[i].N; q++) {
             s_convh pp; dynarray_get_value(&pcs[i], q, &pp); free_convhull(&pp);
