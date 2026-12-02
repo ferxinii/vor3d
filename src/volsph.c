@@ -637,14 +637,20 @@ static double union_core(const s_points *centers, const double radii[],
      * input ball i; carry a remap. */
     double *weights = malloc(N * sizeof(double));
     int *ball_of_point = malloc(N * sizeof(int));   /* seed i -> compacted vid, or -1 */
+    if (!weights || !ball_of_point) { free(weights); free(ball_of_point); return NAN; }
     for (int i = 0; i < N; i++) { weights[i] = radii[i]*radii[i]; ball_of_point[i] = i; }
 
     s_dt_builder b = dt_builder_begin(centers, weights, TOL_dup, NULL, NULL, NULL, NULL, true);
+    if (!b._stack) { free(weights); free(ball_of_point); return NAN; }
     s_scplx dt = dt_builder_end(&b, /*keep_big_tetra=*/true, NULL, ball_of_point, N);
 
     /* Inverse map: compacted scplx point id -> original ball id (-1 for the four
      * sentinels and for any dropped ball). */
     int *ball_of_vid = malloc(dt.points.N * sizeof(int));
+    if (!ball_of_vid) {
+        free(weights); free(ball_of_point); free_complex(&dt);
+        return NAN;
+    }
     for (int i = 0; i < dt.points.N; i++) ball_of_vid[i] = -1;
     for (int i = 0; i < N; i++)
         if (ball_of_point[i] >= 0) ball_of_vid[ball_of_point[i]] = i;

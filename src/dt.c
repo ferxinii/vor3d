@@ -1964,8 +1964,13 @@ static void remove_ignored_points(s_scplx *scplx, bool *ignored, bool keep_big_t
         remap[i] = k++;
     }
     scplx->points.N = k;
-    scplx->points.p = realloc(scplx->points.p, sizeof(s_point) * k);
-    if (scplx->weights) scplx->weights = realloc(scplx->weights, sizeof(double) * k);
+    /* Shrinking: on failure the old, larger block stays valid. */
+    s_point *tp = realloc(scplx->points.p, sizeof(s_point) * k);
+    if (tp) scplx->points.p = tp;
+    if (scplx->weights) {
+        double *tw = realloc(scplx->weights, sizeof(double) * k);
+        if (tw) scplx->weights = tw;
+    }
     if (scplx->point2tet) {
         s_ncell **tmp = realloc(scplx->point2tet, (size_t)k * sizeof(s_ncell *));
         if (tmp) scplx->point2tet = tmp;
