@@ -19,13 +19,14 @@ bool vor3d_domain_is_valid(const s_vor3d_domain *d)
 {
     if (!d || !trimesh_is_valid(&d->surface) || !convhull_is_valid(&d->convh))
         return false;
-    return d->is_convex || (d->cdt && d->cdt->head != NULL);
+    return d->is_convex || (d->cdt && d->cdt->head != NULL && d->grid.label != NULL);
 }
 
 void free_vor3d_domain(s_vor3d_domain *d)
 {
     free_trimesh(&d->surface);
     if (d->cdt) { free_complex(d->cdt); free(d->cdt); }
+    trimesh_inside_grid_free(&d->grid);
     free_convhull(&d->convh);
     memset(d, 0, sizeof(s_vor3d_domain));
 }
@@ -84,7 +85,6 @@ s_vor3d_domain vor3d_domain_from_points(const s_points *points)
 s_vor3d_domain vor3d_domain_from_trimesh(const s_vor3d_opts *opts, const s_trimesh *mesh)
 {
     const double TOL = opts ? opts->tol_dup : 0.0;
-    const bool keep_exterior = opts && opts->domain_store_exterior_tets;
     if (!mesh || !trimesh_is_valid(mesh)) return (s_vor3d_domain){0};
 
     /* The hull is needed by both clip routes: it IS the domain when convex, and
@@ -100,12 +100,9 @@ s_vor3d_domain vor3d_domain_from_trimesh(const s_vor3d_opts *opts, const s_trime
         return d;
     }
 
-    /* Non-convex: CDT of the interior. keep_exterior=0 returns only interior
-     * tets; keep_exterior=1 returns the full convex-hull complex (interior +
-     * exterior pockets flagged via nc->interior), which the clip treats
-     * identically and which also supports exact walk-based point location. */
+    /* Non-convex: CDT of the interior, for the clip. */
     d.cdt = malloc(sizeof *d.cdt);
-    if (d.cdt) *d.cdt = cdt_tetrahedralize(mesh, TOL, keep_exterior);
+    if (d.cdt) *d.cdt = cdt_tetrahedralize(mesh, TOL, false);
     if (!d.cdt || !d.cdt->head) {
         fprintf(stderr, "vor3d_domain_from_trimesh: tetrahedralization failed\n");
         free_vor3d_domain(&d);
@@ -114,7 +111,7 @@ s_vor3d_domain vor3d_domain_from_trimesh(const s_vor3d_opts *opts, const s_trime
 
     double volume = 0.0;
     for (s_ncell *nc = d.cdt->head; nc; nc = nc->next) {
-        if (!nc->interior) continue;              /* skip exterior pockets, if kept */
+        if (!nc->interior) continue;
         s_point v[4];
         extract_vertices_ncell(d.cdt, nc, v);
         volume += fabs(signed_volume_tetra(v));
@@ -123,25 +120,25 @@ s_vor3d_domain vor3d_domain_from_trimesh(const s_vor3d_opts *opts, const s_trime
 
     d.surface = copy_trimesh(mesh);
     if (!trimesh_is_valid(&d.surface)) { free_vor3d_domain(&d); return (s_vor3d_domain){0}; }
+
+    /* Classification grid of the input surface, for vor3d_domain_contains. */
+    if (!trimesh_inside_grid_build(&d.surface, 128, &d.grid)) {
+        fprintf(stderr, "vor3d_domain_from_trimesh: inside grid build failed\n");
+        free_vor3d_domain(&d);
+        return (s_vor3d_domain){0};
+    }
     return d;
 }
 
 
-bool vor3d_domain_contains(const s_vor3d_domain *d, s_point p, double tol_bdry)
+bool vor3d_domain_contains(const s_vor3d_domain *d, s_point p)
 {
     for (int a = 0; a < 3; a++)
         if (p.coords[a] < d->bbox_min.coords[a] || p.coords[a] > d->bbox_max.coords[a]) return false;
-    e_geom_test t = test_point_in_convhull(&d->convh, p, tol_bdry);
-    if (t == TEST_OUT) return false;
-    if (d->is_convex) return t == TEST_IN || t == TEST_BOUNDARY;
-
-    /* Non-convex: a walk that lands in a tet is conclusive (exact orientation
-     * tests). A walk that leaves the complex is not: the interior-only complex
-     * has concavities, and even with the exterior stored the hull can have
-     * notches or wrongly oriented exterior tets. Then use the winding number. */
-    const s_ncell *nc = in_ncell_walk(d->cdt, p);
-    if (nc) return nc->interior;
-    return point_in_trimesh_winding(&d->surface, p) == 1;
+    /* Exact on the input surface (convex: its hull); a point on it is inside. */
+    e_geom_test t = d->is_convex ? test_point_in_convhull(&d->convh, p, 0)
+                                 : point_in_trimesh_grid(&d->grid, &d->surface, p);
+    return t == TEST_IN || t == TEST_BOUNDARY;
 }
 
 

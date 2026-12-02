@@ -16,9 +16,6 @@ typedef struct vor3d_opts {
     bool     diagram_merge_stray_components; /* vdiagram_from_seeds: merge each disconnected
                                                 component of a cell into a neighbouring
                                                 cell, so every cell is connected */
-    bool     domain_store_exterior_tets;     /* vor3d_domain_from_trimesh: also store the tets
-                                                between mesh and hull (contains then needs
-                                                the winding number less often) */
     bool     alpha_shape_return_tets;        /* alpha_shape_3d: also fill as.tets */
     bool     medax_return_graph;             /* medax_from_trimesh: also build ma.graph */
     double   medax_sample_spacing;           /* surface sample spacing; <= 0: mesh vertices only

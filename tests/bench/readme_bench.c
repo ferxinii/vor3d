@@ -63,7 +63,7 @@ static double run(const s_vor3d_domain *d, int N, double *err)
         s_point p;
         for (int k = 0; k < 3; k++)
             p.coords[k] = d->bbox_min.coords[k] + (d->bbox_max.coords[k] - d->bbox_min.coords[k]) * rnd();
-        if (vor3d_domain_contains(d, p, 0)) S.p[S.N++] = p;
+        if (vor3d_domain_contains(d, p)) S.p[S.N++] = p;
     }
     double t0 = cpu_now();
     s_vdiagram vd = vdiagram_from_seeds(&(s_vor3d_opts){ .tol_dup = 1e-12 }, d, &S, NULL, NULL);

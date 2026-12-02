@@ -54,7 +54,7 @@ static s_trimesh load_mesh(const char *name)
 static s_vor3d_domain load_domain(const char *name)
 {
     s_trimesh T = load_mesh(name);
-    s_vor3d_domain d = vor3d_domain_from_trimesh(&(s_vor3d_opts){ .tol_dup = TOL, .domain_store_exterior_tets = 1 }, &T);
+    s_vor3d_domain d = vor3d_domain_from_trimesh(&(s_vor3d_opts){ .tol_dup = TOL }, &T);
     if (!vor3d_domain_is_valid(&d)) { fprintf(stderr, "invalid domain %s\n", name); exit(1); }
     free_trimesh(&T);
     return d;
@@ -74,7 +74,7 @@ static s_points random_seeds_in(const s_vor3d_domain *dom, int N)
     s_points S = { 0, malloc(sizeof(s_point) * N) };
     while (S.N < N) {
         s_point p = P3(lo.x + (hi.x-lo.x)*rnd(), lo.y + (hi.y-lo.y)*rnd(), lo.z + (hi.z-lo.z)*rnd());
-        if (vor3d_domain_contains(dom, p, TOL)) S.p[S.N++] = p;
+        if (vor3d_domain_contains(dom, p)) S.p[S.N++] = p;
     }
     return S;
 }
@@ -510,7 +510,7 @@ static void fig_grid(void)
         for (int j = 0; j < 24; j++)
             for (int k = 0; k < 8; k++) {
                 s_point p = P3((i - 11.5) * h, (j - 11.5) * h, (k - 3.5) * h);
-                in[i][j][k] = vor3d_domain_contains(&d, p, 0);
+                in[i][j][k] = vor3d_domain_contains(&d, p);
                 if (in[i][j][k]) seeds.p[seeds.N++] = p;
             }
     s_vdiagram vd = diagram(&seeds, NULL, &d, NULL, false);

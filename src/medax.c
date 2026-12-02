@@ -8,8 +8,7 @@
  *     edge (its Voronoi vertex), with an inside safety filter;
  *   - medial graph (optional): an edge per pair of face-adjacent emitted tets
  *     (dual Voronoi edge), as CSR. Every edge is a certified-inside corridor.
- * Inside/outside is the generalized winding number against the surface itself
- * (no ray-casting degeneracy, so axis-aligned meshes need no jitter). */
+ * Inside/outside is the exact test against the surface itself. */
 
 #include "medax.h"
 
@@ -300,18 +299,15 @@ fail:
     return out;
 }
 
-/* ----- inside/outside oracle: generalized winding number ------------------
- * A pure per-query summation over the faces: no construction step, so no
- * failure mode (a CDT-based point location can fail to build on degenerate
- * surfaces, e.g. sub-ulp slit pockets); robust for any valid closed trimesh. */
-/* grid: inside-classification cache over the winding number (exact agreement
- * by construction; surface-adjacent voxels fall back to the winding sum).
- * NULL = plain winding (grid build failure). */
+/* ----- inside/outside oracle: exact test against the input surface --------
+ * 1 strictly inside, 0 otherwise (a point on the surface counts as outside).
+ * grid: the classification grid of the mesh, NULL = plain exact test (grid
+ * build failure). */
 static int mesh_inside(const s_trimesh *mesh, const s_trimesh_inside_grid *grid,
                        s_point p)
 {
-    if (grid) return point_in_trimesh_grid(grid, mesh, p);
-    return point_in_trimesh_winding(mesh, p);
+    e_geom_test t = grid ? point_in_trimesh_grid(grid, mesh, p) : point_in_trimesh(mesh, p);
+    return t == TEST_IN;
 }
 
 /* ----- Delaunay edge enumeration + angle/ratio/inner filter --------------- */
@@ -360,7 +356,7 @@ typedef struct edge_counts {
 } s_edge_counts;
 
 /* Build the selected-inner-edge hash set from the DT. The inner test checks
- * the edge midpoint against the cell surface (winding number). Returns 0 on
+ * the edge midpoint against the cell surface (exact test). Returns 0 on
  * error. */
 static int build_selected_edges(const s_scplx *dt, const s_medax_samples *S,
                                 const s_trimesh *mesh,
@@ -613,11 +609,10 @@ s_medax medax_from_trimesh(const s_vor3d_opts *opts, const s_trimesh *mesh)
     free(kept);
 
 
-    /* Inside/outside oracle: generalized winding number against the input
-     * surface itself (see mesh_inside), cached in a classification grid --
-     * O(1) per query away from the surface, exact winding fallback in
-     * surface-adjacent voxels.  No construction step that can fail: if the
-     * grid build fails every query just runs the plain winding sum. */
+    /* Inside/outside oracle: exact test against the input surface itself
+     * (see mesh_inside), through a classification grid -- O(1) per query
+     * away from the surface. If the grid build fails every query runs the
+     * plain exact test. */
     s_trimesh_inside_grid grid;
     const s_trimesh_inside_grid *gp = NULL;
     if (trimesh_inside_grid_build(mesh, 128, &grid))

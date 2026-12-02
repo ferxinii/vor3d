@@ -48,6 +48,7 @@ typedef struct vor3d_domain {
     s_point    bbox_min, bbox_max;
     double     volume;
     struct simplical_complex *cdt; /* non-convex only (private); NULL when convex */
+    s_trimesh_inside_grid grid;    /* non-convex only: classification grid of surface */
 } s_vor3d_domain;
 
 
@@ -55,8 +56,7 @@ typedef struct vor3d_domain {
 
 /* Domain bounded by a closed, outward-oriented mesh. Convexity is tested
  * exactly; a non-convex mesh gets its interior tetrahedralized (to use the
- * hull of a near-convex mesh, build from its points). opts: tol_dup,
- * domain_store_exterior_tets. */
+ * hull of a near-convex mesh, build from its points). opts: tol_dup. */
 s_vor3d_domain vor3d_domain_from_trimesh(const s_vor3d_opts *opts, const s_trimesh *mesh);
 /* Convex domain: the convex hull of the input. */
 s_vor3d_domain vor3d_domain_from_convh(const s_convh *convh);
@@ -64,10 +64,11 @@ s_vor3d_domain vor3d_domain_from_points(const s_points *points);
 bool vor3d_domain_is_valid(const s_vor3d_domain *d);
 void free_vor3d_domain(s_vor3d_domain *d);
 
-/* True iff p is inside the domain, or within tol_bdry (absolute; 0 = exact) of
- * its hull boundary. Exact, except that a non-convex domain may fall back to the
- * winding number (less often if built with domain_store_exterior_tets). */
-bool vor3d_domain_contains(const s_vor3d_domain *d, s_point p, double tol_bdry);
+/* True iff p is inside the domain or on its boundary; exact against the input
+ * mesh (convex: its hull). The cells tile the tetrahedralization, whose Steiner
+ * points are rounded, so within about an ulp of the boundary contains and
+ * vdiagram_find_cell can disagree. */
+bool vor3d_domain_contains(const s_vor3d_domain *d, s_point p);
 
 
 /* ---- Diagram ---- */

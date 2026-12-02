@@ -20,7 +20,7 @@
  * tiny seed counts (1-4, incl. coplanar) and grid (cospherical) seeds, on a cube,
  * a faceted sphere and hand-triangulated polytopes whose flat facets are fans
  * (vertices inside facets / on edges, an apex on 12 facets).
- * Also checks vor3d_domain_contains against the winding number.
+ * Also checks vor3d_domain_contains against point_in_trimesh.
  *
  * Built and run by CTest (tests/CMakeLists.txt). Exit 0 = all pass. */
 
@@ -65,6 +65,7 @@ static s_vor3d_domain forced_ncvx_domain(const s_trimesh *mesh)
         extract_vertices_ncell(d.cdt, nc, v);
         d.volume += fabs(signed_volume_tetra(v));
     }
+    trimesh_inside_grid_build(&d.surface, 128, &d.grid);
     return d;
 }
 
@@ -316,13 +317,13 @@ static void run_domain(const char *name, const s_trimesh *mesh, const s_convh *c
         free_points(&s);
     }
 
-    {   /* containment vs winding number */
+    {   /* containment vs the exact test */
         int dis = 0, tot = 5000;
         s_points q = random_seeds(&dc, tot, 1.3);
         for (int i = 0; i < tot; i++)
-            if (vor3d_domain_contains(&dc, q.p[i], 0) !=
-                (point_in_trimesh_winding(mesh, q.p[i]) == 1)) dis++;
-        CHECK(dis == 0, "%s: contains disagrees with winding at %d / %d points", name, dis, tot);
+            if (vor3d_domain_contains(&dc, q.p[i]) !=
+                (point_in_trimesh(mesh, q.p[i]) != TEST_OUT)) dis++;
+        CHECK(dis == 0, "%s: contains disagrees with point_in_trimesh at %d / %d points", name, dis, tot);
         free_points(&q);
     }
 out:

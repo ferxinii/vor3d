@@ -73,7 +73,7 @@ int main(void)
     s_points inside = { 0, p };
     while (inside.N < N) {
         s_point q = random_point_uniform_3D(rnd01, &rng, torus.bbox_min, torus.bbox_max);
-        if (vor3d_domain_contains(&torus, q, 0)) p[inside.N++] = q;
+        if (vor3d_domain_contains(&torus, q)) p[inside.N++] = q;
     }
     opts.diagram_merge_stray_components = true;
     vd = vdiagram_from_seeds(&opts, &torus, &inside, NULL, NULL);

@@ -366,7 +366,7 @@ int main(void)
             s_point q = {{{ ud.bbox_min.x + (ud.bbox_max.x - ud.bbox_min.x) * rand() / RAND_MAX,
                             ud.bbox_min.y + (ud.bbox_max.y - ud.bbox_min.y) * rand() / RAND_MAX,
                             ud.bbox_min.z + (ud.bbox_max.z - ud.bbox_min.z) * rand() / RAND_MAX }}};
-            if (vor3d_domain_contains(&ud, q, 0)) up[n++] = q;
+            if (vor3d_domain_contains(&ud, q)) up[n++] = q;
         }
         s_points useeds = { N, up };
         for (int mo = 0; mo < 2; mo++) {

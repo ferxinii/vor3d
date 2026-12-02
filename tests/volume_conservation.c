@@ -23,7 +23,7 @@ static s_points random_seeds_inside(const s_vor3d_domain *dom, s_random_context 
     s_points s = { 0, malloc(sizeof(s_point) * (size_t)N) };
     while (s.N < N) {
         s_point p = random_point_uniform_3D(rnd01, rng, dom->bbox_min, dom->bbox_max);
-        if (vor3d_domain_contains(dom, p, 0)) s.p[s.N++] = p;
+        if (vor3d_domain_contains(dom, p)) s.p[s.N++] = p;
     }
     return s;
 }

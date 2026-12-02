@@ -26,11 +26,11 @@ set(VOR3D_TESTS
     # facets that need gift-wrapping (fail_3, fail_5, two8: hard only if it is forced)
     "cdt_giftwrap|tests/cdt_validate.c|tests/meshes/cdt_gw_min_2.obj tests/meshes/cdt_gw_min_4.obj tests/meshes/cdt_gw_min_6.obj tests/meshes/cdt_gw_min_6_20.obj tests/meshes/cdt_gw_fail_3.obj tests/meshes/cdt_gw_fail_5.obj tests/meshes/cdt_gw_two8.obj"
     # geometry's own tests (geometry has no test setup of its own)
-    "geom_winding|external/geometry/tests/test_winding.c|"
+    "geom_point_in_trimesh|external/geometry/tests/test_point_in_trimesh.c|"
     "geom_trimesh_convex|external/geometry/tests/test_trimesh_convex.c|"
     "geom_trimesh_repair|external/geometry/tests/test_trimesh_repair.c|"
     "geom_normals_det|external/geometry/tests/test_normals_det.c|"
-    "geom_inside_grid|external/geometry/tests/test_inside_grid.c|example/meshes/trefoil.obj"
+    "geom_inside_grid|external/geometry/tests/test_inside_grid.c|example/meshes/trefoil.obj example/meshes/lshape.obj"
 )
 
 foreach(entry ${VOR3D_TESTS})

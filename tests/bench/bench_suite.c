@@ -3,7 +3,7 @@
  * optimization step.  Run via tests/bench/bench.sh <label>.
  *
  * Benchmarks:
- *   winding_10k    : 10k inside/outside queries on the mesh
+ *   inside_10k     : 10k exact inside/outside queries on the mesh (point_in_trimesh)
  *   dt_20k/dt_100k : unweighted incremental DT of random points
  *   rt_20k         : weighted (regular) DT of random balls
  *   dt_100k_rng / vor_box_2k_rng : same with a walk RNG (indirect-call cost)
@@ -64,7 +64,7 @@ static int want(const char *filter, const char *name)
 
 /* ---- individual benchmarks ---------------------------------------------- */
 
-static void bench_winding(const s_trimesh *mesh)
+static void bench_inside(const s_trimesh *mesh)
 {
     srand(BENCH_SEED);
     s_point lo = mesh->points.p[0], hi = mesh->points.p[0];
@@ -81,11 +81,11 @@ static void bench_winding(const s_trimesh *mesh)
 
     double t0 = wall();
     int inside = 0;
-    for (int i = 0; i < NQ; i++) inside += point_in_trimesh_winding(mesh, q[i]);
+    for (int i = 0; i < NQ; i++) inside += point_in_trimesh(mesh, q[i]) == TEST_IN;
     double dt = wall() - t0;
 
     char d[128]; snprintf(d, sizeof d, "%.1f us/query, %d/%d inside", 1e6 * dt / NQ, inside, NQ);
-    report("winding_10k", dt, d);
+    report("inside_10k", dt, d);
     free(q);
 }
 
@@ -208,7 +208,7 @@ static void bench_ncvx(const s_trimesh *mesh)
     int n = 0;
     while (n < NS) {
         s_point p = { .x = rnd(lo.x, hi.x), .y = rnd(lo.y, hi.y), .z = rnd(lo.z, hi.z) };
-        if (point_in_trimesh_winding(&domain.surface, p)) sp[n++] = p;
+        if (point_in_trimesh(&domain.surface, p) == TEST_IN) sp[n++] = p;
     }
     s_points seeds = { .N = NS, .p = sp };
     t0 = wall();
@@ -258,7 +258,7 @@ int main(int argc, char **argv)
     }
     printf("# mesh: %s  Nv=%d Nf=%d\n", argv[1], mesh.points.N, mesh.Nf);
 
-    if (want(filter, "winding_10k")) bench_winding(&mesh);
+    if (want(filter, "inside_10k")) bench_inside(&mesh);
     if (want(filter, "dt_20k"))      bench_dt("dt_20k", 20000, 0);
     if (want(filter, "dt_100k"))     bench_dt("dt_100k", 100000, 0);
     if (want(filter, "dt_100k_morton")) bench_dt("dt_100k_morton", 100000, 0);

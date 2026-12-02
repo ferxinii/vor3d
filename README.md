@@ -218,7 +218,7 @@ int main(void)
         s_point p = dom.bbox_min;
         for (int k = 0; k < 3; k++)
             p.coords[k] += (dom.bbox_max.coords[k] - dom.bbox_min.coords[k]) * rand() / RAND_MAX;
-        if (vor3d_domain_contains(&dom, p, 0)) seeds.p[seeds.N++] = p;
+        if (vor3d_domain_contains(&dom, p)) seeds.p[seeds.N++] = p;
     }
 
     /* Voronoi diagram clipped to the domain (weights = NULL; pass w[] for a power diagram);
