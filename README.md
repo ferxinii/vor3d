@@ -181,7 +181,7 @@ more slowly than N, so they are 8-19x slower than the sphere at 1k seeds and 2-3
 ### Comparison with geogram and CGAL
 
 A local test on the author's Mac, not part of this repository: vor3d `dacc28e`, geogram `2a3f0f7`
-(its restricted Voronoi diagram, with TetGen 1.6.0 for the tetrahedralization) and CGAL 6.1.1, on
+(its restricted Voronoi diagram, with TetGen 1.5 for the tetrahedralization) and CGAL 6.1.1, on
 one core of an Apple M2 Pro, CPU time, optimized builds. Both sides compute the same output for
 N = 1000 random seeds (cell volumes, convex pieces, closed cell surfaces with neighbours, the cell
 adjacency graph; geogram's side is assembled by harness code inside its timer), and the outputs
