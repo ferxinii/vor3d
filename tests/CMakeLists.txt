@@ -34,6 +34,7 @@ set(VOR3D_TESTS
     "geom_trimesh_repair|external/geometry/tests/test_trimesh_repair.c|"
     "geom_normals_det|external/geometry/tests/test_normals_det.c|"
     "geom_insphere|external/geometry/tests/test_insphere.c|"
+    "geom_convhull|external/geometry/tests/test_convhull.c|"
     "geom_inside_grid|external/geometry/tests/test_inside_grid.c|example/meshes/trefoil.obj example/meshes/lshape.obj"
 )
 
