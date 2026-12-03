@@ -1530,8 +1530,10 @@ int clip_cdt_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
      * uncapped by the domain surface at all (single huge piece bounded only by
      * neighbouring bisectors -- observed as a multi-order-of-magnitude volume
      * outlier on real, non-convex anatomy). Close that gap directly: a seed that
-     * fails the exact CDT point-location containment test can never be safely
+     * fails the exact containment test of the domain can never be safely
      * treated as interior, regardless of what the flood does or doesn't reach.
+     * (A walk in domain->cdt is no substitute: it stops at the first concavity
+     * and misses inside seeds.)
      *
      * Weighted (power) cells need one more condition: the seed must also lie in
      * its OWN cell. Unweighted, that always holds; with weights a heavier
@@ -1548,8 +1550,7 @@ int clip_cdt_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
         for (int e = 0; e < ne; e++)
             if (ed[4*e+2] == -1 || ed[4*e+3] == -1) { cellkind[i] = 1; break; }
         if (!cellkind[i]) {
-            s_ncell *loc = in_ncell_walk(domain->cdt, real_seeds->p[i]);
-            if (!loc || !loc->interior) cellkind[i] = 1;
+            if (!vor3d_domain_contains(domain, real_seeds->p[i])) cellkind[i] = 1;
         }
         if (!cellkind[i] && seed_weights) {
             s_point s = real_seeds->p[i];
