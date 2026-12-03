@@ -181,14 +181,23 @@ static int insphere_sentinel(const s_scplx *scplx, const int def[4], int o_id)
     return insphere_sos(scplx, def, o_id);             /* L3: perturbation */
 }
 
-bool are_locally_delaunay(const s_scplx *scplx, const s_ncell *ncell, int id_opposite,
-                          e_delaunay_test_type type)
+/* o[0], o[1] = dtp_orient of ncell and of its neighbour across id_opposite, each
+ * in vertex_id order; the flip code derives its other orientations from them. */
+static void pair_orients(const s_scplx *scplx, const s_ncell *ncell, int id_opposite, int o[2])
 {
     const int *v1 = ncell->vertex_id;
     const int *v2 = ncell->opposite[id_opposite]->vertex_id;
+    o[0] = dtp_orient(scplx, v1[0], v1[1], v1[2], v1[3]);
+    o[1] = dtp_orient(scplx, v2[0], v2[1], v2[2], v2[3]);
+}
 
-    if (dtp_orient(scplx, v1[0], v1[1], v1[2], v1[3]) == 0 ||
-        dtp_orient(scplx, v2[0], v2[1], v2[2], v2[3]) == 0) {
+/* are_locally_delaunay with the pair's orientations o[] from pair_orients. */
+static bool locally_delaunay_o(const s_scplx *scplx, const s_ncell *ncell, int id_opposite,
+                               e_delaunay_test_type type, const int o[2])
+{
+    const int *v1 = ncell->vertex_id;
+
+    if (o[0] == 0 || o[1] == 0) {
         return false;  /* If any is flat, return false */
     }
 
@@ -251,7 +260,7 @@ bool are_locally_delaunay(const s_scplx *scplx, const s_ncell *ncell, int id_opp
         if (nsent > 0 || opp_face_vertex_id < 4)
             in1 = insphere_sentinel(scplx, v1, opp_face_vertex_id);
         else
-            in1 = dtp_insphere(scplx, v1[0], v1[1], v1[2], v1[3], opp_face_vertex_id);
+            in1 = dtp_insphere_o(scplx, v1[0], v1[1], v1[2], v1[3], opp_face_vertex_id, o[0]);
     }
 
     switch (type) {
@@ -262,6 +271,13 @@ bool are_locally_delaunay(const s_scplx *scplx, const s_ncell *ncell, int id_opp
             if (in1 != 1) return true;
             else return false;
     }
+}
+
+bool are_locally_delaunay(const s_scplx *scplx, const s_ncell *ncell, int id_opposite,
+                          e_delaunay_test_type type)
+{
+    int o[2]; pair_orients(scplx, ncell, id_opposite, o);
+    return locally_delaunay_o(scplx, ncell, id_opposite, type, o);
 }
 
 bool is_delaunay_3d(const s_scplx *scplx, e_delaunay_test_type type)
@@ -764,7 +780,8 @@ static int can_perform_flip44(const s_scplx *scplx, const s_ncell *ncell, int op
 }
 
 
-static int flip_tetrahedra(s_scplx *scplx, s_dstack *stack, s_ncell *ncell, int opp_cell_id, bool *ignored);
+static int flip_tetrahedra(s_scplx *scplx, s_dstack *stack, s_ncell *ncell, int opp_cell_id,
+                           const int o[2], bool *ignored);
 
 static int flip44(s_scplx *scplx, s_dstack *stack, s_ncell *ncell, int id_ridge_1, int id_ridge_2, s_ncell *OUT_PTRS[4], bool *ignored)
 {
@@ -832,10 +849,11 @@ static int flip44(s_scplx *scplx, s_dstack *stack, s_ncell *ncell, int id_ridge_
          * valid diagonalisations of a degenerate square cycle forever. */
         for (int fi = 0; fi < 4; fi++) {
             if (FLIP32_PTRS[0]->opposite[fi] == FLIP32_PTRS[1]) {
-                if (!are_locally_delaunay(scplx, FLIP32_PTRS[0], fi, DELAUNAY_TEST_NONSTRICT)) {
+                int o[2]; pair_orients(scplx, FLIP32_PTRS[0], fi, o);
+                if (!locally_delaunay_o(scplx, FLIP32_PTRS[0], fi, DELAUNAY_TEST_NONSTRICT, o)) {
                     stack_remove_ncell(stack, FLIP32_PTRS[0]);
                     stack_remove_ncell(stack, FLIP32_PTRS[1]);
-                    if (flip_tetrahedra(scplx, stack, FLIP32_PTRS[0], fi, ignored) == -1) return -1;
+                    if (flip_tetrahedra(scplx, stack, FLIP32_PTRS[0], fi, o, ignored) == -1) return -1;
                 }
                 break;
             }
@@ -1126,8 +1144,9 @@ static int unsplit_edge(s_scplx *scplx, s_dstack *stack, const s_unsplit_cfg *cf
         if (!unsplit_find_face(scplx, faces[f][0], faces[f][1], faces[f][2], &cell, &lid))
             continue;                      /* face consumed by a cascade flip */
         if (!cell->opposite[lid]) continue;
-        if (!are_locally_delaunay(scplx, cell, lid, DELAUNAY_TEST_NONSTRICT)) {
-            if (flip_tetrahedra(scplx, stack, cell, lid, ignored) == -1) {
+        int o[2]; pair_orients(scplx, cell, lid, o);
+        if (!locally_delaunay_o(scplx, cell, lid, DELAUNAY_TEST_NONSTRICT, o)) {
+            if (flip_tetrahedra(scplx, stack, cell, lid, o, ignored) == -1) {
                 free(faces);
                 return 0;
             }
@@ -1294,8 +1313,9 @@ static int unsplit_face(s_scplx *scplx, s_dstack *stack, const s_unsplit_face_cf
         if (!unsplit_find_face(scplx, faces[f][0], faces[f][1], faces[f][2], &cell, &lid))
             continue;
         if (!cell->opposite[lid]) continue;
-        if (!are_locally_delaunay(scplx, cell, lid, DELAUNAY_TEST_NONSTRICT))
-            if (flip_tetrahedra(scplx, stack, cell, lid, ignored) == -1) return 0;
+        int o[2]; pair_orients(scplx, cell, lid, o);
+        if (!locally_delaunay_o(scplx, cell, lid, DELAUNAY_TEST_NONSTRICT, o))
+            if (flip_tetrahedra(scplx, stack, cell, lid, o, ignored) == -1) return 0;
     }
     return 1;
 }
@@ -1448,8 +1468,9 @@ static int flip41(s_scplx *scplx, s_dstack *stack, s_ncell *ncell, int r_localid
     if (stack) {
         for (int fi = 0; fi < 4; fi++) {
             if (!star[0]->opposite[fi]) continue;
-            if (!are_locally_delaunay(scplx, star[0], fi, DELAUNAY_TEST_NONSTRICT)) {
-                if (flip_tetrahedra(scplx, stack, star[0], fi, ignored) == -1) return 0;
+            int o[2]; pair_orients(scplx, star[0], fi, o);
+            if (!locally_delaunay_o(scplx, star[0], fi, DELAUNAY_TEST_NONSTRICT, o)) {
+                if (flip_tetrahedra(scplx, stack, star[0], fi, o, ignored) == -1) return 0;
                 break;
             }
         }
@@ -1566,15 +1587,16 @@ typedef enum type_union_tetra {
 /* Exact id-only mirror of determine_case.  Goes
  * through the dtp_* seam so ids are translated (local cavity DTs) and uses only
  * RELATIVE orient comparisons, so the genericPoint parity flip in dtp_orient is
- * irrelevant (the CASE result is invariant under a global sign flip). */
-static e_type_union_tetra determine_case_exact(const s_scplx *s,
-                                               int a, int b, int c, int p, int d)
+ * irrelevant (the CASE result is invariant under a global sign flip).
+ * op = dtp_orient(a,b,c,p), o2 = dtp_orient(a,b,c,d), oe[i] = dtp_orient(p, e_i, d)
+ * for the edges e = (a,b), (b,c), (c,a), all from the caller. */
+static e_type_union_tetra determine_case_exact(const s_scplx *s, int a, int b, int c, int p, int d,
+                                               int op, int o2, const int oe[3])
 {
-    int op = dtp_orient(s, a, b, c, p);
-    int tp = dtp_point_in_triangle(s, p, a, b, c);   /* -1 OUT, 0 BND, +1 IN */
+    /* -1 OUT, 0 BND, +1 IN; it starts with op and returns OUT when op != 0 */
+    int tp = (op != 0) ? -1 : dtp_point_in_triangle(s, p, a, b, c);
     if (tp == 0) return CASE_P_IN_EDGE;
 
-    int o2 = dtp_orient(s, a, b, c, d);
     int itype;  /* 0 EMPTY, 1 DEGENERATE, 2 NONDEGENERATE (of segment pd vs face) */
     if (op == 0 && o2 == 0) {
         /* both endpoints in f's plane: does CLOSED pd meet CLOSED abc? */
@@ -1590,9 +1612,9 @@ static e_type_union_tetra determine_case_exact(const s_scplx *s,
     } else if (op == o2) {
         itype = 0;                   /* same side, no crossing */
     } else {
-        int s1 = dtp_orient(s, a, b, p, d);
-        int s2 = dtp_orient(s, b, c, p, d);
-        int s3 = dtp_orient(s, c, a, p, d);
+        int s1 = oe[0];   /* orient(a,b,p,d): (p,a,b) -> (a,b,p) is even */
+        int s2 = oe[1];
+        int s3 = oe[2];
         if ((s1==0 && s2==s3) || (s2==0 && s1==s3) || (s3==0 && s1==s2) ||
             (s1==0 && s2==0) || (s1==0 && s3==0) || (s2==0 && s3==0))
             itype = 1;
@@ -1610,11 +1632,12 @@ static e_type_union_tetra determine_case_exact(const s_scplx *s,
     }
 }
 
-static e_type_union_tetra determine_case(const s_scplx *scplx,
-                                         int fa, int fb, int fc, int pid, int did)
-{   /* two ncells sharing face (fa,fb,fc), with opposite vertices pid and did. */
+static e_type_union_tetra determine_case(const s_scplx *scplx, int fa, int fb, int fc, int pid, int did,
+                                         int op, int o2, const int oe[3])
+{   /* two ncells sharing face (fa,fb,fc), with opposite vertices pid and did;
+       op, o2, oe as in determine_case_exact (unused by the coordinate path). */
     if (scplx->exact_ids)
-        return determine_case_exact(scplx, fa, fb, fc, pid, did);
+        return determine_case_exact(scplx, fa, fb, fc, pid, did, op, o2, oe);
 
     /* Default: the coordinate (already-robust, EPS=TOL=0) implementation. */
     const s_point *P = scplx->points.p;
@@ -1639,8 +1662,9 @@ static e_type_union_tetra determine_case(const s_scplx *scplx,
     }
 }
 
-static int flip_tetrahedra(s_scplx *scplx, s_dstack *stack, s_ncell *ncell, int opp_cell_id, bool *ignored)
-{   /* -1 ERROR, 0 NOT FLIPPED, 1 FLIPPED */
+static int flip_tetrahedra(s_scplx *scplx, s_dstack *stack, s_ncell *ncell, int opp_cell_id,
+                           const int o[2], bool *ignored)
+{   /* -1 ERROR, 0 NOT FLIPPED, 1 FLIPPED; o[] from pair_orients(ncell, opp_cell_id) */
     if (!ncell->opposite[opp_cell_id]) return 0;
 
     int face_ids[3];
@@ -1651,8 +1675,6 @@ static int flip_tetrahedra(s_scplx *scplx, s_dstack *stack, s_ncell *ncell, int 
     int opp_face_vertex_id = (ncell->opposite[opp_cell_id])->vertex_id[opp_face_localid];
 
     int pid = ncell->vertex_id[opp_cell_id];
-
-    e_type_union_tetra fcase = determine_case(scplx, face_ids[0], face_ids[1], face_ids[2], pid, opp_face_vertex_id);
 
     /* Edelsbrunner-Shah case analysis of the pair {p,a,b,c} + {a,b,c,d}: let
      * x be where segment pd pierces the plane of the shared face.  Edge i of
@@ -1666,15 +1688,34 @@ static int flip_tetrahedra(s_scplx *scplx, s_dstack *stack, s_ncell *ncell, int 
      * reflex edge in that case is NOT a valid flip (the three tets around the
      * edge are not convex) and overlaps the mesh.  A zero orientation
      * (degenerate pd through an edge line) is not transformable here. */
-    int sigma = dtp_orient(scplx, pid, face_ids[0], face_ids[1], face_ids[2]);
-    int reflex[3], zero[3], nreflex = 0, nzero = 0;
+    /* Orientations are signs of one determinant under a permutation of its points:
+     * sigma = orient(p, f0, f1, f2) moves p from slot opp_cell_id of ncell to slot 0,
+     * op = orient(f0, f1, f2, p) = -sigma, and o2 = orient(f0, f1, f2, d) is o[1]
+     * times the parity of (f0, f1, f2, d) in the neighbour's vertex_id. */
+    int sigma = (opp_cell_id & 1) ? -o[0] : o[0];
+    int op = -sigma;
+    int o2;
+    {
+        const int *nv = ncell->opposite[opp_cell_id]->vertex_id;
+        int pos[4] = { id_where_equal_int(nv, 4, face_ids[0]), id_where_equal_int(nv, 4, face_ids[1]),
+                       id_where_equal_int(nv, 4, face_ids[2]), opp_face_localid };
+        int inv = 0;
+        for (int i = 0; i < 4; i++)
+            for (int j = i + 1; j < 4; j++) inv += (pos[i] > pos[j]);
+        o2 = (inv & 1) ? -o[1] : o[1];
+    }
+    int oe[3], reflex[3], zero[3], nreflex = 0, nzero = 0;
     for (int i = 0; i < 3; i++) {
         int oi = dtp_orient(scplx, pid, face_ids[i], face_ids[(i+1)%3], opp_face_vertex_id);
+        oe[i] = oi;
         reflex[i] = (oi == -sigma);
         zero[i] = (oi == 0);
         nreflex += reflex[i];
         nzero += zero[i];
     }
+
+    e_type_union_tetra fcase = determine_case(scplx, face_ids[0], face_ids[1], face_ids[2], pid,
+                                              opp_face_vertex_id, op, o2, oe);
 
     switch (fcase) {
         int ridge_id_2;
@@ -1748,9 +1789,7 @@ static int flip_tetrahedra(s_scplx *scplx, s_dstack *stack, s_ncell *ncell, int 
              * fan.  Unweighted keeps legacy behavior (on-edge vertices are
              * legitimate there and this trigger never pops). */
             if (scplx->weights) {
-                int z0 = (dtp_orient(scplx, pid, face_ids[0], face_ids[1], opp_face_vertex_id) == 0);
-                int z1 = (dtp_orient(scplx, pid, face_ids[1], face_ids[2], opp_face_vertex_id) == 0);
-                int z2 = (dtp_orient(scplx, pid, face_ids[2], face_ids[0], opp_face_vertex_id) == 0);
+                int z0 = zero[0], z1 = zero[1], z2 = zero[2];
                 if (z0 + z1 + z2 == 2) {
                     int r_vid = (z0 && z1) ? face_ids[1]
                               : (z1 && z2) ? face_ids[2] : face_ids[0];
@@ -1854,9 +1893,12 @@ static int flip_cascade(s_scplx *scplx, int point_id, s_dstack *stack, bool *ign
         int opp_cell_id = id_where_equal_int(current->vertex_id, 4, point_id);
         if (!current->opposite[opp_cell_id]) continue;
 
+        int o[2]; pair_orients(scplx, current, opp_cell_id, o);
+
         /* Zero-volume tets (point on a DT edge) have insphere=0 so NONSTRICT skips them.
-         * Force a flip to let the collinear-edge cascade complete. */
-        {
+         * Force a flip to let the collinear-edge cascade complete.  The point-in-face
+         * tests start with orient(face, point) = +-o[0], so o[0] != 0 means not on it. */
+        if (o[0] == 0) {
             bool on_boundary;
             if (scplx->exact_ids) {
                 int f_ids[3]; extract_ids_face(current, 2, &opp_cell_id, f_ids);
@@ -1867,12 +1909,12 @@ static int flip_cascade(s_scplx *scplx, int point_id, s_dstack *stack, bool *ign
                 on_boundary = (test_point_in_triangle_3D(face_pts, point, 0) == TEST_BOUNDARY);
             }
             if (on_boundary) {
-                if (flip_tetrahedra(scplx, stack, current, opp_cell_id, ignored) == -1) return -1;
+                if (flip_tetrahedra(scplx, stack, current, opp_cell_id, o, ignored) == -1) return -1;
                 continue;
             }
         }
-        if (!are_locally_delaunay(scplx, current, opp_cell_id, DELAUNAY_TEST_NONSTRICT)) {
-            if (flip_tetrahedra(scplx, stack, current, opp_cell_id, ignored) == -1) return -1;
+        if (!locally_delaunay_o(scplx, current, opp_cell_id, DELAUNAY_TEST_NONSTRICT, o)) {
+            if (flip_tetrahedra(scplx, stack, current, opp_cell_id, o, ignored) == -1) return -1;
         }
     }
     return 1;

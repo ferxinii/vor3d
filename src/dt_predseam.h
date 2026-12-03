@@ -79,20 +79,26 @@ static inline int dtp_dd(const s_scplx *s, int a, int b, int c, int d, int e, in
                        p[d].x,p[d].y,p[d].z, p[e].x,p[e].y,p[e].z, p[f].x,p[f].y,p[f].z);
 }
 
+/* dtp_insphere with o_abcd = dtp_orient(a,b,c,d) given by the caller (the
+ * exact path folds it in instead of recomputing it; the default path ignores it). */
+static inline int dtp_insphere_o(const s_scplx *s, int a, int b, int c, int d, int e, int o_abcd)
+{
+    if (s->exact_ids) {
+        /* test_insphere == sign(itest_orient3d(a,b,c,d)) * itest_insphere(a,b,c,d,e),
+         * and itest_orient3d == -o_abcd.  Use the SoS (never-0) perturbed insphere. */
+        int r = itest_perturbed_insphere(s->pred_reg, dtp_g(s,a), dtp_g(s,b), dtp_g(s,c),
+                                         dtp_g(s,d), dtp_g(s,e));
+        return (o_abcd > 0) ? -r : r;   /* o_abcd == 0 only on a flat tet (excluded upstream) */
+    }
+    const s_point *p = s->points.p;
+    return test_insphere((s_point[4]){ p[a], p[b], p[c], p[d] }, p[e]);
+}
+
 /* insphere of e vs circumsphere(a,b,c,d).  Args are scplx point indices.
  * -1 outside, +1 inside, 0 on (default path only; exact path never returns 0). */
 static inline int dtp_insphere(const s_scplx *s, int a, int b, int c, int d, int e)
 {
-    if (s->exact_ids) {
-        /* test_insphere == sign(itest_orient3d(a,b,c,d)) * itest_insphere(a,b,c,d,e).
-         * Use the SoS (never-0) perturbed insphere; fold in orientation sign. */
-        int ga=dtp_g(s,a), gb=dtp_g(s,b), gc=dtp_g(s,c), gd=dtp_g(s,d), ge=dtp_g(s,e);
-        int so = itest_orient3d(s->pred_reg, ga, gb, gc, gd);
-        int r  = itest_perturbed_insphere(s->pred_reg, ga, gb, gc, gd, ge);
-        return (so < 0) ? -r : r;   /* so == 0 only on a flat tet (excluded upstream) */
-    }
-    const s_point *p = s->points.p;
-    return test_insphere((s_point[4]){ p[a], p[b], p[c], p[d] }, p[e]);
+    return dtp_insphere_o(s, a, b, c, d, e, s->exact_ids ? dtp_orient(s, a, b, c, d) : 0);
 }
 
 /* Exact point-in-triangle (-1 OUT, 0 BND, +1 IN); ids are scplx-local. */
