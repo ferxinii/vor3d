@@ -24,13 +24,14 @@ domain volume to within 1.5e-14 (relative).
 - **Exact predicates, no tolerances.** Orientation, insphere, power and constrained-Delaunay
   tests use floating-point filters with an exact fallback (Bartels, Fisikopoulos and Weiser's
   filters; Attene's indirect predicates for points created during the constrained
-  tetrahedralization). Ties are broken by symbolic perturbation. There is no epsilon to tune;
+  tetrahedralization, with Shewchuk's adaptive insphere test where all five points are input
+  points). Ties are broken by symbolic perturbation. There is no epsilon to tune;
   `tol_dup` (merge nearly-duplicate points) defaults to exact duplicates only.
   Coordinates and volumes are ordinary `double`s: a point where three planes meet (seed
   bisectors, domain faces) is solved in floating point with a proven error bound, and exactly when
   that bound exceeds 1e-11 of its distance to the seed.
 - **The cells tile the domain.** `vd.vol_rel_err = 1 - (sum of cell volumes) / (domain volume)`
-  stays at rounding level: at most 2.2e-14 for up to 100,000 random seeds in each of the six
+  stays at rounding level: at most 2.4e-14 for up to 100,000 random seeds in each of the six
   gallery domains (see [Performance](#performance)), and no cell is ever lost.
 - **Degenerate input works.** Grid-aligned seeds are the classic failure case (every 5 seeds are
   cospherical, many cell faces lie exactly in the domain boundary). Below, 1696 seeds on an
@@ -76,8 +77,9 @@ picks the clip kernel by itself.
 
 - **Convex domains** take the fast path: each cell is clipped directly against the domain's
   faces, with no tetrahedralization. In the [benchmark](#performance), the convex sphere is
-  about 2x faster than the cross (non-convex, 108 boundary triangles), and 17-110x faster than
-  the torus, trefoil and hollow sphere (non-convex, 4k-10k boundary triangles).
+  1.3-1.5x faster than the cross (non-convex, 108 boundary triangles), and 2-19x faster than
+  the torus, trefoil and hollow sphere (non-convex, 4k-10k boundary triangles); the gap is
+  largest at 1k seeds.
 - **Non-convex domains** are tetrahedralized when the domain is built, also available on its own
   as `tetrahedralize_trimesh`, and cells are clipped against those tets. The construction is an
   exact constrained Delaunay tetrahedralization after Diazzi et al. 2023, whose Steiner points (on
@@ -156,25 +158,56 @@ every cell with its pieces, surface and neighbours, no orphan merging.
 
 | CPU time (s) | 1k | 3k | 10k | 30k | 100k |
 |---|---|---|---|---|---|
-| cube | 0.06 | 0.12 | 0.39 | 1.22 | 4.52 |
-| sphere | 0.12 | 0.29 | 0.81 | 2.11 | 6.60 |
-| torus | 7.17 | 12.08 | 23.54 | 47.66 | 112.48 |
-| cross | 0.21 | 0.53 | 1.55 | 4.16 | 13.32 |
-| trefoil | 7.89 | 15.73 | 35.84 | 76.48 | 181.65 |
-| hollow sphere | 12.97 | 20.37 | 36.67 | 68.64 | 150.56 |
+| cube | 0.05 | 0.12 | 0.39 | 1.36 | 5.13 |
+| sphere | 0.08 | 0.20 | 0.62 | 1.80 | 6.44 |
+| torus | 0.65 | 1.13 | 2.31 | 5.05 | 14.58 |
+| cross | 0.10 | 0.28 | 0.90 | 2.66 | 9.67 |
+| trefoil | 1.52 | 2.56 | 4.79 | 9.11 | 21.17 |
+| hollow sphere | 1.28 | 1.91 | 3.56 | 7.08 | 17.91 |
 
 | \|vol_rel_err\| | 1k | 3k | 10k | 30k | 100k |
 |---|---|---|---|---|---|
-| cube | 1e-16 | 4e-16 | 1e-15 | 2e-15 | 2e-14 |
-| sphere | 1e-15 | 2e-15 | 4e-15 | 2e-16 | 4e-15 |
-| torus | 1e-16 | 1e-15 | 4e-16 | 7e-15 | 2e-14 |
-| cross | 7e-16 | 4e-16 | 3e-16 | 5e-15 | 4e-15 |
-| trefoil | 2e-15 | 2e-15 | 5e-15 | 1e-15 | 1e-16 |
-| hollow sphere | 1e-14 | 1e-14 | 1e-14 | 2e-14 | 4e-15 |
+| cube | 1e-16 | 7e-16 | 1e-15 | 3e-15 | 2e-14 |
+| sphere | 1e-15 | 1e-15 | 4e-15 | 2e-16 | 5e-15 |
+| torus | 1e-15 | 6e-16 | 1e-15 | 6e-15 | 2e-14 |
+| cross | 4e-16 | 8e-16 | 1e-15 | 6e-15 | 3e-15 |
+| trefoil | 5e-15 | 5e-15 | 2e-15 | 5e-15 | 7e-15 |
+| hollow sphere | 2e-14 | 2e-14 | 1e-14 | 2e-14 | 9e-15 |
 
-Convex domains (cube, sphere) scale linearly. Non-convex domains bounded by a fine, curved mesh
-(torus, trefoil, hollow sphere) carry a fixed cost of several seconds already at 1k seeds, so
-they are much slower at small N; the flat-faced cross is close to the convex case.
+Convex domains (cube, sphere) and the flat-faced cross scale linearly. Non-convex domains bounded
+by a fine, curved mesh (torus, trefoil, hollow sphere) already take 0.6-1.5 s at 1k seeds and grow
+more slowly than N, so they are 8-19x slower than the sphere at 1k seeds and 2-3.3x at 100k.
+
+### Comparison with geogram and CGAL
+
+A local test on the author's Mac, not part of this repository: vor3d `dacc28e`, geogram `2a3f0f7`
+(its restricted Voronoi diagram, with TetGen 1.6.0 for the tetrahedralization) and CGAL 6.1.1, on
+one core of an Apple M2 Pro, CPU time, optimized builds. Both sides compute the same output for
+N = 1000 random seeds (cell volumes, convex pieces, closed cell surfaces with neighbours, the cell
+adjacency graph; geogram's side is assembled by harness code inside its timer), and the outputs
+agree to 7e-15 in cell volume (relative to the mean cell volume) with no neighbour
+mismatch. Reading and writing files is not timed.
+
+| seconds, N = 1000 | cube | sphere | torus | cross | trefoil | hollow sphere |
+|---|---|---|---|---|---|---|
+| vor3d, diagram | 0.04 | 0.08 | 0.64 | 0.11 | 1.51 | 1.29 |
+| geogram, diagram on vor3d's tets | 0.05 | 0.20 | 0.46 | 0.06 | 0.91 | 0.85 |
+| vor3d, domain + diagram | 0.04 | 0.09 | 0.91 | 0.13 | 2.07 | 2.14 |
+| geogram, TetGen + diagram | 0.04 | 0.19 | 0.48 | 0.06 | 0.79 | 1.03 |
+
+- **Diagram alone** (rows 1-2): geogram clips the tetrahedralization that vor3d built, computed
+  beforehand and untimed on both sides, so the clip is compared on the same tets. vor3d is 1.4-1.7x
+  slower on the non-convex domains and up to 2.4x faster on the convex ones, which it clips
+  against the faces instead of tets.
+- **End to end** (rows 3-4): each side also builds its own domain; geogram tetrahedralizes the
+  boundary with TetGen (no Steiner points on the boundary, interior Steiner points rounded to
+  `double`s). vor3d is 1.9-2.6x slower on the non-convex domains. Two parts: its domain build
+  (exact constrained tetrahedralization and exact inside test) is slower than TetGen, and its
+  tetrahedralization has 1.2-2x more tets than TetGen's (geogram's clip is 1.3-1.6x faster on
+  TetGen's tets than on vor3d's).
+- **Constrained tetrahedralization alone**: vor3d takes 1.4-3.9x the time of CGAL's
+  `make_conforming_constrained_Delaunay_triangulation_3` and 1.3-2.5x the time of TetGen. On one
+  further test mesh (1066 vertices) TetGen crashed; vor3d and CGAL built it.
 
 ## Build
 
@@ -294,6 +327,8 @@ result that the matching `*_is_valid` function rejects.
 - H. Ledoux. Computing the 3D Voronoi diagram robustly: an easy explanation. *ISVD 2007*.
 - L. Diazzi, D. Panozzo, A. Vaxman, M. Attene. Constrained Delaunay tetrahedrization: a robust
   and practical approach. *ACM Trans. Graph.* 42(6), 2023.
+- J. R. Shewchuk. Adaptive precision floating-point arithmetic and fast robust geometric
+  predicates. *Discrete Comput. Geom.* 18, 1997.
 - M. Attene. Indirect predicates for geometric constructions. *Computer-Aided Design* 126, 2020.
 - T. Bartels, V. Fisikopoulos, M. Weiser. Fast floating-point filters for robust predicates.
   *BIT Numerical Mathematics* 63, 2023.
@@ -308,4 +343,5 @@ result that the matching `*_is_valid` function rejects.
 
 MIT, see [LICENSE.txt](LICENSE.txt). Vendored code under `external/geometry/external/` keeps its
 own license: the robust predicates (Bartels et al.) are under the Boost Software License 1.0,
-and Attene's indirect predicates are under the LGPL v3 (or later).
+Attene's indirect predicates are under the LGPL v3 (or later), and Shewchuk's predicates are in the
+public domain.

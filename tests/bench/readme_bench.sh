@@ -19,6 +19,7 @@ cc -O3 -flto=thin -o build-bench/readme_bench tests/bench/readme_bench.c \
     $G/robust_predicates/libpredicates_basic.a \
     $G/robust_predicates/libpredicates_lp.a \
     $G/robust_predicates/libpredicates_power.a \
+    $G/predicates_shewchuck/libpredicates_shewchuck.a \
     -lm -lc++
 
 ./build-bench/readme_bench "${1:-docs/img}" "${2:-100000}"
