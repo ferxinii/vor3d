@@ -5,6 +5,8 @@
  * maps the facet to a planar picture P_e, and the sign of orient3d(e, a, b, c) is
  * an exact orientation test in P_e. Every step runs in P_e with that test only:
  *   1. the loops must be simple and meet only at shared vertices (all edge pairs);
+ *      one loop is first tried as a strictly convex polygon, a linear check (see
+ *      convex_loop); then 3. and 4. skip the tests a convex polygon passes;
  *   2. bridges (vertex pairs that see each other) join the loops into one polygon
  *      whose region is a disk;
  *   3. ear clipping (an ear exists: the dual of a triangulation of a disk is a
@@ -31,6 +33,7 @@ typedef struct {
     const s_point *V;
     s_point e, q1, q2;
     int sig;               /* sig * orient3d(e, a, b, c) > 0: a, b, c turn towards the region */
+    int convex;            /* one loop, strictly convex in P_e */
 } s_view;
 
 static int view_orient(const s_view *W, s_point a, s_point b, s_point c)
@@ -115,6 +118,34 @@ static int loops_simple(const s_view *W, const s_loops *L)
     return 1;
 }
 
+/* One loop strictly convex in P_e: one local maximum of view_cmp along the loop
+ * and every turn strictly towards the region (the side fixed at that maximum).
+ * view_cmp compares two linear functionals of P_e lexicographically, so its local
+ * maxima along a closed polygon count the turning number; a polygon with turning
+ * number 1 and every turn strictly convex is simple and convex. The maximum is the
+ * global one, so sig is the one of the general check, which accepts every convex
+ * loop: the view and sig do not depend on this shortcut. Sets sig and convex. */
+static int convex_loop(s_view *W, const s_loops *L)
+{
+    const int *v = L->v;
+    int n = L->off[1], ext = -1, nmax = 0;
+    int up_prev = view_cmp(W, v[0], v[n-1]) > 0;
+    for (int i = 0; i < n; i++) {     /* a tie (coincident points in P_e) makes a zero turn below */
+        int up = view_cmp(W, v[(i+1) % n], v[i]) > 0;
+        if (up_prev && !up) { ext = i; nmax++; }
+        up_prev = up;
+    }
+    if (nmax != 1) return 0;
+    W->sig = 1;
+    int sig = P(W, v[(ext + n - 1) % n], v[ext], v[(ext + 1) % n]);
+    if (!sig) return 0;
+    W->sig = sig;
+    for (int i = 0; i < n; i++)
+        if (i != ext && P(W, v[(i + n - 1) % n], v[i], v[(i + 1) % n]) <= 0) return 0;
+    W->convex = 1;
+    return 1;
+}
+
 /* Accepts the view: hemisphere condition, the extreme vertex fixes sig, loops simple. */
 static int view_accept(s_view *W, const s_loops *L, const int *ord, int n)
 {
@@ -126,6 +157,7 @@ static int view_accept(s_view *W, const s_loops *L, const int *ord, int n)
         if (!s || (s0 && s != s0)) return 0;
         s0 = s;
     }
+    if (L->nl == 1 && convex_loop(W, L)) return 1;
     W->sig = 1;
     int ext = ord[0];
     for (int i = 1; i < n; i++) if (view_cmp(W, ord[i], ext) > 0) ext = ord[i];
@@ -200,44 +232,50 @@ static int join_loops(const s_view *W, s_loops *L, int *tmp)
     return 1;
 }
 
+/* poly[j] is an ear of poly[0..n): a strictly convex turn whose triangle holds no
+ * other vertex, and no edge at another use of its corners (rep) points into it. */
+static int is_ear(const s_view *W, const int *poly, int n, int j, int rep)
+{
+    int jp = (j + n - 1) % n, jn = (j + 1) % n;
+    int a = poly[jp], b = poly[j], c = poly[jn];
+    if (P(W, a, b, c) <= 0) return 0;
+    for (int m = 0; m < n; m++) {
+        int p = poly[m];
+        if (p == a || p == b || p == c) continue;
+        if (P(W, a, b, p) >= 0 && P(W, b, c, p) >= 0 && P(W, c, a, p) >= 0) return 0;
+    }
+    for (int m = 0; m < n && rep; m++) {
+        int x = poly[m];
+        if (m == jp || m == j || m == jn || (x != a && x != b && x != c)) continue;
+        int w[2] = { poly[(m + n - 1) % n], poly[(m + 1) % n] };
+        for (int q = 0; q < 2; q++) {
+            if (x == a && P(W, a, b, w[q]) > 0 && P(W, c, a, w[q]) > 0) return 0;
+            if (x == b && P(W, b, c, w[q]) > 0 && P(W, a, b, w[q]) > 0) return 0;
+            if (x == c && P(W, c, a, w[q]) > 0 && P(W, b, c, w[q]) > 0) return 0;
+        }
+    }
+    return 1;
+}
+
 /* Ear clipping of the polygon poly[0..n) (region on the left). cnt: uses of each
- * vertex in poly (several after bridges or at touching loops). 0: no ear. */
+ * vertex in poly (several after bridges or at touching loops). 0: no ear. On a
+ * strictly convex polygon every vertex is an ear, so the first one is taken
+ * untested (the same triangles). */
 static int clip_ears(const s_view *W, int *poly, int n, int *cnt, int *tri)
 {
     int rep = 0, nt = 0, i0 = 0;
     for (int i = 0; i < n; i++) if (cnt[poly[i]] > 1) rep = 1;
     while (n > 3) {
-        int found = 0;
-        for (int k = 0; k < n && !found; k++) {
-            int j = (i0 + k) % n, jp = (j + n - 1) % n, jn = (j + 1) % n;
-            int a = poly[jp], b = poly[j], c = poly[jn];
-            if (P(W, a, b, c) <= 0) continue;
-            int ok = 1;
-            for (int m = 0; m < n && ok; m++) {
-                int p = poly[m];
-                if (p == a || p == b || p == c) continue;
-                if (P(W, a, b, p) >= 0 && P(W, b, c, p) >= 0 && P(W, c, a, p) >= 0) ok = 0;
-            }
-            /* an edge at another use of a, b or c must not point into the triangle */
-            for (int m = 0; m < n && ok && rep; m++) {
-                int x = poly[m];
-                if (m == jp || m == j || m == jn || (x != a && x != b && x != c)) continue;
-                int w[2] = { poly[(m + n - 1) % n], poly[(m + 1) % n] };
-                for (int q = 0; q < 2; q++) {
-                    if (x == a && P(W, a, b, w[q]) > 0 && P(W, c, a, w[q]) > 0) ok = 0;
-                    if (x == b && P(W, b, c, w[q]) > 0 && P(W, a, b, w[q]) > 0) ok = 0;
-                    if (x == c && P(W, c, a, w[q]) > 0 && P(W, b, c, w[q]) > 0) ok = 0;
-                }
-            }
-            if (!ok) continue;
-            tri[3*nt] = a; tri[3*nt+1] = b; tri[3*nt+2] = c; nt++;
-            cnt[b]--;
-            memmove(poly + j, poly + j + 1, sizeof(int) * (size_t)(n - j - 1));
-            i0 = (j + n - 2) % (n - 1);
-            n--;
-            found = 1;
-        }
-        if (!found) return 0;
+        int j = -1;
+        for (int k = 0; k < n && j < 0; k++)
+            if (W->convex || is_ear(W, poly, n, (i0 + k) % n, rep)) j = (i0 + k) % n;
+        if (j < 0) return 0;
+        int a = poly[(j + n - 1) % n], b = poly[j], c = poly[(j + 1) % n];
+        tri[3*nt] = a; tri[3*nt+1] = b; tri[3*nt+2] = c; nt++;
+        cnt[b]--;
+        memmove(poly + j, poly + j + 1, sizeof(int) * (size_t)(n - j - 1));
+        i0 = (j + n - 2) % (n - 1);
+        n--;
     }
     if (P(W, poly[0], poly[1], poly[2]) <= 0) return 0;
     tri[3*nt] = poly[0]; tri[3*nt+1] = poly[1]; tri[3*nt+2] = poly[2];
@@ -285,24 +323,27 @@ static void edge_del(s_edges *H, int a, int b)
     H->key[s] = EDGE_EMPTY;
 }
 
-/* d strictly inside the sphere through a, b, c, e. */
+/* d strictly inside the sphere through a, b, c, e. The triangle a, b, c turns
+ * strictly in P_e (ears are strict, flips keep strictly convex quads), so a, b, c,
+ * e are never coplanar. */
 static int in_sphere(const s_view *W, int a, int b, int c, int d)
 {
     s_point A = W->V[a], B = W->V[b], C = W->V[c], D = W->V[d], e = W->e;
-    if (!orient3d(A.x,A.y,A.z, B.x,B.y,B.z, C.x,C.y,C.z, e.x,e.y,e.z)) return 0;
     return powertest_n3_k4_unweighted(A.x,A.y,A.z, B.x,B.y,B.z, C.x,C.y,C.z, e.x,e.y,e.z,
                                       D.x,D.y,D.z) < 0;
 }
 
-typedef struct { int *ab; size_t n, cap, head; } s_queue;
+/* Edge queue: starts in the caller's scratch, moves to the heap when full. */
+typedef struct { int *ab; size_t n, cap, head; int heap; } s_queue;
 
 static int queue_push(s_queue *Q, int a, int b)
 {
     if (Q->n == Q->cap) {
-        size_t cap = Q->cap ? 2 * Q->cap : 64;
-        int *ab = (int *)realloc(Q->ab, sizeof(int) * 2 * cap);
+        size_t cap = 2 * Q->cap;
+        int *ab = (int *)(Q->heap ? realloc(Q->ab, sizeof(int) * 2 * cap) : malloc(sizeof(int) * 2 * cap));
         if (!ab) return 0;
-        Q->ab = ab; Q->cap = cap;
+        if (!Q->heap) memcpy(ab, Q->ab, sizeof(int) * 2 * Q->n);
+        Q->ab = ab; Q->cap = cap; Q->heap = 1;
     }
     Q->ab[2*Q->n] = a; Q->ab[2*Q->n+1] = b; Q->n++;
     return 1;
@@ -314,17 +355,32 @@ static int cmp_u64(const void *x, const void *y)
     return (a > b) - (a < b);
 }
 
-/* Lawson flips of the nt triangles in tri; first pass over the interior edges in
- * rank order. Returns the number of flips, -1 no memory, -2 bound exceeded. */
-static long lawson(const s_view *W, int *tri, int nt, const int *rank, const int *ord, long bound)
+/* Scratch of lawson for nt triangles: edge table keys, first-pass edges (8-byte
+ * entries), then table values and the initial queue (ints). */
+static size_t lawson_table_cap(int nt)
 {
     size_t cap = 1;
-    while (cap < (size_t)(6 * nt)) cap <<= 1;
-    s_edges H = { malloc(sizeof(uint64_t) * cap), malloc(sizeof(int) * cap), cap - 1 };
-    uint64_t *first = malloc(sizeof(uint64_t) * (size_t)(3 * nt));
-    s_queue Q = { 0 };
-    long flips = -1;
-    if (!H.key || !H.val || !first) goto out;
+    while (cap < 6 * (size_t)nt) cap <<= 1;
+    return cap;
+}
+static size_t lawson_queue_cap(int nt) { return 4 * (size_t)nt + 16; }
+static size_t lawson_scratch_bytes(int nt)
+{
+    size_t cap = lawson_table_cap(nt);
+    return sizeof(uint64_t) * (cap + 3 * (size_t)nt) + sizeof(int) * (cap + 2 * lawson_queue_cap(nt));
+}
+
+/* Lawson flips of the nt triangles in tri; first pass over the interior edges in
+ * rank order. ws: lawson_scratch_bytes(nt), 8-byte aligned. Returns the number of
+ * flips, -1 no memory, -2 bound exceeded. On a strictly convex loop any four
+ * vertices are in strictly convex position, so the quad test is skipped. */
+static long lawson(const s_view *W, int *tri, int nt, const int *rank, const int *ord, long bound, void *ws)
+{
+    size_t cap = lawson_table_cap(nt);
+    uint64_t *first = (uint64_t *)ws + cap;
+    s_edges H = { (uint64_t *)ws, (int *)(first + 3 * (size_t)nt), cap - 1 };
+    s_queue Q = { H.val + cap, 0, lawson_queue_cap(nt), 0, 0 };
+    long flips = 0;
     for (size_t s = 0; s < cap; s++) H.key[s] = EDGE_EMPTY;
     for (int t = 0; t < nt; t++)
         for (int q = 0; q < 3; q++) edge_put(&H, tri[3*t+q], tri[3*t+(q+1)%3], t);
@@ -337,9 +393,8 @@ static long lawson(const s_view *W, int *tri, int nt, const int *rank, const int
         }
     qsort(first, (size_t)ne, sizeof(uint64_t), cmp_u64);
     for (int i = 0; i < ne; i++)
-        if (!queue_push(&Q, ord[first[i] >> 32], ord[first[i] & 0xffffffffu])) goto out;
+        if (!queue_push(&Q, ord[first[i] >> 32], ord[first[i] & 0xffffffffu])) { flips = -1; goto out; }
 
-    flips = 0;
     while (Q.head < Q.n) {
         int a = Q.ab[2*Q.head], b = Q.ab[2*Q.head+1];
         Q.head++;
@@ -351,8 +406,10 @@ static long lawson(const s_view *W, int *tri, int nt, const int *rank, const int
             if (tri[3*t2+q] != a && tri[3*t2+q] != b) d = tri[3*t2+q];
         }
         if (c == d) continue;
-        int oa = P(W, c, d, a), ob = P(W, c, d, b);
-        if (!oa || !ob || oa == ob) continue;        /* quad not strictly convex */
+        if (!W->convex) {
+            int oa = P(W, c, d, a), ob = P(W, c, d, b);
+            if (!oa || !ob || oa == ob) continue;    /* quad not strictly convex */
+        }
         if (!in_sphere(W, a, b, c, d)) continue;
         if (++flips > bound) { flips = -2; goto out; }
         /* (a,b,c), (b,a,d) -> (c,a,d), (c,d,b) */
@@ -365,7 +422,7 @@ static long lawson(const s_view *W, int *tri, int nt, const int *rank, const int
             !queue_push(&Q, d, b) || !queue_push(&Q, b, c)) { flips = -1; goto out; }
     }
 out:
-    free(H.key); free(H.val); free(first); free(Q.ab);
+    if (Q.heap) free(Q.ab);
     return flips;
 }
 
@@ -511,10 +568,19 @@ int facet_triangulate(const s_point *V, int nv, int nloop, const int *loff, cons
     for (int i = 0; i < m; i++) if (lv[i] < 0 || lv[i] >= nv) return FT_BADINPUT;
     if (nloop == 1 && m == 3) { memcpy(tri, lv, sizeof(int) * 3); return FT_OK; }
 
+    /* One scratch block, on the stack when small: the int arrays, then the rank
+     * keys, whose place the flips reuse (the keys are dead by then). */
     int cap = m + 2 * nloop;                         /* loop entries after all bridges */
-    int *buf = malloc(sizeof(int) * (size_t)(2 * cap + 3 * (nloop + 1) + 3 * nv));
-    s_rkey *rk = malloc(sizeof(s_rkey) * (size_t)m);
-    if (!buf || !rk) { free(buf); free(rk); return FT_NOMEM; }
+    size_t ibytes = sizeof(int) * (size_t)(2 * cap + 3 * (nloop + 1) + 3 * nv);
+    ibytes = (ibytes + 7) & ~(size_t)7;
+    size_t rbytes = sizeof(s_rkey) * (size_t)m, fbytes = lawson_scratch_bytes(FACET_TRI_NTRI(m, nloop));
+    size_t bytes = ibytes + (rbytes > fbytes ? rbytes : fbytes);
+    uint64_t stk[1024];
+    char *blk = bytes <= sizeof stk ? (char *)stk : malloc(bytes);
+    if (!blk) return FT_NOMEM;
+    int *buf = (int *)blk;
+    s_rkey *rk = (s_rkey *)(blk + ibytes);
+    void *flip_ws = blk + ibytes;
     int *wv = buf, *tmp = wv + cap, *off = tmp + cap, *tmpoff = off + nloop + 1;
     int *rank = tmpoff + 2 * (nloop + 1), *ord = rank + nv, *cnt = ord + nv;
 
@@ -527,7 +593,6 @@ int facet_triangulate(const s_point *V, int nv, int nloop, const int *loff, cons
     }
     qsort(rk, (size_t)n, sizeof(s_rkey), cmp_rkey);
     for (int i = 0; i < n; i++) { ord[i] = rk[i].id; rank[rk[i].id] = i; }
-    free(rk);
 
     memcpy(wv, lv, sizeof(int) * (size_t)m);
     memcpy(off, loff, sizeof(int) * (size_t)(nloop + 1));
@@ -549,14 +614,14 @@ int facet_triangulate(const s_point *V, int nv, int nloop, const int *loff, cons
     for (int i = 0; i < np; i++) cnt[L.v[i]]++;
     if (!clip_ears(&W, L.v, np, cnt, tri)) { status = FT_BUG; goto out; }
 
-    long flips = lawson(&W, tri, nt, rank, ord, (long)n * (n - 1) / 2);
+    long flips = lawson(&W, tri, nt, rank, ord, (long)n * (n - 1) / 2, flip_ws);
     if (flips == -1) { status = FT_NOMEM; goto out; }
     if (flips == -2) { status = FT_BUG; goto out; }
     if (nflip) *nflip = (int)flips;
     if (rev)
         for (int t = 0; t < nt; t++) { int x = tri[3*t+1]; tri[3*t+1] = tri[3*t+2]; tri[3*t+2] = x; }
 out:
-    free(buf);
+    if (blk != (char *)stk) free(blk);
     return status;
 }
 

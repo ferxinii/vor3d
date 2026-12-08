@@ -134,10 +134,14 @@ static int weld_vertices(const s_surf_acc *acc, const s_domain_regions *R, s_cel
         rank[old] = i;
         S->coords[i] = sv[w[i].first].p;
     }
-    for (size_t v = 0; v < Nsv; v++) {
-        wid[v] = rank[wid[v]];
-        if (vertex_is_corner(R, &sv[v])) S->corner[wid[v]] = true;
-    }
+    for (size_t v = 0; v < Nsv; v++) wid[v] = rank[wid[v]];
+    /* vertex_is_corner reads the key (one per welded vertex) and grows with nbis:
+     * the copy with the most bisectors decides for all copies */
+    int *most = rank;                                 /* rank is done */
+    for (int i = 0; i < Nv; i++) most[i] = -1;
+    for (size_t v = 0; v < Nsv; v++)
+        if (most[wid[v]] < 0 || sv[v].nbis > sv[most[wid[v]]].nbis) most[wid[v]] = (int)v;
+    for (int i = 0; i < Nv; i++) S->corner[i] = vertex_is_corner(R, &sv[most[i]]);
     S->Nv = Nv;
     free(w); free(rank);
     return 1;
@@ -203,19 +207,26 @@ static int cancel_shared_faces(const s_surf_acc *acc, const int *wid, s_cell_sur
     return 1;
 }
 
-/* Directed side a -> b of a triangle in facet group g -> 1 + 3 t + k (side k of t). */
-typedef struct { int32_t g, a, b; } s_dside;          /* 12 bytes, no padding */
+/* Directed sides a -> b of triangles in facet group g: open addressing, a slot
+ * holds 3 t + k (side k of t, read back through the triangle) or -1. */
+typedef struct { const s_surf_tri *t; const int *gid; int *slot; size_t mask; } s_sides;
 
-static size_t dside_hash(const void *k)
+static size_t side_hash(int g, int a, int b)
 {
-    const unsigned char *p = (const unsigned char *)k;
-    size_t h = 1469598103934665603ULL;
-    for (size_t i = 0; i < sizeof(s_dside); i++) { h ^= p[i]; h *= 1099511628211ULL; }
-    return h;
+    uint64_t h = (uint64_t)(uint32_t)g * 0x9E3779B97F4A7C15ULL ^ (uint64_t)(uint32_t)a * 0xC2B2AE3D27D4EB4FULL ^
+                 (uint64_t)(uint32_t)b * 0x165667B19E3779F9ULL;
+    return (size_t)(h >> 17);
 }
-static bool dside_equals(const void *a, const void *b)
+
+/* The slot of side (g, a, b): its entry, or the empty slot where it goes. */
+static int *side_find(const s_sides *D, int g, int a, int b)
 {
-    return memcmp(a, b, sizeof(s_dside)) == 0;
+    size_t s = side_hash(g, a, b) & D->mask;
+    for (; D->slot[s] >= 0; s = (s + 1) & D->mask) {
+        int o = D->slot[s], t = o / 3, k = o % 3;
+        if (D->gid[t] == g && D->t[t].v[k] == a && D->t[t].v[(k + 1) % 3] == b) break;
+    }
+    return &D->slot[s];
 }
 
 /* Facet group of a triangle: {kind, plane ids or region, nbr}. */
@@ -297,26 +308,25 @@ static int triangulate_facets(s_cell_surf *S, const s_domain_regions *R, int cel
 
     /* 2. Facets: triangles of a group joined across their twin sides (the reverse
      *    side in the same group; a boundary side has none). */
-    s_hash_table dh;                                  /* s_dside -> 1 + 3 t + k */
-    if (!hash_init(&dh, sizeof(s_dside), sizeof(int), 6 * (size_t)Nt + 1, 3 * (size_t)Nt,
-                   dside_hash, dside_equals, NULL)) goto done;
+    size_t cap = 1;                                   /* 3 Nt sides, load <= 1/2 */
+    while (cap < 6 * (size_t)Nt) cap <<= 1;
+    s_sides D = { S->t, X.gid, malloc(sizeof(int) * cap), cap - 1 };
+    if (!D.slot) goto done;
+    for (size_t s = 0; s < cap; s++) D.slot[s] = -1;
     for (int t = 0; t < Nt && !why; t++)
         for (int k = 0; k < 3; k++) {
-            s_dside key = { X.gid[t], S->t[t].v[k], S->t[t].v[(k + 1) % 3] };
-            int *slot = (int *)hash_get_or_create(&dh, &key);
-            if (!slot) { hash_free(&dh); goto done; }
-            if (*slot) { why = "two triangles of a facet overlap"; break; }
-            *slot = 1 + 3 * t + k;
+            int *slot = side_find(&D, X.gid[t], S->t[t].v[k], S->t[t].v[(k + 1) % 3]);
+            if (*slot >= 0) { why = "two triangles of a facet overlap"; break; }
+            *slot = 3 * t + k;
         }
     UF_initialize(Nt, X.parent, X.urank);
     for (int t = 0; t < Nt && !why; t++)
         for (int k = 0; k < 3; k++) {
-            s_dside key = { X.gid[t], S->t[t].v[(k + 1) % 3], S->t[t].v[k] };
-            const int *o = (const int *)hash_get(&dh, &key);
-            X.twin[3 * t + k] = o ? *o - 1 : -1;
-            if (o) UF_union(t, (*o - 1) / 3, X.parent, X.urank);
+            int o = *side_find(&D, X.gid[t], S->t[t].v[(k + 1) % 3], S->t[t].v[k]);
+            X.twin[3 * t + k] = o;
+            if (o >= 0) UF_union(t, o / 3, X.parent, X.urank);
         }
-    hash_free(&dh);
+    free(D.slot);
     if (why) goto done;
     int nfac = UF_count_sets_and_label(Nt, X.parent, X.fac);
     X.foff = calloc((size_t)nfac + 1, sizeof(int));
