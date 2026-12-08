@@ -182,34 +182,23 @@ more slowly than N, so they are 8-19x slower than the sphere at 1k seeds and 2-3
 
 ### Comparison with geogram and CGAL
 
-A local test on the author's Mac, not part of this repository: vor3d `dacc28e`, geogram `2a3f0f7`
+A local test on the author's Mac, not part of this repository: vor3d `b326030`, geogram `2a3f0f7`
 (its restricted Voronoi diagram, with TetGen 1.5 for the tetrahedralization) and CGAL 6.1.1, on
-one core of an Apple M2 Pro, CPU time, optimized builds. Both sides compute the same output for
-N = 1000 random seeds (cell volumes, convex pieces, closed cell surfaces with neighbours, the cell
-adjacency graph; geogram's side is assembled by harness code inside its timer), and the outputs
-agree to 7e-15 in cell volume (relative to the mean cell volume) with no neighbour
-mismatch. Reading and writing files is not timed.
+one core of an Apple M2 Pro, CPU time, optimized builds. Each side starts from the boundary mesh
+and computes the same output for N = 1000 random seeds (cell volumes, convex pieces, closed cell
+surfaces with neighbours, the cell adjacency graph; geogram's side is assembled by harness code
+inside its timer), and the outputs agree to 7e-15 in cell volume (relative to the mean cell
+volume) with no neighbour mismatch. Reading and writing files is not timed.
 
 | seconds, N = 1000 | cube | sphere | torus | cross | trefoil | hollow sphere |
 |---|---|---|---|---|---|---|
-| vor3d, diagram | 0.04 | 0.08 | 0.64 | 0.11 | 1.51 | 1.29 |
-| geogram, diagram on vor3d's tets | 0.05 | 0.20 | 0.46 | 0.06 | 0.91 | 0.85 |
-| vor3d, domain + diagram | 0.04 | 0.09 | 0.91 | 0.13 | 2.07 | 2.14 |
-| geogram, TetGen + diagram | 0.04 | 0.19 | 0.48 | 0.06 | 0.79 | 1.03 |
+| vor3d | 0.05 | 0.10 | 0.97 | 0.15 | 2.11 | 2.06 |
+| geogram (TetGen + diagram) | 0.04 | 0.19 | 0.48 | 0.06 | 0.78 | 1.02 |
 
-- **Diagram alone** (rows 1-2): geogram clips the tetrahedralization that vor3d built, computed
-  beforehand and untimed on both sides, so the clip is compared on the same tets. vor3d is 1.4-1.7x
-  slower on the non-convex domains and up to 2.4x faster on the convex ones, which it clips
-  against the faces instead of tets.
-- **End to end** (rows 3-4): each side also builds its own domain; geogram tetrahedralizes the
-  boundary with TetGen (no Steiner points on the boundary, interior Steiner points rounded to
-  `double`s). vor3d is 1.9-2.6x slower on the non-convex domains. Two parts: its domain build
-  (exact constrained tetrahedralization and exact inside test) is slower than TetGen, and its
-  tetrahedralization has 1.2-2x more tets than TetGen's (geogram's clip is 1.3-1.6x faster on
-  TetGen's tets than on vor3d's).
-- **Constrained tetrahedralization alone**: vor3d takes 1.4-3.9x the time of CGAL's
-  `make_conforming_constrained_Delaunay_triangulation_3` and 1.3-2.5x the time of TetGen. On one
-  further test mesh (1066 vertices) TetGen crashed; vor3d and CGAL built it.
+On the non-convex domains 20-45% of vor3d's time is the domain build, which is done once and can
+be reused for any number of diagrams. Its constrained tetrahedralization alone takes 1.4-3.6x the
+time of CGAL's `make_conforming_constrained_Delaunay_triangulation_3` and 1.3-2.5x the time of
+TetGen; on one further test mesh (1066 vertices) TetGen crashed, and vor3d and CGAL built it.
 
 ## Build
 
@@ -311,6 +300,12 @@ result that the matching `*_is_valid` function rejects.
 - **Some valid non-convex meshes fail.** Building the tetrahedralization can fail, mostly on very
   thin slabs and slots and on spiky shapes (too many Steiner points, or a face that cannot be
   recovered). It prints the reason to stderr and returns an empty result.
+- **Cell surfaces can fail on facets thinner than a `double`.** A cell facet can have corners
+  closer together than any two `double`s, for example when seeds lie on a symmetry plane of a
+  mesh whose vertices miss that plane by a rounding error (lattice seeds at z = +-h on
+  `example/meshes/torus.obj`, whose inner rim sits at z = 5e-17 because sin(pi) is not 0 in
+  `double`). Rounded, such a facet's boundary crosses itself; instead of returning it, the
+  diagram fails with a message. With `diagram_skip_cell_surfaces` the same diagram builds.
 - **Single-threaded.** A diagram is built on one thread, and concurrent calls from several
   threads are not supported yet.
 - **Misaligned `double` accesses in the vendored implicit predicates**
