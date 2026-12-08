@@ -81,7 +81,9 @@ bool vor3d_domain_contains(const s_vor3d_domain *d, s_point p);
  * to the domain; seeds outside it are kept (their cells may be empty).
  * opts: tol_dup, randd01/rctx, diagram_merge_stray_components.
  * out_kept_idx (nullable): slot of input seed i in vd, -1 if duplicate or
- * power-redundant. Zeroed on failure. */
+ * power-redundant. Zeroed on failure, which includes a cell facet thinner than
+ * double precision (e.g. seeds within ~1e-14 of a grid or of a mirror-symmetric
+ * set, in a rotated frame). */
 s_vdiagram vdiagram_from_seeds(const s_vor3d_opts *opts, const s_vor3d_domain *domain,
                                const s_points *seeds, const double *weights, int *out_kept_idx);
 

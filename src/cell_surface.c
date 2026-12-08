@@ -256,16 +256,6 @@ static int next_boundary_side(const s_cell_surf *S, const s_facet_scratch *X, in
     return -1;
 }
 
-static const char *ft_status_name(int st)
-{
-    switch (st) {
-    case FT_BADINPUT: return "bad loops";
-    case FT_NOVIEW:   return "its rounded boundary crosses itself in every view (a facet thinner than double precision)";
-    case FT_NOMEM:    return "out of memory";
-    default:          return "internal error of the facet triangulation";
-    }
-}
-
 /* Rebuild every facet from its corners and triangulate it into S->faces / S->fnbr.
  * 1 OK, 0 failure (printed unless out of memory). */
 static int triangulate_facets(s_cell_surf *S, const s_domain_regions *R, int cell_seed)
@@ -374,7 +364,7 @@ static int triangulate_facets(s_cell_surf *S, const s_domain_regions *R, int cel
         X.loff[nloop] = mm;
         int st = facet_triangulate(S->coords, S->Nv, nloop, X.loff, X.lv, X.tri, NULL);
         if (st == FT_NOMEM) goto done;
-        if (st != FT_OK) { why = ft_status_name(st); goto done; }
+        if (st != FT_OK) { why = facet_tri_status_name(st); goto done; }
         int nbr = S->t[X.ftri[X.foff[f]]].nbr;
         for (int i = 0; i < FACET_TRI_NTRI(mm, nloop); i++)
             if (!dynarray_push(&S->faces, &X.tri[3*i]) || !dynarray_push(&S->fnbr, &nbr)) goto done;

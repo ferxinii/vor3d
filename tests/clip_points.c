@@ -1,13 +1,13 @@
 /* Coordinates of the clip's vertices when the planes that meet there are nearly
  * parallel (vertices the exact tests keep must neither be dropped nor misplaced).
  *   mirror  seeds and their mirror images across the plane x = y, in domains with
- *           edges in that plane, rotated: edges nearly IN a bisector; weighted too.
- *           L-shape not rotated: its reentrant edge exactly in the bisectors.
- *           L-shape rotated: the bisectors miss the edge by ~1e-16, so cells get facets
- *           thinner than double precision, which have no valid surface: such a run
- *           may fail (loudly); a run that succeeds must be correct
+ *           edges in that plane; weighted too. Not rotated: the edges lie exactly in
+ *           the bisectors. Rotated: the bisectors miss the edges by ~1e-16, so cells
+ *           get facets thinner than double precision, which have no valid surface
  *   thin    3 seeds, two of them 1e-16..1e-11 apart: ill conditioned Voronoi lines
- *   lattice 6^3 rotated lattice in a cube: nearly flat Delaunay tets
+ *   lattice 6^3 lattice in a cube. Rotated: nearly flat Delaunay tets, and each
+ *           Voronoi edge of 4 cells splits into facets thinner than double precision
+ * A rotated mirror or lattice run may fail (loudly); a run that succeeds must be correct.
  * Domains: cube (convex route) and L-shape (non-convex route).
  * Each diagram (except as above) must exist and its cells must add up to the volume of the domain.
  *
@@ -21,9 +21,13 @@
 #define MAX_SEEDS 256
 #define VOL_TOL 1e-12
 
-enum { MIRROR_CUBE, MIRROR_L, MIRROR_L_ROT, THIN_CUBE, MIRROR_CUBE_W, LATTICE_CUBE, N_MODES };
-static const char *NAME[N_MODES] = { "mirror cube", "mirror L", "mirror L rotated", "thin cube",
-                                     "mirror cube weighted", "lattice cube" };
+enum { MIRROR_CUBE, MIRROR_CUBE_ROT, MIRROR_L, MIRROR_L_ROT, THIN_CUBE, MIRROR_CUBE_W,
+       MIRROR_CUBE_W_ROT, LATTICE_CUBE, LATTICE_CUBE_ROT, N_MODES };
+static const char *NAME[N_MODES] = { "mirror cube", "mirror cube rotated", "mirror L", "mirror L rotated",
+                                     "thin cube", "mirror cube weighted", "mirror cube weighted rot",
+                                     "lattice cube", "lattice cube rotated" };
+static const int ROTATED[N_MODES]  = { 0, 1, 0, 1, 1, 0, 1, 0, 1 };
+static const int MAY_FAIL[N_MODES] = { 0, 1, 0, 1, 0, 0, 1, 0, 1 };
 
 static unsigned long long rng;
 static double rnd(void)
@@ -81,7 +85,7 @@ static int make_seeds(int mode, int r, s_point P[MAX_SEEDS], double W[MAX_SEEDS]
         P[n++] = rot(x + .3, y + .05, z + .02);
         P[n] = P[n-1];
         P[n].x += d*(1 + rnd()); P[n].y -= d*rnd(); P[n].z += d*(2*rnd() - 1); n++;
-    } else if (mode == LATTICE_CUBE) {
+    } else if (mode == LATTICE_CUBE || mode == LATTICE_CUBE_ROT) {
         for (int i = 0; i < 216; i++)
             P[n++] = rot(.1 + .16*(i%6), .1 + .16*(i/6%6), .1 + .16*(i/36));
     } else {
@@ -100,7 +104,7 @@ int main(void)
 {
     static s_point P[MAX_SEEDS];
     static double W[MAX_SEEDS];
-    static const int runs[N_MODES] = { 20, 10, 10, 20, 10, 5 };
+    static const int runs[N_MODES] = { 20, 20, 10, 10, 20, 10, 10, 5, 5 };
     int n_fail = 0;
     for (int mode = 0; mode < N_MODES; mode++) {
         int bad = 0;
@@ -108,19 +112,19 @@ int main(void)
         for (int r = 0; r < runs[mode]; r++) {
             rng = 88172645463325252ull + 1000003ull * (unsigned)r;
             for (int k = 0; k < 20; k++) rnd();
-            for (int k = 0; k < 3; k++) ang[k] = mode == MIRROR_L ? 0 : 6*rnd();
+            for (int k = 0; k < 3; k++) ang[k] = ROTATED[mode] ? 6*rnd() : 0;
             s_points S = { make_seeds(mode, r, P, W), P };
             s_vor3d_domain D = mode == MIRROR_L || mode == MIRROR_L_ROT ? make_lshape() : make_cube();
             s_vdiagram vd = {0};
             if (vor3d_domain_is_valid(&D))
-                vd = vdiagram_from_seeds(NULL, &D, &S, mode == MIRROR_CUBE_W ? W : NULL, NULL);
+                vd = vdiagram_from_seeds(NULL, &D, &S, mode == MIRROR_CUBE_W || mode == MIRROR_CUBE_W_ROT ? W : NULL, NULL);
             if (!vdiagram_is_valid(&vd)) bad++;
             else worst = fmax(worst, fabs(vd.vol_rel_err));
             free_vdiagram(&vd);
             free_vor3d_domain(&D);
         }
-        int ok = (!bad || mode == MIRROR_L_ROT) && worst <= VOL_TOL;
-        printf("%-22s %2d runs: %d failed, max volume error %.1e  %s\n",
+        int ok = (!bad || MAY_FAIL[mode]) && worst <= VOL_TOL;
+        printf("%-24s %2d runs: %d failed, max volume error %.1e  %s\n",
                NAME[mode], runs[mode], bad, worst, ok ? "ok" : "FAIL");
         n_fail += !ok;
     }

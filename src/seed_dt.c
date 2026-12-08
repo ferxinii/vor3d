@@ -416,20 +416,24 @@ int canonical_edge_cluster(int cell_seed, int j1, int j2,
 }
 
 /* degen[v] = 1 iff real seed v is a vertex of a Delaunay cell with >= 5 cospherical
- * (weighted: orthospherical) vertices, i.e. of two face-adjacent DT tets whose
- * opposite vertex lies exactly on the other's sphere. Every member of such a
- * cluster is marked, and so is every member of a >= 4 cocircular set (that circle
- * lies on a >= 5-point sphere). Unmarked seeds have complete clusters in their own
- * neighbour list, so inc_key never walks for them. NULL on allocation failure. */
-uint8_t *seed_degenerate_flags(const s_scplx *dt, const s_points *seeds,
-                               const double *w, int N)
+ * (weighted: orthospherical) vertices, auxiliary points included, i.e. of two
+ * face-adjacent DT tets whose opposite vertex lies exactly on the other's sphere.
+ * Every real member of such a cell is marked. A >= 4 cocircular set lies in such a
+ * cell at each end of its Voronoi edge: a Voronoi vertex, or, for an unbounded edge
+ * (the set on the hull of the real seeds, or all seeds coplanar), a cell with
+ * auxiliary points. Unmarked seeds have complete clusters in their own neighbour
+ * list, so inc_key never walks for them. NULL on allocation failure. */
+uint8_t *seed_degenerate_flags(const s_scplx *dt, int N)
 {
     uint8_t *degen = calloc((size_t)(N > 0 ? N : 1), 1);
     if (!degen) return NULL;
+    int NP = dt->points.N;
+    const s_point *P = dt->points.p;
+    const double *w = dt->weights;
     for (const s_ncell *t = dt->head; t; t = t->next) {
         const int *v = t->vertex_id;
-        if (v[0] < 0 || v[0] >= N || v[1] < 0 || v[1] >= N ||
-            v[2] < 0 || v[2] >= N || v[3] < 0 || v[3] >= N) continue;
+        if (v[0] < 0 || v[0] >= NP || v[1] < 0 || v[1] >= NP ||
+            v[2] < 0 || v[2] >= NP || v[3] < 0 || v[3] >= NP) continue;
         for (int f = 0; f < 4; f++) {
             const s_ncell *o = t->opposite[f];
             if (!o || (uintptr_t)o < (uintptr_t)t) continue;     /* each pair once */
@@ -438,14 +442,16 @@ uint8_t *seed_degenerate_flags(const s_scplx *dt, const s_points *seeds,
                 int x = o->vertex_id[k];
                 if (x != v[0] && x != v[1] && x != v[2] && x != v[3]) { q = x; break; }
             }
-            if (q < 0 || q >= N) continue;
-            s_point sph[4] = { seeds->p[v[0]], seeds->p[v[1]], seeds->p[v[2]], seeds->p[v[3]] };
+            if (q < 0 || q >= NP) continue;
+            s_point sph[4] = { P[v[0]], P[v[1]], P[v[2]], P[v[3]] };
             int on;
             if (w) {
                 double ws[4] = { w[v[0]], w[v[1]], w[v[2]], w[v[3]] };
-                on = test_orthosphere(4, sph, ws, seeds->p[q], w[q]) == 0;
-            } else on = test_insphere(sph, seeds->p[q]) == 0;
-            if (on) { degen[v[0]] = degen[v[1]] = degen[v[2]] = degen[v[3]] = degen[q] = 1; }
+                on = test_orthosphere(4, sph, ws, P[q], w[q]) == 0;
+            } else on = test_insphere(sph, P[q]) == 0;
+            if (!on) continue;
+            for (int k = 0; k < 4; k++) if (v[k] < N) degen[v[k]] = 1;
+            if (q < N) degen[q] = 1;
         }
     }
     return degen;

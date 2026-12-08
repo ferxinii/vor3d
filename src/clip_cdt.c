@@ -1516,7 +1516,7 @@ int clip_cdt_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
     cb.adj = adj;
     if (!(cb.e2v = calloc((size_t)N, sizeof(int *)))) goto err;
     if (!(cb.memo.head = calloc((size_t)N, sizeof(int)))) goto err;
-    if (!(cb.degen = seed_degenerate_flags(seed_dt, real_seeds, seed_weights, N))) goto err;
+    if (!(cb.degen = seed_degenerate_flags(seed_dt, N))) goto err;
 
     /* Cell classification. A cell is BOUNDARY if it is unbounded (an unbounded
      * Voronoi edge -> apex == -1) or it can reach the domain surface; otherwise

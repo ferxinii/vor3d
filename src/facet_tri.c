@@ -559,3 +559,14 @@ out:
     free(buf);
     return status;
 }
+
+const char *facet_tri_status_name(int st)
+{
+    switch (st) {
+    case FT_OK:       return "ok";
+    case FT_BADINPUT: return "bad loops";
+    case FT_NOVIEW:   return "its rounded boundary crosses itself in every view (a facet thinner than double precision)";
+    case FT_NOMEM:    return "out of memory";
+    default:          return "internal error of the facet triangulation";
+    }
+}

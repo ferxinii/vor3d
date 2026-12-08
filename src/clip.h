@@ -106,9 +106,9 @@ int nearest_seed(s_scplx *seed_dt, const s_points *rs, const double *seed_weight
 int compute_vertex_owners(const s_points *qpts, const s_points *rs,
                           s_scplx *seed_dt, const s_cell_adjacency *adj,
                           int N, int **out_owner, char **out_tie);
-/* degen[v] = 1 iff seed v is in a >= 5-cospherical Delaunay cell; NULL on no memory. */
-uint8_t *seed_degenerate_flags(const s_scplx *dt, const s_points *seeds,
-                               const double *w, int N);
+/* degen[v] = 1 iff seed v is in a >= 5-cospherical Delaunay cell (auxiliary points
+ * included); NULL on no memory. */
+uint8_t *seed_degenerate_flags(const s_scplx *dt, int N);
 /* pow_s(X) - pow_t(X), float. */
 double power_diff(s_point X, s_point s, s_point t, double ws, double wt);
 /* Exact order of the crossings of bisectors s/tj and s/tk along segment AB. */

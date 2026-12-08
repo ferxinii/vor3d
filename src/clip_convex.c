@@ -8,6 +8,7 @@
 #include "predicates_lp_power.h"   /* raw power_lp2_* / power_lp3_* predicates */
 #include "predicates_basic.h"      /* orient3d */
 #include "piece_comb.h"            /* exact piece face lattice from incidence */
+#include "facet_tri.h"             /* exact facet triangulation */
 
 #include <stdlib.h>
 #include <string.h>
@@ -830,29 +831,116 @@ static int cvx_seed_edge(const s_convh *ch, const struct cvx_cplane *P,
     return 1;
 }
 
-/* Store an OK lattice as cell i's single piece + surface (nbr from the facet
- * planes: bisector partner, -1 = domain). 1 OK, 0 allocation error. */
-static int cvx_store_lattice(s_vcell *vc, int i, const s_pcomb *pc, const s_point *pts)
+/* Lattice of a stored cell, kept until every cell is built (its vertices, with
+ * keys, are in the cell's s_surf_acc): outward facet cycles of local vertex ids
+ * and the cell across each facet (bisector partner, -1 = domain). */
+struct cvx_lat {
+    int  nf;
+    int *foff, *fv, *fnbr;
+};
+
+static void cvx_lat_free(struct cvx_lat *L)
 {
-    s_convh h;
-    if (!pcomb_to_convh(pc, pts, &h)) return 0;
+    free(L->foff); free(L->fv); free(L->fnbr);
+    memset(L, 0, sizeof(*L));
+}
+
+/* Store an OK lattice of cell i: its volume, its vertices (acc) and facets (L);
+ * piece and surface come later (cvx_finish_cell). 1 OK, 0 allocation error. */
+static int cvx_store_lattice(s_vcell *vc, int i, const s_pcomb *pc, const s_point *pts,
+                             const s_vlabel *labs, s_surf_acc *acc, struct cvx_lat *L)
+{
     *vc = (s_vcell){0};
     vc->seed_id = i;
-    if (!(vc->pieces = malloc(sizeof(s_convh)))) { free_convhull(&h); return 0; }
-    vc->pieces[0] = h; vc->N_pieces = 1;
     vc->volume = pc->volume > 0.0 ? pc->volume : 0.0;
-    s_trimesh m = trimesh_from_arrays(h.points.p, h.points.N, h.faces, h.Nf);
-    if (!trimesh_is_valid(&m)) return 1;
-    int *nbr = malloc(sizeof(int) * (size_t)(m.Nf ? m.Nf : 1));
-    vc->surface = malloc(sizeof(s_vcell_surface));
-    if (!nbr || !vc->surface) { free(nbr); free(vc->surface); vc->surface = NULL; free_trimesh(&m); return 0; }
-    int t = 0;
-    for (int f = 0; f < pc->nf; f++)
-        for (int k = pc->foff[f+1] - pc->foff[f] - 2; k > 0; k--)   /* domain class in a bisector: -1 */
-            nbr[t++] = pc->fplane[f] >= 0 && pc->fcoinc[f] < 0 ? pc->fplane[f] : -1;
+    int nfv = pc->foff[pc->nf];
+    L->nf   = pc->nf;
+    L->foff = malloc(sizeof(int) * (size_t)(pc->nf + 1));
+    L->fv   = malloc(sizeof(int) * (size_t)(nfv ? nfv : 1));
+    L->fnbr = malloc(sizeof(int) * (size_t)(pc->nf ? pc->nf : 1));
+    if (!L->foff || !L->fv || !L->fnbr || !surf_acc_init(acc)) { cvx_lat_free(L); return 0; }
+    memcpy(L->foff, pc->foff, sizeof(int) * (size_t)(pc->nf + 1));
+    memcpy(L->fv, pc->fv, sizeof(int) * (size_t)nfv);
+    for (int f = 0; f < pc->nf; f++)                  /* domain class in a bisector: -1 */
+        L->fnbr[f] = pc->fplane[f] >= 0 && pc->fcoinc[f] < 0 ? pc->fplane[f] : -1;
+    for (int v = 0; v < pc->nv; v++) {
+        s_surf_vtx sv = { labs[pc->vrep[v]].key, pts[pc->vrep[v]], 0 };
+        if (!dynarray_push(&acc->vtx, &sv)) { cvx_lat_free(L); surf_acc_free(acc); return 0; }
+    }
+    return 1;
+}
+
+typedef struct { s_vkey key; int v; } s_cvx_kv;
+
+static int cvx_kv_cmp(const void *A, const void *B)
+{
+    return sv_vkey_cmp(((const s_cvx_kv *)A)->key, ((const s_cvx_kv *)B)->key);
+}
+
+/* Piece and surface of cell i from its stored lattice, after the coordinates are
+ * unified: vertices in key order and each facet triangulated exactly
+ * (facet_tri.c), so the two cells of a bisector facet get the same triangles.
+ * 1 OK, 0 failure (printed unless out of memory). */
+static int cvx_finish_cell(s_vcell *vc, int i, const s_surf_acc *acc, const struct cvx_lat *L)
+{
+    int nv = (int)acc->vtx.N;
+    if (nv == 0) return 1;
+    const s_surf_vtx *sv = (const s_surf_vtx *)acc->vtx.items;
+    int nt = L->foff[L->nf] - 2 * L->nf;
+    s_cvx_kv *kv = malloc(sizeof(s_cvx_kv) * (size_t)nv);
+    int *rk  = malloc(sizeof(int) * (size_t)nv);
+    int *lv  = malloc(sizeof(int) * (size_t)L->foff[L->nf]);
+    int *nbr = malloc(sizeof(int) * (size_t)(nt > 0 ? nt : 1));
+    s_convh h = { .points = { .N = nv, .p = malloc(sizeof(s_point) * (size_t)nv) }, .Nf = nt,
+                  .faces = malloc(sizeof(int) * 3 * (size_t)(nt > 0 ? nt : 1)),
+                  .fnormals = malloc(sizeof(s_point) * (size_t)(nt > 0 ? nt : 1)) };
+    s_trimesh m = { 0 };
+    int ok = 0;
+    if (!kv || !rk || !lv || !nbr || !h.points.p || !h.faces || !h.fnormals) goto out;
+    for (int v = 0; v < nv; v++) kv[v] = (s_cvx_kv){ sv[v].key, v };
+    qsort(kv, (size_t)nv, sizeof(s_cvx_kv), cvx_kv_cmp);
+    for (int r = 0; r < nv; r++) { rk[kv[r].v] = r; h.points.p[r] = sv[kv[r].v].p; }
+    for (int f = 0, t = 0; f < L->nf; f++) {
+        int o = L->foff[f], k = L->foff[f+1] - o;
+        for (int q = 0; q < k; q++) lv[q] = rk[L->fv[o+q]];
+        int st = facet_triangulate(h.points.p, nv, 1, (int[2]){ 0, k }, lv, h.faces + 3 * t, NULL);
+        if (st == FT_NOMEM) goto out;
+        if (st != FT_OK) {
+            if (L->fnbr[f] >= 0)
+                fprintf(stderr, "vdiagram_from_seeds: surface of cell %d: facet on bisector %d %d: %s; "
+                        "no diagram returned\n", i, i < L->fnbr[f] ? i : L->fnbr[f],
+                        i < L->fnbr[f] ? L->fnbr[f] : i, facet_tri_status_name(st));
+            else
+                fprintf(stderr, "vdiagram_from_seeds: surface of cell %d: facet on the domain boundary: %s; "
+                        "no diagram returned\n", i, facet_tri_status_name(st));
+            goto out;
+        }
+        for (int q = 0; q < k - 2; q++, t++) {
+            const int *F = h.faces + 3 * t;
+            s_point A = h.points.p[F[0]], B = h.points.p[F[1]], C = h.points.p[F[2]];
+            h.fnormals[t] = cross_prod(subtract_points(B, A), subtract_points(C, A));
+            nbr[t] = L->fnbr[f];
+        }
+    }
+    m = trimesh_from_arrays(h.points.p, nv, h.faces, nt);
+    if (!trimesh_is_valid(&m)) {        /* never return output known to be wrong */
+        fprintf(stderr, "vdiagram_from_seeds: surface of cell %d (convex domain) is not closed (or out "
+                "of memory); no diagram returned\n", i);
+        goto out;
+    }
+    if (!(vc->pieces = malloc(sizeof(s_convh))) || !(vc->surface = malloc(sizeof(s_vcell_surface)))) {
+        free(vc->pieces); vc->pieces = NULL;
+        goto out;
+    }
+    vc->pieces[0] = h; vc->N_pieces = 1;
     vc->surface[0] = (s_vcell_surface){ .mesh = m, .nbr = nbr };
     vc->N_surface = 1;
-    return 1;
+    h = (s_convh){0}; m = (s_trimesh){0}; nbr = NULL;
+    ok = 1;
+out:
+    free(kv); free(rk); free(lv); free(nbr);
+    free_convhull(&h); free_trimesh(&m);
+    return ok;
 }
 
 /* An unweighted seed in the closed convex domain owns a neighbourhood of itself:
@@ -871,13 +959,13 @@ static int cvx_empty_wrong(int i, const s_convh *hull, const struct cvx_cplane *
  * failed lattice: printed). */
 static int cvx_cell_lattice(s_vcell *vc, int i, const s_point *pts, const s_vlabel *labs, int n,
                             const s_pc_geom *G, const s_convh *hull, const struct cvx_cplane *P,
-                            int weighted)
+                            int weighted, s_surf_acc *acc, struct cvx_lat *L)
 {
     *vc = (s_vcell){ .seed_id = i };
     if (n == 0) return !cvx_empty_wrong(i, hull, P, G->s, weighted);
     s_pcomb pc;
     int st = pcomb_build(pts, labs, n, G, &pc);
-    int ok = st == PC_OK ? cvx_store_lattice(vc, i, &pc, pts) : st == PC_FLAT;
+    int ok = st == PC_OK ? cvx_store_lattice(vc, i, &pc, pts, labs, acc, L) : st == PC_FLAT;
     if (st == PC_FLAT && cvx_empty_wrong(i, hull, P, G->s, weighted)) { pcomb_free(&pc); return 0; }
     if (!ok && st != PC_NOMEM)
         fprintf(stderr, "vdiagram_from_seeds: exact cell %d (convex domain) failed (%s); no diagram "
@@ -982,12 +1070,14 @@ int clip_convex_domain(const s_convh *hull, s_point center, const s_points *real
     s_dynarray frecs  = dynarray_initialize(sizeof(struct cvx_frec), 128);
     struct cvx_cplane *cpl = NULL;                 /* certified face planes */
     s_dynarray fz = dynarray_initialize(sizeof(double[3]), 64);   /* seeding scratch */
-    if (!unbounded || !pts.items || !labs.items || !cpts.items || !clabs.items || !face_stamp ||
+    s_surf_acc *acc = calloc((size_t)(N > 0 ? N : 1), sizeof(s_surf_acc));        /* lattice vertices */
+    struct cvx_lat *lat = calloc((size_t)(N > 0 ? N : 1), sizeof(struct cvx_lat)); /* lattice facets */
+    if (!acc || !lat || !unbounded || !pts.items || !labs.items || !cpts.items || !clabs.items || !face_stamp ||
         !fqueue.items || !precs.items || !frecs.items || !fz.items ||
         !build_face_adjacency(hull, &fadj, &hull_edges, &n_hull_edges) ||
         !build_vertex_faces(hull, &vf_off, &vf_lst) ||
         !(cpl = cvx_cplanes_build(hull, center)) ||
-        !(degen = seed_degenerate_flags(seed_dt, real_seeds, seed_weights, N)))
+        !(degen = seed_degenerate_flags(seed_dt, N)))
         goto err;
     {
         int r = cvx_dom_build(hull, center, fadj, hull_edges, n_hull_edges, vf_off, vf_lst, &D);
@@ -1121,7 +1211,7 @@ int clip_convex_domain(const s_convh *hull, s_point center, const s_points *real
             Gint.s = s;
             if (!cvx_cell_lattice(&vcells[i], i, (const s_point *)pts.items,
                                   (const s_vlabel *)labs.items, (int)pts.N, &Gint,
-                                  hull, cpl, seed_weights != NULL)) goto err;
+                                  hull, cpl, seed_weights != NULL, &acc[i], &lat[i])) goto err;
             continue;
         }
 
@@ -1210,10 +1300,20 @@ int clip_convex_domain(const s_convh *hull, s_point center, const s_points *real
         Gbnd.s = s; Gbnd.dco = dco; Gbnd.ndco = ndco;
         if (!cvx_cell_lattice(&vcells[i], i, (const s_point *)cpts.items,
                               (const s_vlabel *)clabs.items, (int)cpts.N, &Gbnd,
-                              hull, cpl, seed_weights != NULL)) goto err;
+                              hull, cpl, seed_weights != NULL, &acc[i], &lat[i])) goto err;
+    }
+
+    /* pieces + surfaces: one double per vertex key in the whole diagram first */
+    if (!surf_acc_unify_coords(acc, N)) goto err;
+    for (int i = 0; i < N; i++) {
+        if (!cvx_finish_cell(&vcells[i], i, &acc[i], &lat[i])) goto err;
+        surf_acc_free(&acc[i]); cvx_lat_free(&lat[i]);
     }
     rc = 1;
 err:
+    if (acc) for (int i = 0; i < N; i++) surf_acc_free(&acc[i]);
+    if (lat) for (int i = 0; i < N; i++) cvx_lat_free(&lat[i]);
+    free(acc); free(lat);
     free(cpl); dynarray_free(&fz);
     cvx_dom_free(&D);
     free(degen); free(cstamp);

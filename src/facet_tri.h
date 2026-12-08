@@ -28,4 +28,7 @@ typedef enum {
 int facet_triangulate(const s_point *V, int nv, int nloop, const int *loff, const int *lv,
                       int *tri, int *nflip);
 
+/* Message for an e_ft_status (a phrase about the facet). */
+const char *facet_tri_status_name(int st);
+
 #endif
