@@ -880,8 +880,10 @@ static int cvx_kv_cmp(const void *A, const void *B)
 /* Piece and surface of cell i from its stored lattice, after the coordinates are
  * unified: vertices in key order and each facet triangulated exactly
  * (facet_tri.c), so the two cells of a bisector facet get the same triangles.
+ * The surface is checked closed even when it is not kept (it is the piece's).
  * 1 OK, 0 failure (printed unless out of memory). */
-static int cvx_finish_cell(s_vcell *vc, int i, const s_surf_acc *acc, const struct cvx_lat *L)
+static int cvx_finish_cell(s_vcell *vc, int i, const s_surf_acc *acc, const struct cvx_lat *L,
+                           bool keep_surface)
 {
     int nv = (int)acc->vtx.N;
     if (nv == 0) return 1;
@@ -928,14 +930,18 @@ static int cvx_finish_cell(s_vcell *vc, int i, const s_surf_acc *acc, const stru
                 "of memory); no diagram returned\n", i);
         goto out;
     }
-    if (!(vc->pieces = malloc(sizeof(s_convh))) || !(vc->surface = malloc(sizeof(s_vcell_surface)))) {
+    if (!(vc->pieces = malloc(sizeof(s_convh))) ||
+        (keep_surface && !(vc->surface = malloc(sizeof(s_vcell_surface))))) {
         free(vc->pieces); vc->pieces = NULL;
         goto out;
     }
     vc->pieces[0] = h; vc->N_pieces = 1;
-    vc->surface[0] = (s_vcell_surface){ .mesh = m, .nbr = nbr };
-    vc->N_surface = 1;
-    h = (s_convh){0}; m = (s_trimesh){0}; nbr = NULL;
+    h = (s_convh){0};
+    if (keep_surface) {
+        vc->surface[0] = (s_vcell_surface){ .mesh = m, .nbr = nbr };
+        vc->N_surface = 1;
+        m = (s_trimesh){0}; nbr = NULL;
+    }
     ok = 1;
 out:
     free(kv); free(rk); free(lv); free(nbr);
@@ -1040,7 +1046,7 @@ static int cvx_find_vertex(const struct cvx_dom *D, const int *cls, int nc)
  * and from the faces its Voronoi edges cross. Returns 1 on success, 0 on failure
  * (allocation, degenerate domain, or a failed lattice: printed). */
 int clip_convex_domain(const s_convh *hull, s_point center, const s_points *real_seeds,
-                       s_scplx *seed_dt, const s_cell_adjacency *adj,
+                       s_scplx *seed_dt, const s_cell_adjacency *adj, bool skip_surfaces,
                        s_vcell *vcells)
 {
     int N = real_seeds->N;
@@ -1306,7 +1312,7 @@ int clip_convex_domain(const s_convh *hull, s_point center, const s_points *real
     /* pieces + surfaces: one double per vertex key in the whole diagram first */
     if (!surf_acc_unify_coords(acc, N)) goto err;
     for (int i = 0; i < N; i++) {
-        if (!cvx_finish_cell(&vcells[i], i, &acc[i], &lat[i])) goto err;
+        if (!cvx_finish_cell(&vcells[i], i, &acc[i], &lat[i], !skip_surfaces)) goto err;
         surf_acc_free(&acc[i]); cvx_lat_free(&lat[i]);
     }
     rc = 1;

@@ -346,6 +346,7 @@ s_vdiagram vdiagram_from_seeds(const s_vor3d_opts *opts, const s_vor3d_domain *d
 {
     const double TOL = opts ? opts->tol_dup : 0.0;
     bool merge_strays = opts && opts->diagram_merge_stray_components;
+    const bool skip_surfaces = opts && opts->diagram_skip_cell_surfaces;
     const int n_in = (seeds && seeds->N > 0) ? seeds->N : 0;
     if (out_kept_idx) for (int i = 0; i < n_in; i++) out_kept_idx[i] = -1;
     if (n_in == 0 || !domain || !vor3d_domain_is_valid(domain))
@@ -379,12 +380,13 @@ s_vdiagram vdiagram_from_seeds(const s_vor3d_opts *opts, const s_vor3d_domain *d
     vcells = calloc((size_t)N, sizeof(s_vcell));
     if (!vcells) goto fail;
     if (convex) {
-        if (!clip_convex_domain(&domain->convh, point_average(&domain->convh.points), &real_seeds, &seed_dt, &adj, vcells)) {
+        if (!clip_convex_domain(&domain->convh, point_average(&domain->convh.points), &real_seeds, &seed_dt, &adj,
+                                skip_surfaces, vcells)) {
             for (int i = 0; i < N; i++) free_vcell(&vcells[i]);
             goto fail;
         }
     } else if (!clip_cdt_domain(domain, &real_seeds, &seed_dt, &adj,
-                                merge_strays, vcells, &moved_off, &moved)) {
+                                merge_strays, skip_surfaces, vcells, &moved_off, &moved)) {
         goto fail;
     }
 

@@ -10,7 +10,11 @@
 
 /* ---- Cells and diagram ---- */
 
-/* One connected component of a cell's boundary. */
+/* One connected component of a cell's boundary. Vertices: the cell's corners
+ * (plus input vertices on a straight crease of the domain), no Steiner points;
+ * each planar facet triangulated exactly without new vertices. A vertex shared
+ * by cells is the same double in all of them, and both cells of a facet get the
+ * same triangles. */
 typedef struct vcell_surface {
     s_trimesh  mesh;   /* closed, outward-oriented */
     int       *nbr;    /* per triangle: cell across it (index in vd.seeds), -1 = domain
@@ -79,11 +83,13 @@ bool vor3d_domain_contains(const s_vor3d_domain *d, s_point p);
 
 /* Voronoi (weights NULL) or power diagram of exactly the given seeds, clipped
  * to the domain; seeds outside it are kept (their cells may be empty).
- * opts: tol_dup, randd01/rctx, diagram_merge_stray_components.
+ * opts: tol_dup, randd01/rctx, diagram_merge_stray_components,
+ * diagram_skip_cell_surfaces.
  * out_kept_idx (nullable): slot of input seed i in vd, -1 if duplicate or
  * power-redundant. Zeroed on failure, which includes a cell facet thinner than
  * double precision (e.g. seeds within ~1e-14 of a grid or of a mirror-symmetric
- * set, in a rotated frame). */
+ * set, in a rotated frame); non-convex domain: only while building the cell
+ * surfaces (diagram_skip_cell_surfaces avoids it). */
 s_vdiagram vdiagram_from_seeds(const s_vor3d_opts *opts, const s_vor3d_domain *domain,
                                const s_points *seeds, const double *weights, int *out_kept_idx);
 

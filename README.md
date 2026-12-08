@@ -111,6 +111,8 @@ Each cell (`s_vcell` in `include/vor3d.h`) comes with its volume, convex pieces 
 and its closed boundary surface, where every triangle records the cell on the other side (`-1` on
 the domain boundary). All of it is read from the cell's exact face lattice, so adjacency is
 symmetric and consistent between neighbours. The diagram also has the cell adjacency graph.
+Set `diagram_skip_cell_surfaces` in `s_vor3d_opts` if you only need volumes, pieces and adjacency
+(non-convex domains: ~20-30% faster).
 
 ### Medial axis
 

@@ -138,14 +138,15 @@ int surf_acc_unify_coords(s_surf_acc *acc, int N);
 int build_cell_surface(const s_surf_acc *acc, const s_domain_regions *R, int cell_seed,
                        s_vcell_surface **out_meshes, int *out_n);
 
-/* Clip routes: fill vcells[0..N-1]; 1 OK, 0 failure. */
+/* Clip routes: fill vcells[0..N-1]; 1 OK, 0 failure. skip_surfaces: no cell
+ * gets a surface (N_surface = 0). */
 int clip_convex_domain(const s_convh *hull, s_point center, const s_points *real_seeds,
-                       s_scplx *seed_dt, const s_cell_adjacency *adj,
+                       s_scplx *seed_dt, const s_cell_adjacency *adj, bool skip_surfaces,
                        s_vcell *vcells);
 /* merge_strays: *out_moved_off / *out_moved get the merged tets (both NULL if none). */
 int clip_cdt_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
                     s_scplx *seed_dt, const s_cell_adjacency *adj,
-                    bool merge_strays,
+                    bool merge_strays, bool skip_surfaces,
                     s_vcell *vcells, int **out_moved_off, s_moved_tet **out_moved);
 
 #endif
