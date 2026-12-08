@@ -156,7 +156,7 @@ int main(int argc, char **argv)
 
     s_trimesh box = split_box();
     int *se = NULL;
-    s_scplx cdt = cdt_tetrahedralize_with_steiner_edges(&box, 0.0, false, &se);
+    s_scplx cdt = cdt_tetrahedralize_with_steiner_edges(&box, 0.0, false, false, &se);
     s_domain_regions *R = cdt.head ? domain_regions_build(&box, &cdt, se) : NULL;
     n_fail += !trimesh_is_valid(&box) || !cdt.head || check("split box", &box, &cdt, R, 6, 20);
     domain_regions_free(R);

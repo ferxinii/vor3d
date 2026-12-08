@@ -3317,20 +3317,264 @@ static int repair_wrong_tets(s_scplx *dt, s_hash_table *constrained, s_cdt_scrat
 }
 
 /* -----------------------------------------------------------------------
+ * Removal of segment Steiner points by edge collapse
+ * ----------------------------------------------------------------------- */
+
+/* Most Steiner points on the mesh edges are not needed once the interior is
+ * tetrahedralized. A Steiner point s is collapsed onto a neighbour a on the same
+ * mesh edge: the tets holding both are deleted, the others get a in place of s.
+ * A collapse is done only if
+ *   1. the link condition holds: every simplex in both Lk(s) and Lk(a) is in
+ *      Lk(sa), the boundary being closed by a virtual vertex OMEGA, and
+ *   2. every tet that keeps s keeps its orientation, nonzero, with a in its place.
+ * The tets then still fill the interior, but they are no longer Delaunay. */
+typedef struct {
+    s_scplx       *dt;
+    s_cdt_scratch *sc;
+    s_dynarray     star_s, star_a;  /* s_ncell* -- the tets around s and a */
+    s_dynarray     ls, la, lsa;     /* int[3] -- Lk(s), Lk(a), Lk(sa) */
+} s_collapse;
+
+/* Below every vertex id. A link simplex is a sorted int[3], unused slots INT_MAX. */
+enum { OMEGA = -1 };
+
+static int link_key_cmp(const void *a, const void *b)
+{
+    const int *x = a, *y = b;
+    for (int k = 0; k < 3; k++) if (x[k] != y[k]) return (x[k] > y[k]) - (x[k] < y[k]);
+    return 0;
+}
+
+/* Push the simplex {x, y, z} and all its faces; z (or y and z) INT_MAX for an
+ * edge (a vertex). Returns 1, 0 out of memory. */
+static int push_closure(s_dynarray *link, int x, int y, int z)
+{
+    int v[3] = { x, y, z };
+    sort3(&v[0], &v[1], &v[2]);
+    for (int subset = 1; subset < 8; subset++) {
+        int key[3] = { INT_MAX, INT_MAX, INT_MAX }, n = 0;
+        for (int k = 0; k < 3; k++) if (subset >> k & 1) key[n++] = v[k];
+        if (key[n - 1] != INT_MAX && !dynarray_push(link, key)) return 0;
+    }
+    return 1;
+}
+
+static void sort_unique(s_dynarray *link)
+{
+    if (link->N == 0) return;
+    int (*k)[3] = link->items;
+    qsort(k, link->N, sizeof k[0], link_key_cmp);
+    size_t n = 1;
+    for (size_t i = 1; i < link->N; i++)
+        if (link_key_cmp(k[i], k[n - 1]) != 0) memcpy(k[n++], k[i], sizeof k[0]);
+    link->N = n;
+}
+
+/* The tets around v, into out. Returns 1, 0 out of memory. */
+static int star_into(s_collapse *C, int v, s_dynarray *out)
+{
+    if (vertex_star(C->dt, v, -1, C->sc) < 0) return 0;
+    dynarray_clear(out);
+    for (unsigned i = 0; i < C->sc->ring.N; i++)
+        if (!dynarray_push(out, dynarray_get_ptr(&C->sc->ring, i))) return 0;
+    return 1;
+}
+
+/* Lk(v): the face opposite v in each tet of its star and, for each boundary face
+ * through v, OMEGA with the edge opposite v. Returns 1, 0 out of memory. */
+static int link_of_vertex(const s_dynarray *star, int v, s_dynarray *link)
+{
+    dynarray_clear(link);
+    for (unsigned i = 0; i < star->N; i++) {
+        const s_ncell *nc = ((s_ncell **)star->items)[i];
+        int kv = ncell_local_id(nc, v);
+        int f[3]; FACE_IDS(nc, kv, f);
+        if (!push_closure(link, f[0], f[1], f[2])) return 0;
+        for (int k = 0; k < 4; k++) {
+            if (k == kv || nc->opposite[k]) continue;
+            int e[2], n = 0;
+            for (int j = 0; j < 4; j++) if (j != k && j != kv) e[n++] = nc->vertex_id[j];
+            if (!push_closure(link, OMEGA, e[0], e[1])) return 0;
+        }
+    }
+    sort_unique(link);
+    return 1;
+}
+
+/* Lk(sa), the same way: the edge opposite sa in each tet holding both, and OMEGA
+ * with the third vertex of each boundary face through sa. Returns 1, 0 out of memory. */
+static int link_of_edge(const s_dynarray *star_s, int s, int a, s_dynarray *link)
+{
+    dynarray_clear(link);
+    for (unsigned i = 0; i < star_s->N; i++) {
+        const s_ncell *nc = ((s_ncell **)star_s->items)[i];
+        if (ncell_local_id(nc, a) < 0) continue;
+        int e[2], n = 0;
+        for (int k = 0; k < 4; k++)
+            if (nc->vertex_id[k] != s && nc->vertex_id[k] != a) e[n++] = k;
+        if (!push_closure(link, nc->vertex_id[e[0]], nc->vertex_id[e[1]], INT_MAX)) return 0;
+        for (int m = 0; m < 2; m++)
+            if (!nc->opposite[e[m]] && !push_closure(link, OMEGA, nc->vertex_id[e[1 - m]], INT_MAX))
+                return 0;
+    }
+    sort_unique(link);
+    return 1;
+}
+
+/* Every simplex in both Lk(s) and Lk(a) is in Lk(sa). */
+static bool link_condition_holds(const s_collapse *C)
+{
+    const int (*ls)[3] = C->ls.items, (*la)[3] = C->la.items;
+    size_t i = 0, j = 0;
+    while (i < C->ls.N && j < C->la.N) {
+        int c = link_key_cmp(ls[i], la[j]);
+        if (c < 0) i++;
+        else if (c > 0) j++;
+        else {
+            if (!bsearch(ls[i], C->lsa.items, C->lsa.N, sizeof ls[0], link_key_cmp)) return false;
+            i++; j++;
+        }
+    }
+    return true;
+}
+
+/* Every tet around s without a keeps its orientation, nonzero, with a in place of s. */
+static bool orientations_kept(const s_scplx *dt, const s_dynarray *star_s, int s, int a)
+{
+    for (unsigned i = 0; i < star_s->N; i++) {
+        const s_ncell *nc = ((s_ncell **)star_s->items)[i];
+        if (ncell_local_id(nc, a) >= 0) continue;
+        int v[4]; memcpy(v, nc->vertex_id, sizeof v);
+        int before = orient_rounded(dt, v[0], v[1], v[2], v[3]);
+        v[ncell_local_id(nc, s)] = a;
+        if (before == 0 || orient_rounded(dt, v[0], v[1], v[2], v[3]) != before) return false;
+    }
+    return true;
+}
+
+static void replace_neighbour(s_ncell *nc, const s_ncell *old, s_ncell *new)
+{
+    if (!nc) return;
+    for (int k = 0; k < 4; k++) if (nc->opposite[k] == old) nc->opposite[k] = new;
+}
+
+/* Collapse s onto a, C->star_s holding the tets around s. Returns 1 done,
+ * 0 rejected (nothing changed), -1 out of memory. */
+static int collapse_edge(s_collapse *C, int s, int a)
+{
+    s_scplx *dt = C->dt;
+    /* The orientations first: far cheaper than the links, and they reject most. */
+    if (!orientations_kept(dt, &C->star_s, s, a)) return 0;
+    if (!star_into(C, a, &C->star_a) ||
+        !link_of_vertex(&C->star_s, s, &C->ls) || !link_of_vertex(&C->star_a, a, &C->la) ||
+        !link_of_edge(&C->star_s, s, a, &C->lsa))
+        return -1;
+    if (!link_condition_holds(C)) return 0;
+
+    /* Delete the tets holding s and a. The face of one without s and its face
+     * without a become the same face: glue their outer neighbours, which hold
+     * neither s and a together, so are never deleted here. The link condition
+     * leaves at least one of them. */
+    s_ncell **star = C->star_s.items;
+    for (unsigned i = 0; i < C->star_s.N; i++) {
+        s_ncell *nc = star[i];
+        int ka = ncell_local_id(nc, a);
+        if (ka < 0) continue;
+        s_ncell *without_s = nc->opposite[ncell_local_id(nc, s)], *without_a = nc->opposite[ka];
+        replace_neighbour(without_s, nc, without_a);
+        replace_neighbour(without_a, nc, without_s);
+        for (int k = 0; k < 4; k++)
+            if (nc->vertex_id[k] != s) dt->point2tet[nc->vertex_id[k]] = without_s ? without_s : without_a;
+        if (nc->prev) nc->prev->next = nc->next; else dt->head = nc->next;
+        if (nc->next) nc->next->prev = nc->prev;
+        dt->N_ncells--;
+        free_ncell(dt, nc);
+        star[i] = NULL;
+    }
+
+    for (unsigned i = 0; i < C->star_s.N; i++)
+        if (star[i]) star[i]->vertex_id[ncell_local_id(star[i], s)] = a;
+    dt->point2tet[s] = NULL;
+    return 1;
+}
+
+/* The nearest vertices of s's star on s's mesh edge, below and above s along it
+ * (-1: none). The endpoints of the edge are at 0 and 1. */
+static void segment_neighbours(const s_collapse *C, int s, int *lo, int *hi)
+{
+    const s_lnc_info *lnc = C->sc->lnc_info.items;
+    const s_lnc_info e = lnc[s];
+    double t_lo = -1.0, t_hi = 2.0;
+    *lo = *hi = -1;
+    for (unsigned i = 0; i < C->star_s.N; i++) {
+        const s_ncell *nc = ((s_ncell **)C->star_s.items)[i];
+        for (int k = 0; k < 4; k++) {
+            int w = nc->vertex_id[k];
+            double t;
+            if (w == e.v1) t = 0.0;
+            else if (w == e.v2) t = 1.0;
+            else if (lnc[w].v1 == e.v1 && lnc[w].v2 == e.v2) t = lnc[w].t;
+            else continue;
+            if (t < e.t && t > t_lo) { t_lo = t; *lo = w; }
+            if (t > e.t && t < t_hi) { t_hi = t; *hi = w; }
+        }
+    }
+}
+
+/* Collapse Steiner points of the interior tets until no collapse is done. The
+ * removed ones stay in dt->points, unused. Returns 1, 0 out of memory. */
+static int collapse_steiner_points(s_scplx *dt, s_cdt_scratch *sc)
+{
+    s_collapse C = { dt, sc,
+                     { .item_size = sizeof(s_ncell *) }, { .item_size = sizeof(s_ncell *) },
+                     { .item_size = sizeof(int[3]) }, { .item_size = sizeof(int[3]) },
+                     { .item_size = sizeof(int[3]) } };
+    int ok = 0;
+
+    /* One tet of each vertex in point2tet, NULL for the unused ones. */
+    for (int v = 0; v < dt->points.N; v++) dt->point2tet[v] = NULL;
+    for (s_ncell *nc = dt->head; nc; nc = nc->next)
+        for (int k = 0; k < 4; k++) dt->point2tet[nc->vertex_id[k]] = nc;
+
+    const s_lnc_info *lnc = sc->lnc_info.items;
+    for (bool changed = true; changed; ) {
+        changed = false;
+        for (int s = 4; s < dt->points.N; s++) {
+            if (lnc[s].v1 < 0 || !dt->point2tet[s]) continue;
+            if (!star_into(&C, s, &C.star_s)) goto done;
+            int lo, hi;
+            segment_neighbours(&C, s, &lo, &hi);
+            int r = lo >= 0 ? collapse_edge(&C, s, lo) : 0;
+            if (r == 0 && hi >= 0) r = collapse_edge(&C, s, hi);
+            if (r < 0) goto done;
+            if (r > 0) changed = true;
+        }
+    }
+    ok = 1;
+
+done:
+    dynarray_free(&C.star_s); dynarray_free(&C.star_a);
+    dynarray_free(&C.ls); dynarray_free(&C.la); dynarray_free(&C.lsa);
+    return ok;
+}
+
+/* -----------------------------------------------------------------------
  * Public entry point
  * ----------------------------------------------------------------------- */
 
-static s_scplx cdt_build(s_trimesh *working, double TOL, s_cdt_scratch *sc, bool keep_exterior);
+static s_scplx cdt_build(s_trimesh *working, double TOL, s_cdt_scratch *sc,
+                         bool keep_exterior, bool collapse_steiner);
 
 /* keep_exterior: which tets are kept (see ncell_is_deleted).  On failure, prints
  * the reason and returns an empty complex. */
 s_scplx cdt_tetrahedralize(const s_trimesh *mesh, double TOL, bool keep_exterior)
 {
-    return cdt_tetrahedralize_with_steiner_edges(mesh, TOL, keep_exterior, NULL);
+    return cdt_tetrahedralize_with_steiner_edges(mesh, TOL, keep_exterior, false, NULL);
 }
 
+/* collapse_steiner: see collapse_steiner_points. */
 s_scplx cdt_tetrahedralize_with_steiner_edges(const s_trimesh *mesh, double TOL, bool keep_exterior,
-                                              int **out_steiner_edge)
+                                              bool collapse_steiner, int **out_steiner_edge)
 {
     if (out_steiner_edge) *out_steiner_edge = NULL;
     if (!trimesh_is_valid(mesh)) return (s_scplx){0};
@@ -3367,7 +3611,7 @@ s_scplx cdt_tetrahedralize_with_steiner_edges(const s_trimesh *mesh, double TOL,
         .fail_fi      = -1,
     };
 
-    s_scplx result = cdt_build(&working, TOL, &sc, keep_exterior);
+    s_scplx result = cdt_build(&working, TOL, &sc, keep_exterior, collapse_steiner);
     if (!result.head) {
         const char *why = sc.fail_reason[0] ? sc.fail_reason : "internal error or out of memory";
         if (sc.fail_fi >= 0) {
@@ -3552,7 +3796,8 @@ done:
 /* The CDT (all three stages) of the working mesh.  On failure returns an empty
  * complex; sc->fail_fi and sc->fail_reason say why.  The working mesh is mutated:
  * its points become the DT's (Steiner points added). */
-static s_scplx cdt_build(s_trimesh *working, double TOL, s_cdt_scratch *sc, bool keep_exterior)
+static s_scplx cdt_build(s_trimesh *working, double TOL, s_cdt_scratch *sc,
+                         bool keep_exterior, bool collapse_steiner)
 {
     s_scplx dt = {0};
     s_hash_table constrained = {0};
@@ -3668,6 +3913,10 @@ static s_scplx cdt_build(s_trimesh *working, double TOL, s_cdt_scratch *sc, bool
     label_interior_exterior(&dt, &constrained, sc, &ext_label, &int_label);
     if (!repair_wrong_tets(&dt, &constrained, sc, int_label)) goto fail;
     delete_exterior(&dt, keep_exterior, ext_label, int_label);
+    if (collapse_steiner && !keep_exterior && !collapse_steiner_points(&dt, sc)) {
+        cdt_fail(sc, "out of memory");
+        goto fail;
+    }
 
     hash_free(&constrained);
     itest_registry_destroy(dt.pred_reg);

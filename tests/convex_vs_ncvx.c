@@ -60,7 +60,7 @@ static s_vor3d_domain forced_ncvx_domain(const s_trimesh *mesh)
     free_trimesh(&hull.surface);
     int *steiner_edge = NULL;
     d.cdt       = malloc(sizeof *d.cdt);
-    *d.cdt      = cdt_tetrahedralize_with_steiner_edges(mesh, TOL, false, &steiner_edge);
+    *d.cdt      = cdt_tetrahedralize_with_steiner_edges(mesh, TOL, false, true, &steiner_edge);
     d.regions   = domain_regions_build(mesh, d.cdt, steiner_edge);
     free(steiner_edge);
     for (s_ncell *nc = d.cdt->head; nc; nc = nc->next) {

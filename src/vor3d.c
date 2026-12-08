@@ -105,10 +105,10 @@ s_vor3d_domain vor3d_domain_from_trimesh(const s_vor3d_opts *opts, const s_trime
         return d;
     }
 
-    /* Non-convex: CDT of the interior, for the clip, and its boundary regions. */
+    /* Non-convex: tetrahedralization of the interior, for the clip, and its boundary regions. */
     int *steiner_edge = NULL;
     d.cdt = malloc(sizeof *d.cdt);
-    if (d.cdt) *d.cdt = cdt_tetrahedralize_with_steiner_edges(mesh, TOL, false, &steiner_edge);
+    if (d.cdt) *d.cdt = cdt_tetrahedralize_with_steiner_edges(mesh, TOL, false, true, &steiner_edge);
     if (!d.cdt || !d.cdt->head) {
         fprintf(stderr, "vor3d_domain_from_trimesh: tetrahedralization failed\n");
         free_vor3d_domain(&d);

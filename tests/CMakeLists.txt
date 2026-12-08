@@ -28,6 +28,7 @@ set(VOR3D_TESTS
     "volsph_contrib|tests/volsph_contrib.c|"
     "alpha_api|tests/alpha_api.c|"
     "tetmesh_api|tests/tetmesh_api.c|"
+    "steiner_collapse|tests/steiner_collapse.c|example/meshes/cross.obj tests/meshes/rounded_slot_3.obj tests/meshes/cdt_slab_lshape.obj tests/meshes/cdt_starprism.obj"
     "cdt_validate|tests/cdt_validate.c|example/meshes/cross.obj example/meshes/lshape.obj example/meshes/ushape.obj example/meshes/torus_coarse.obj example/meshes/trefoil.obj tests/meshes/cdt_star_32.obj tests/meshes/cdt_star_32b.obj tests/meshes/rounded_ushape.obj tests/meshes/rounded_slot_3.obj tests/meshes/cdt_starprism.obj tests/meshes/cdt_slab_lshape.obj"
     # facets that need gift-wrapping (fail_3, fail_5, two8: hard only if it is forced)
     "cdt_giftwrap|tests/cdt_validate.c|tests/meshes/cdt_gw_min_2.obj tests/meshes/cdt_gw_min_4.obj tests/meshes/cdt_gw_min_6.obj tests/meshes/cdt_gw_min_6_20.obj tests/meshes/cdt_gw_fail_3.obj tests/meshes/cdt_gw_fail_5.obj tests/meshes/cdt_gw_two8.obj"
