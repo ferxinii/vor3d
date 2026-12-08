@@ -18,6 +18,7 @@ set(VOR3D_TESTS
     "clip_points|tests/clip_points.c|"
     "domain_contains|tests/domain_contains.c|tests/meshes/contains_lshape.obj"
     "domain_regions|tests/domain_regions.c|example/meshes/lshape.obj example/meshes/ushape.obj"
+    "facet_tri|tests/facet_tri.c|"
     "find_cell|tests/find_cell.c|"
     "merge_strays|tests/merge_strays.c|"
     "convex_slivers|tests/convex_slivers.c|"
