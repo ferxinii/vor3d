@@ -77,7 +77,7 @@ picks the clip kernel by itself.
 
 - **Convex domains** take the fast path: each cell is clipped directly against the domain's
   faces, with no tetrahedralization. In the [benchmark](#performance), the convex sphere is
-  1.3-1.5x faster than the cross (non-convex, 108 boundary triangles), and 2-19x faster than
+  1.2-1.4x faster than the cross (non-convex, 108 boundary triangles), and 2-16x faster than
   the torus, trefoil and hollow sphere (non-convex, 4k-10k boundary triangles); the gap is
   largest at 1k seeds.
 - **Non-convex domains** are tetrahedralized when the domain is built, also available on its own
@@ -160,25 +160,25 @@ every cell with its pieces, surface and neighbours, no orphan merging.
 
 | CPU time (s) | 1k | 3k | 10k | 30k | 100k |
 |---|---|---|---|---|---|
-| cube | 0.05 | 0.12 | 0.39 | 1.36 | 5.13 |
-| sphere | 0.08 | 0.20 | 0.62 | 1.80 | 6.44 |
-| torus | 0.65 | 1.13 | 2.31 | 5.05 | 14.58 |
-| cross | 0.10 | 0.28 | 0.90 | 2.66 | 9.67 |
-| trefoil | 1.52 | 2.56 | 4.79 | 9.11 | 21.17 |
-| hollow sphere | 1.28 | 1.91 | 3.56 | 7.08 | 17.91 |
+| cube | 0.07 | 0.17 | 0.57 | 1.78 | 6.86 |
+| sphere | 0.10 | 0.25 | 0.75 | 2.18 | 7.82 |
+| torus | 0.69 | 1.23 | 2.56 | 5.70 | 16.42 |
+| cross | 0.12 | 0.32 | 1.06 | 3.14 | 11.27 |
+| trefoil | 1.56 | 2.61 | 4.92 | 9.54 | 22.82 |
+| hollow sphere | 1.16 | 1.76 | 3.37 | 7.03 | 18.44 |
 
 | \|vol_rel_err\| | 1k | 3k | 10k | 30k | 100k |
 |---|---|---|---|---|---|
 | cube | 1e-16 | 7e-16 | 1e-15 | 3e-15 | 2e-14 |
 | sphere | 1e-15 | 1e-15 | 4e-15 | 2e-16 | 5e-15 |
-| torus | 1e-15 | 6e-16 | 1e-15 | 6e-15 | 2e-14 |
-| cross | 4e-16 | 8e-16 | 1e-15 | 6e-15 | 3e-15 |
-| trefoil | 5e-15 | 5e-15 | 2e-15 | 5e-15 | 7e-15 |
-| hollow sphere | 2e-14 | 2e-14 | 1e-14 | 2e-14 | 9e-15 |
+| torus | 6e-15 | 4e-15 | 6e-15 | 1e-15 | 1e-14 |
+| cross | 4e-16 | 1e-16 | 0 | 5e-15 | 4e-15 |
+| trefoil | 2e-15 | 1e-15 | 5e-15 | 1e-15 | 2e-16 |
+| hollow sphere | 2e-14 | 2e-14 | 1e-14 | 2e-14 | 6e-15 |
 
 Convex domains (cube, sphere) and the flat-faced cross scale linearly. Non-convex domains bounded
-by a fine, curved mesh (torus, trefoil, hollow sphere) already take 0.6-1.5 s at 1k seeds and grow
-more slowly than N, so they are 8-19x slower than the sphere at 1k seeds and 2-3.3x at 100k.
+by a fine, curved mesh (torus, trefoil, hollow sphere) already take 0.7-1.6 s at 1k seeds and grow
+more slowly than N, so they are 7-16x slower than the sphere at 1k seeds and 2-2.9x at 100k.
 
 ### Comparison with geogram and CGAL
 
