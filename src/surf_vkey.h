@@ -1,6 +1,6 @@
 /*
- * Combinatorial vertex keys + per-cell surface assembly for non-convex
- * Voronoi-cell boundary extraction.
+ * Combinatorial vertex keys + the per-cell surface accumulator for non-convex
+ * Voronoi-cell boundary extraction (assembly: cell_surface.c).
  *
  * A surface vertex is identified by the exact combination of constraint planes
  * that meet there, using GLOBAL ids (CDT vertex ids, real-seed ids) that are
@@ -21,11 +21,8 @@
 #include <math.h>
 
 #include "points.h"
-#include "trimesh.h"
-#include "vor3d.h"     /* s_vcell_surface */
 #include "hlibs/dynarray.h"
 #include "hlibs/hash.h"
-#include "hlibs/UF.h"
 #include "gtests.h"     /* test_insphere, test_orthosphere (seed_dt.c, clip_cdt.c key clusters) */
 
 /* ---- key type ---------------------------------------------------------- */
@@ -59,6 +56,7 @@ typedef struct vlabel {
 typedef struct surf_vtx {
     s_vkey  key;
     s_point p;
+    uint8_t nbis;                /* bisector partners in its cell (saturating) */
 } s_surf_vtx;
 
 /* Canonical id of the supporting plane of a piece face, using GLOBAL ids so the
@@ -230,228 +228,6 @@ static inline int vlabel_has_bis(const s_vlabel *L, int t)
 {
     for (int k = 0; k < SV_NBIS; k++) if (L->bis[k] == t) return 1;
     return 0;
-}
-
-
-
-
-/* ---- per-cell assembly ----------------------------------------------------
- *
- * Every piece emits the outward fans of its exact facets (piece_comb.h), each
- * triangle tagged with its supporting plane (s_pkey), each vertex with its key. Piece
- * facets are conforming (exact incidence: no T-junctions) and a fan starts at
- * the facet's min-key vertex, so the polygon cell ^ F of an interior CDT face F
- * is emitted twice with the SAME triangles, opposite orientation. The surface
- * is therefore: weld vertices by key, cancel opposite (plane, vertex set)
- * triangle pairs, keep the rest. No coordinate is compared anywhere. */
-
-/* Undirected edge -> incident-triangle bucket, for splitting the assembled
- * surface into connected components at non-manifold (pinch) edges. */
-typedef struct e2tkey { int32_t lo, hi; } s_e2tkey;
-#define SV_EMAXT 12
-typedef struct e2tval { int32_t lo, hi, cnt; int32_t t[SV_EMAXT]; } s_e2tval;
-
-static inline size_t e2t_hash(const void *k)
-{
-    const unsigned char *p = (const unsigned char *)k;
-    size_t h = 1469598103934665603ULL;
-    for (size_t i = 0; i < sizeof(s_e2tkey); i++) { h ^= p[i]; h *= 1099511628211ULL; }
-    return h;
-}
-static inline bool e2t_equals(const void *a, const void *b)
-{
-    return memcmp(a, b, sizeof(s_e2tkey)) == 0;
-}
-
-/* Triangle cancellation bucket: (plane, sorted vertex ids) -> net orientation
- * (+1 for an even permutation of the sorted ids, -1 odd) and one representative. */
-typedef struct tkey { s_pkey plane; int32_t v[3]; } s_tkey;         /* 28B, no pad */
-typedef struct tval { s_tkey k; int32_t net; int32_t tri[3]; int32_t nbr; } s_tval;
-
-static inline size_t tkey_hash(const void *k)
-{
-    const unsigned char *p = (const unsigned char *)k;
-    size_t h = 1469598103934665603ULL;
-    for (size_t i = 0; i < sizeof(s_tkey); i++) { h ^= p[i]; h *= 1099511628211ULL; }
-    return h;
-}
-static inline bool tkey_equals(const void *a, const void *b)
-{
-    return memcmp(a, b, sizeof(s_tkey)) == 0;
-}
-
-/* `acc` holds the vertices and facet-fan triangles of every piece of the cell. Assembles the
- * boundary surface and splits it into connected components (a pinched cell yields
- * >1). On success fills *out_meshes (malloc'd array, caller frees each + the
- * array) and *out_n (>= 1). Returns 1 (built), 0 (empty), -1 (alloc, or a component
- * that is not a closed manifold: printed, the caller fails the whole diagram). */
-static inline int build_cell_surface(const s_surf_acc *acc, int cell_seed,
-                                     s_vcell_surface **out_meshes, int *out_n)
-{
-    *out_meshes = NULL; *out_n = 0;
-    size_t Ntri = acc->tri.N, Nsv = acc->vtx.N;
-    const s_surf_tri *tris = (const s_surf_tri *)acc->tri.items;
-    const s_surf_vtx *verts = (const s_surf_vtx *)acc->vtx.items;
-    if (Ntri == 0) return 0;
-
-    /* 1. Weld vertices by key (exact identity: equal keys <=> same point), numbered
-     *    in the order the triangles first use them. */
-    s_hash_table vh;                                  /* key -> 1-based vertex id */
-    if (!hash_init(&vh, sizeof(s_vkey), sizeof(int), 2 * Nsv + 1, Nsv,
-                   vkey_hash, vkey_equals, NULL)) return -1;
-    s_point *coords = (s_point *)malloc(sizeof(s_point) * Nsv);
-    int     *wid    = (int *)calloc(Nsv, sizeof(int));        /* stored vertex -> welded, 0 unset */
-    if (!coords || !wid) { free(coords); free(wid); hash_free(&vh); return -1; }
-    int Nv = 0, err = 0;
-    for (size_t t = 0; t < Ntri && !err; t++) for (int k = 0; k < 3; k++) {
-        int v = tris[t].v[k];
-        if (wid[v]) continue;
-        int *slot = (int *)hash_get_or_create(&vh, &verts[v].key);
-        if (!slot) { err = 1; break; }
-        if (*slot == 0) { *slot = ++Nv; coords[Nv - 1] = verts[v].p; }
-        wid[v] = *slot;
-    }
-    hash_free(&vh);
-    if (err) { free(coords); free(wid); return -1; }
-
-    /* 2. Cancel opposite copies of the same triangle on the same plane. */
-    s_hash_table th;
-    if (!hash_init(&th, sizeof(s_tkey), sizeof(s_tval), 2 * Ntri + 1, Ntri,
-                   tkey_hash, tkey_equals, NULL)) { free(coords); free(wid); return -1; }
-    for (size_t t = 0; t < Ntri && !err; t++) {
-        const s_surf_tri *tr = &tris[t];
-        int32_t a = wid[tr->v[0]] - 1, b = wid[tr->v[1]] - 1, c = wid[tr->v[2]] - 1;
-        if (a == b || b == c || a == c) continue;     /* cannot happen: distinct piece vertices */
-        int32_t s0 = a, s1 = b, s2 = c, par = 1;
-        if (s0 > s1) { int32_t x = s0; s0 = s1; s1 = x; par = -par; }
-        if (s1 > s2) { int32_t x = s1; s1 = s2; s2 = x; par = -par; }
-        if (s0 > s1) { int32_t x = s0; s0 = s1; s1 = x; par = -par; }
-        s_tkey key; memset(&key, 0, sizeof key);
-        key.plane = tr->plane; key.v[0] = s0; key.v[1] = s1; key.v[2] = s2;
-        s_tval *r = (s_tval *)hash_get_or_create(&th, &key);
-        if (!r) { err = 1; break; }
-        if (r->net == 0) { r->k = key; r->tri[0] = a; r->tri[1] = b; r->tri[2] = c; r->nbr = tr->nbr; }
-        r->net += par;
-        if (r->net != 0 && (r->net > 0) != (par > 0)) {  /* keep a representative of the sign */
-            r->tri[0] = a; r->tri[1] = b; r->tri[2] = c; r->nbr = tr->nbr;
-        }
-    }
-    free(wid);
-    if (err) { hash_free(&th); free(coords); return -1; }
-    size_t nk = th.size;
-    s_tval *tv = (s_tval *)malloc(sizeof(s_tval) * (nk ? nk : 1));
-    if (!tv) { hash_free(&th); free(coords); return -1; }
-    hash_to_array(&th, tv);
-    hash_free(&th);
-    s_dynarray faces = dynarray_initialize(sizeof(int) * 3, 64);
-    s_dynarray fnbr  = dynarray_initialize(sizeof(int), 64);
-    if (!faces.items || !fnbr.items) { dynarray_free(&faces); dynarray_free(&fnbr); free(tv); free(coords); return -1; }
-    for (size_t i = 0; i < nk && !err; i++) {
-        int n = tv[i].net < 0 ? -tv[i].net : tv[i].net;
-        for (int q = 0; q < n && !err; q++)
-            if (!dynarray_push(&faces, tv[i].tri) || !dynarray_push(&fnbr, &tv[i].nbr)) err = 1;
-    }
-    free(tv);
-    if (err) { dynarray_free(&faces); dynarray_free(&fnbr); free(coords); return -1; }
-
-    int Nf = (int)faces.N;
-    if (Nf == 0) { dynarray_free(&faces); dynarray_free(&fnbr); free(coords); return 0; }
-    const int *F = (const int *)faces.items;
-    const int *FN = (const int *)fnbr.items;
-
-    /* 3. Split into connected components. Union triangles across every edge
-     *    shared by EXACTLY two triangles (a manifold edge); pinch edges (3+
-     *    triangles) are left un-unioned, so the lobes fall into separate
-     *    components -- each of which is a clean closed manifold. */
-    int *parent = (int *)malloc(sizeof(int) * Nf);
-    int *rank   = (int *)malloc(sizeof(int) * Nf);
-    int *labels = (int *)malloc(sizeof(int) * Nf);
-    if (!parent || !rank || !labels) {
-        free(parent); free(rank); free(labels); dynarray_free(&faces); dynarray_free(&fnbr); free(coords); return -1;
-    }
-    UF_initialize(Nf, parent, rank);
-
-    s_hash_table e2h;
-    if (!hash_init(&e2h, sizeof(s_e2tkey), sizeof(s_e2tval), 2 * 3 * Nf + 1, 3 * Nf,
-                   e2t_hash, e2t_equals, NULL)) {
-        free(parent); free(rank); free(labels); dynarray_free(&faces); dynarray_free(&fnbr); free(coords); return -1;
-    }
-    int herr = 0;
-    for (int t = 0; t < Nf && !herr; t++) for (int k = 0; k < 3; k++) {
-        int a = F[3*t+k], b = F[3*t+(k+1)%3];
-        s_e2tkey key = { a < b ? a : b, a < b ? b : a };
-        s_e2tval *v = (s_e2tval *)hash_get_or_create(&e2h, &key);
-        if (!v) { herr = 1; break; }
-        if (v->cnt == 0) { v->lo = key.lo; v->hi = key.hi; }
-        if (v->cnt < SV_EMAXT) v->t[v->cnt] = t;
-        v->cnt++;
-    }
-    if (!herr) {
-        size_t ne = e2h.size;
-        s_e2tval *ev = (s_e2tval *)malloc(sizeof(s_e2tval) * (ne ? ne : 1));
-        if (!ev) herr = 1;
-        else {
-            hash_to_array(&e2h, ev);
-            for (size_t i = 0; i < ne; i++)
-                if (ev[i].cnt == 2) UF_union(ev[i].t[0], ev[i].t[1], parent, rank);
-            free(ev);
-        }
-    }
-    hash_free(&e2h);
-    if (herr) { free(parent); free(rank); free(labels); dynarray_free(&faces); dynarray_free(&fnbr); free(coords); return -1; }
-
-    int ncomp = UF_count_sets_and_label(Nf, parent, labels);
-    free(parent); free(rank);
-
-    /* 4. Build one trimesh per component (compacting its vertices). */
-    s_vcell_surface *meshes = (s_vcell_surface *)malloc(sizeof(s_vcell_surface) * ncomp);
-    s_point   *cc     = (s_point *)malloc(sizeof(s_point) * Nv);
-    int       *cf     = (int *)malloc(sizeof(int) * 3 * Nf);
-    int       *cn     = (int *)malloc(sizeof(int) * Nf);
-    int       *l2     = (int *)malloc(sizeof(int) * (Nv ? Nv : 1));
-    if (!meshes || !cc || !cf || !cn || !l2) {
-        free(meshes); free(cc); free(cf); free(cn); free(l2); free(labels);
-        dynarray_free(&faces); dynarray_free(&fnbr); free(coords); return -1;
-    }
-    for (int i = 0; i < Nv; i++) l2[i] = -1;
-    int nmesh = 0;
-    for (int c = 0; c < ncomp; c++) {
-        int nv = 0, nf = 0;
-        for (int t = 0; t < Nf; t++) {
-            if (labels[t] != c) continue;
-            for (int k = 0; k < 3; k++) {
-                int g = F[3*t+k];
-                if (l2[g] < 0) { l2[g] = nv; cc[nv] = coords[g]; nv++; }
-                cf[3*nf+k] = l2[g];
-            }
-            cn[nf] = FN[t];
-            nf++;
-        }
-        s_trimesh m = trimesh_from_arrays(cc, nv, cf, nf);   /* keeps face order */
-        int *mn = (int *)malloc(sizeof(int) * nf);
-        if (mn) memcpy(mn, cn, sizeof(int) * nf);
-        if (!trimesh_is_valid(&m) || !mn) {     /* never return output known to be wrong */
-            fprintf(stderr, "vdiagram_from_seeds: surface of cell %d: component %d (%d triangles) "
-                            "is not closed (or out of memory); no diagram returned\n",
-                    cell_seed, c, nf);
-            free_trimesh(&m); free(mn);
-            for (int q = 0; q < nmesh; q++) { free_trimesh(&meshes[q].mesh); free(meshes[q].nbr); }
-            free(meshes); free(cc); free(cf); free(cn); free(l2); free(labels);
-            dynarray_free(&faces); dynarray_free(&fnbr); free(coords);
-            return -1;
-        }
-        meshes[nmesh].mesh = m;
-        meshes[nmesh].nbr  = mn;
-        nmesh++;
-        for (int t = 0; t < Nf; t++) if (labels[t] == c) /* reset only touched l2 entries */
-            for (int k = 0; k < 3; k++) l2[F[3*t+k]] = -1;
-    }
-    free(cc); free(cf); free(cn); free(l2); free(labels);
-    dynarray_free(&faces); dynarray_free(&fnbr); free(coords);
-
-    *out_meshes = meshes;
-    *out_n = nmesh;
-    return 1;
 }
 
 #endif

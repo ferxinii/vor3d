@@ -35,6 +35,7 @@ add_library(vor3d STATIC
     src/seed_dt.c
     src/clip_convex.c
     src/clip_cdt.c
+    src/cell_surface.c
     src/piece_comb.c
     src/facet_tri.c
     src/medax.c

@@ -288,6 +288,15 @@ s_domain_regions *domain_regions_build(const s_trimesh *m, const s_scplx *cdt, c
     }
     int *shrunk = realloc(R->bedge, sizeof(int) * (size_t)(3 * R->N_bedge + 1));
     if (shrunk) R->bedge = shrunk;
+
+    /* Steiner points on a crease: ends of crease edges (they lie on input edges). */
+    R->N_steiner = cdt->points.N - nv - 4;
+    if (R->N_steiner > 0 && !(R->steiner_crease = calloc((size_t)R->N_steiner, 1))) goto done;
+    for (int i = 0; i < R->N_bedge; i++) {
+        const int *row = R->bedge + 3 * i;
+        for (int k = 0; k < 2 && row[2]; k++)
+            if (row[k] >= nv + 4) R->steiner_crease[row[k] - nv - 4] = 1;
+    }
     ok = true;
 
 done:
@@ -299,7 +308,7 @@ done:
 void domain_regions_free(s_domain_regions *R)
 {
     if (!R) return;
-    free(R->face_region); free(R->corner); free(R->bface); free(R->bedge);
+    free(R->face_region); free(R->corner); free(R->bface); free(R->bedge); free(R->steiner_crease);
     free(R);
 }
 

@@ -251,7 +251,9 @@ static int pcomb_emit(const s_pcomb *C, const s_point *pts, const s_vlabel *L,
     int base = (int)acc->vtx.N;
     for (int v = 0; v < C->nv; v++) {
         int r = C->vrep[v];
-        s_surf_vtx sv = { .key = L[r].key, .p = pts[r] };
+        int nb = 0;
+        for (int k = 0; k < SV_NBIS; k++) nb += L[r].bis[k] >= 0;
+        s_surf_vtx sv = { .key = L[r].key, .p = pts[r], .nbis = (uint8_t)nb };
         if (!dynarray_push(&acc->vtx, &sv)) return 0;
     }
     for (int f = 0; f < C->nf; f++) {
@@ -942,6 +944,7 @@ static s_ms_twkey ms_tw_key(int cell, const s_surf_tri *tr, const s_surf_vtx *sv
 }
 
 static int merge_stray_components(const s_points *real_seeds, const s_points *cdt_pts,
+                                  const s_domain_regions *R,
                                   int N, s_surf_acc *surf, s_dynarray *pcs,
                                   s_dynarray *piece_tri_off, s_vcell *vcells,
                                   s_dynarray *moved, char *receive)
@@ -1172,6 +1175,7 @@ static int merge_stray_components(const s_points *real_seeds, const s_points *cd
     for (int nd = 0; nd < Nnode; nd++)
         if (!nodes[nd].is_seed && interior[label[nd]]) { receive[label[nd]] = 1; n_recv++; }
     if (n_recv) { free(label); rc = 2; goto cleanup; }
+    if (!surf_acc_unify_coords(surf, N)) { free(label); goto cleanup; }
 
     /* ---- re-extract merged surfaces + reassign pieces/volume ---- */
     s_surf_acc *merged = calloc((size_t)N, sizeof(s_surf_acc));
@@ -1266,7 +1270,7 @@ static int merge_stray_components(const s_points *real_seeds, const s_points *cd
         newp[s] = malloc((size_t)own_n[s] * sizeof(s_convh));
         if (!newp[s]) { passB_ok = 0; break; }
         s_vcell_surface *sm = NULL; int sn = 0;
-        int r = build_cell_surface(&merged[s], s, &sm, &sn);
+        int r = build_cell_surface(&merged[s], R, s, &sm, &sn);
         if (r < 0) { passB_ok = 0; break; }
         news[s] = sm; newsn[s] = sn;   /* r==0 -> sm NULL, sn 0 (empty surface) */
     }
@@ -1710,7 +1714,8 @@ int clip_cdt_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
         moved = dynarray_initialize(sizeof(s_ms_moved), 16);
         if (!moved.items || !(receive = calloc((size_t)N, 1))) goto err;
         for (;;) {   /* ends: each round clips at least one more interior cell */
-            int r = merge_stray_components(real_seeds, &domain->cdt->points, N, surf, pcs, piece_tri_off,
+            int r = merge_stray_components(real_seeds, &domain->cdt->points, domain->regions,
+                                           N, surf, pcs, piece_tri_off,
                                            vcells, &moved, receive);
             if (r == 1) break;
             if (r != 2) goto err;   /* pieces still owned by pcs[]; err path frees them */
@@ -1745,6 +1750,7 @@ int clip_cdt_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
         }
         dynarray_free(&moved);
     } else {
+        if (!surf_acc_unify_coords(surf, N)) goto err;
         /* Assemble per-cell vcells, transferring each accumulator's buffer directly
          * (no copy / no further allocation that could fail here). */
         for (int i = 0; i < N; i++) {
@@ -1761,7 +1767,7 @@ int clip_cdt_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
 
             {   /* a pinched cell splits into >1 connected component */
                 s_vcell_surface *sm = NULL; int sn = 0;
-                int rs = build_cell_surface(&surf[i], i, &sm, &sn);
+                int rs = build_cell_surface(&surf[i], domain->regions, i, &sm, &sn);
                 if (rs < 0) {   /* the rest of vcells[] is still zeroed: free what was set */
                     for (int q = 0; q <= i; q++) free_vcell(&vcells[q]);
                     for (int q = i + 1; q < N; q++) {

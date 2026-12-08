@@ -58,6 +58,8 @@ typedef struct domain_regions {
     int      N_bedge;
     int     *bedge;        /* sorted rows {a, b, crease}, a < b: boundary CDT edges;
                               crease = 1 iff its boundary faces lie in >= 2 regions */
+    int      N_steiner;
+    uint8_t *steiner_crease; /* per Steiner point (CDT id N_input + 4 + k): 1 iff on a crease */
 } s_domain_regions;
 
 /* vor3d.c */
@@ -73,6 +75,12 @@ int domain_edge_kind(const s_domain_regions *R, int a, int b);
 static inline bool domain_vertex_is_corner(const s_domain_regions *R, int v)
 {
     return v >= 4 && v < R->N_input + 4 && R->corner[v - 4];
+}
+/* CDT vertex v is a Steiner point on a crease. */
+static inline bool domain_vertex_on_crease(const s_domain_regions *R, int v)
+{
+    int k = v - R->N_input - 4;
+    return k >= 0 && k < R->N_steiner && R->steiner_crease[k];
 }
 
 /* qsort comparator: int rows ordered by (x[0], x[1]). */
@@ -117,6 +125,18 @@ int canonical_edge_cluster(int cell_seed, int j1, int j2,
                            const s_points *seeds, const double *seed_weights,
                            const int *nbr, int NB,
                            int32_t out[SV_NBIS], int *ndrop);
+
+/* cell_surface.c */
+/* Every copy of a vertex key in acc[0..N-1] gets the key's smallest double triple
+ * (order (x, y, z)), so a vertex shared by cells is bitwise the same. 1 OK, 0 no memory. */
+int surf_acc_unify_coords(s_surf_acc *acc, int N);
+/* Surface of one cell from the facet fans of its pieces (acc): facets rebuilt from
+ * their corners and triangulated exactly, split into connected components (a pinched
+ * cell yields > 1). Fills *out_meshes (malloc'd; caller frees each + the array) and
+ * *out_n. Returns 1 built, 0 empty, -1 no memory or a surface that cannot be built
+ * (printed; the caller fails the whole diagram). */
+int build_cell_surface(const s_surf_acc *acc, const s_domain_regions *R, int cell_seed,
+                       s_vcell_surface **out_meshes, int *out_n);
 
 /* Clip routes: fill vcells[0..N-1]; 1 OK, 0 failure. */
 int clip_convex_domain(const s_convh *hull, s_point center, const s_points *real_seeds,
