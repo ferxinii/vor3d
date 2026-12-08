@@ -108,6 +108,10 @@ s_scplx dt_builder_end(s_dt_builder *b, bool keep_big_tetra, int *out_Nreal,
  * point location then terminates for any query, giving an exact inside/outside
  * oracle. Returns an empty s_scplx ({0}) on error. */
 s_scplx cdt_tetrahedralize(const s_trimesh *mesh, double TOL, bool keep_exterior);
+/* Same; *out_steiner_edge (malloc'ed, NULL on failure) gets 2 ints per Steiner point
+ * 4 + mesh->points.N + k: the DT ids of the input edge it lies on. */
+s_scplx cdt_tetrahedralize_with_steiner_edges(const s_trimesh *mesh, double TOL, bool keep_exterior,
+                                              int **out_steiner_edge);
 
 
 

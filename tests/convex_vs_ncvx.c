@@ -26,6 +26,7 @@
 
 #include "vor3d.h"
 #include "dt.h"
+#include "clip.h"
 #include "convh.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -57,8 +58,11 @@ static s_vor3d_domain forced_ncvx_domain(const s_trimesh *mesh)
     d.bbox_min         = hull.bbox_min;
     d.bbox_max         = hull.bbox_max;
     free_trimesh(&hull.surface);
+    int *steiner_edge = NULL;
     d.cdt       = malloc(sizeof *d.cdt);
-    *d.cdt      = cdt_tetrahedralize(mesh, TOL, false);
+    *d.cdt      = cdt_tetrahedralize_with_steiner_edges(mesh, TOL, false, &steiner_edge);
+    d.regions   = domain_regions_build(mesh, d.cdt, steiner_edge);
+    free(steiner_edge);
     for (s_ncell *nc = d.cdt->head; nc; nc = nc->next) {
         if (!nc->interior) continue;
         s_point v[4];

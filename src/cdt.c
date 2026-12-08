@@ -3326,6 +3326,13 @@ static s_scplx cdt_build(s_trimesh *working, double TOL, s_cdt_scratch *sc, bool
  * the reason and returns an empty complex. */
 s_scplx cdt_tetrahedralize(const s_trimesh *mesh, double TOL, bool keep_exterior)
 {
+    return cdt_tetrahedralize_with_steiner_edges(mesh, TOL, keep_exterior, NULL);
+}
+
+s_scplx cdt_tetrahedralize_with_steiner_edges(const s_trimesh *mesh, double TOL, bool keep_exterior,
+                                              int **out_steiner_edge)
+{
+    if (out_steiner_edge) *out_steiner_edge = NULL;
     if (!trimesh_is_valid(mesh)) return (s_scplx){0};
 
     s_trimesh working = copy_trimesh(mesh);
@@ -3368,6 +3375,20 @@ s_scplx cdt_tetrahedralize(const s_trimesh *mesh, double TOL, bool keep_exterior
             fprintf(stderr, "cdt_tetrahedralize: face %d (vertices %d, %d, %d) could not be recovered: %s\n",
                     sc.fail_fi, f[0], f[1], f[2], why);
         } else fprintf(stderr, "cdt_tetrahedralize: failed: %s\n", why);
+    }
+
+    /* Steiner point 4 + Nin + k lies on the input edge of lnc_info[4 + Nin + k]. */
+    if (result.head && out_steiner_edge) {
+        const int first = 4 + mesh->points.N, n = result.points.N - first;
+        int *se = (n >= 0 && sc.lnc_info.N == (unsigned)result.points.N)
+                ? malloc(sizeof(int) * (size_t)(2 * n + 1)) : NULL;
+        for (int k = 0; se && k < n; k++) {
+            const s_lnc_info *info = (const s_lnc_info *)dynarray_get_ptr(&sc.lnc_info, (size_t)(first + k));
+            se[2*k] = info->v1;
+            se[2*k+1] = info->v2;
+        }
+        if (se) *out_steiner_edge = se;
+        else free_complex(&result);
     }
 
     cdt_scratch_free(&sc);

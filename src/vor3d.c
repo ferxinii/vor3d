@@ -10,6 +10,7 @@
 #include "predicates_lp.h"
 #include "predicates_lp_power.h"
 #include "predicates_basic.h"
+#include "hlibs/UF.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -22,13 +23,14 @@ bool vor3d_domain_is_valid(const s_vor3d_domain *d)
 {
     if (!d || !trimesh_is_valid(&d->surface) || !convhull_is_valid(&d->convh))
         return false;
-    return d->is_convex || (d->cdt && d->cdt->head != NULL && d->grid.label != NULL);
+    return d->is_convex || (d->cdt && d->cdt->head != NULL && d->grid.label != NULL && d->regions);
 }
 
 void free_vor3d_domain(s_vor3d_domain *d)
 {
     free_trimesh(&d->surface);
     if (d->cdt) { free_complex(d->cdt); free(d->cdt); }
+    domain_regions_free(d->regions);
     trimesh_inside_grid_free(&d->grid);
     free_convhull(&d->convh);
     memset(d, 0, sizeof(s_vor3d_domain));
@@ -103,11 +105,19 @@ s_vor3d_domain vor3d_domain_from_trimesh(const s_vor3d_opts *opts, const s_trime
         return d;
     }
 
-    /* Non-convex: CDT of the interior, for the clip. */
+    /* Non-convex: CDT of the interior, for the clip, and its boundary regions. */
+    int *steiner_edge = NULL;
     d.cdt = malloc(sizeof *d.cdt);
-    if (d.cdt) *d.cdt = cdt_tetrahedralize(mesh, TOL, false);
+    if (d.cdt) *d.cdt = cdt_tetrahedralize_with_steiner_edges(mesh, TOL, false, &steiner_edge);
     if (!d.cdt || !d.cdt->head) {
         fprintf(stderr, "vor3d_domain_from_trimesh: tetrahedralization failed\n");
+        free_vor3d_domain(&d);
+        return (s_vor3d_domain){0};
+    }
+    d.regions = domain_regions_build(mesh, d.cdt, steiner_edge);
+    free(steiner_edge);
+    if (!d.regions) {
+        fprintf(stderr, "vor3d_domain_from_trimesh: boundary regions failed\n");
         free_vor3d_domain(&d);
         return (s_vor3d_domain){0};
     }
@@ -131,6 +141,181 @@ s_vor3d_domain vor3d_domain_from_trimesh(const s_vor3d_opts *opts, const s_trime
         return (s_vor3d_domain){0};
     }
     return d;
+}
+
+
+/* ---- Boundary regions of a non-convex domain ---- */
+
+/* Faces abc and abd (shared edge ab) continue each other in one plane: coplanar,
+ * c and d on opposite sides of ab, seen in a coordinate plane where abc is not flat. */
+static bool faces_continue_flat(s_point a, s_point b, s_point c, s_point d)
+{
+    if (orient3d(a.x,a.y,a.z, b.x,b.y,b.z, c.x,c.y,c.z, d.x,d.y,d.z) != 0) return false;
+    for (int k = 0; k < 3; k++) {
+        int u = (k + 1) % 3, v = (k + 2) % 3;
+        int oc = orient2d(a.coords[u],a.coords[v], b.coords[u],b.coords[v], c.coords[u],c.coords[v]);
+        if (oc == 0) continue;
+        return orient2d(a.coords[u],a.coords[v], b.coords[u],b.coords[v], d.coords[u],d.coords[v]) == -oc;
+    }
+    return false;   /* abc is a degenerate triangle */
+}
+
+/* CDT vertex v lies on input face f (corners of f in DT ids: F + 4). A Steiner
+ * point lies on f iff both ends of its input edge are corners of f. */
+static bool vertex_on_input_face(const s_trimesh *m, const int *steiner_edge, int f, int v)
+{
+    const int *F = m->faces + 3 * f;
+    int nin = m->points.N;
+    if (v < nin + 4) return F[0] == v - 4 || F[1] == v - 4 || F[2] == v - 4;
+    const int *e = steiner_edge + 2 * (v - nin - 4);
+    int hit = 0;
+    for (int k = 0; k < 3; k++) hit += (F[k] == e[0] - 4) + (F[k] == e[1] - 4);
+    return hit == 2;
+}
+
+static int cmp_row3(const void *a, const void *b)
+{
+    const int *x = a, *y = b;
+    for (int k = 0; k < 3; k++) if (x[k] != y[k]) return (x[k] > y[k]) - (x[k] < y[k]);
+    return 0;
+}
+
+static void sort3(int *v)
+{
+    int t;
+    if (v[0] > v[1]) { t = v[0]; v[0] = v[1]; v[1] = t; }
+    if (v[1] > v[2]) { t = v[1]; v[1] = v[2]; v[2] = t; }
+    if (v[0] > v[1]) { t = v[0]; v[0] = v[1]; v[1] = t; }
+}
+
+s_domain_regions *domain_regions_build(const s_trimesh *m, const s_scplx *cdt, const int *steiner_edge)
+{
+    const int nv = m->points.N, nf = m->Nf;
+    s_domain_regions *R = calloc(1, sizeof *R);
+    int *parent = malloc(sizeof(int) * (size_t)nf), *rank = malloc(sizeof(int) * (size_t)nf);
+    int *vf_off = calloc((size_t)nv + 1, sizeof(int)), *vf = malloc(sizeof(int) * (size_t)(3 * nf));
+    int *first = malloc(sizeof(int) * (size_t)nv);
+    int *erow = NULL;
+    bool ok = false;
+    if (!R || !parent || !rank || !vf_off || !vf || !first) goto done;
+    R->N_input = nv;
+    R->face_region = malloc(sizeof(int) * (size_t)nf);
+    R->corner = calloc((size_t)nv, 1);
+    if (!R->face_region || !R->corner) goto done;
+
+    /* Regions: union faces across edges where they continue flat (exact). */
+    UF_initialize(nf, parent, rank);
+    for (int f = 0; f < nf; f++)
+        for (int j = 0; j < 3; j++) {
+            int g = m->adjacency[3*f + j];
+            if (g <= f) continue;
+            int a = m->faces[3*f + (j+1)%3], b = m->faces[3*f + (j+2)%3], c = m->faces[3*f + j];
+            int d = m->faces[3*g] + m->faces[3*g+1] + m->faces[3*g+2] - a - b;
+            const s_point *P = m->points.p;
+            if (faces_continue_flat(P[a], P[b], P[c], P[d])) UF_union(f, g, parent, rank);
+        }
+    R->N_regions = UF_count_sets_and_label(nf, parent, R->face_region);
+
+    /* Corners, and the faces around each input vertex (CSR). */
+    for (int v = 0; v < nv; v++) first[v] = -1;
+    for (int f = 0; f < nf; f++)
+        for (int k = 0; k < 3; k++) {
+            int v = m->faces[3*f + k], r = R->face_region[f];
+            if (first[v] < 0) first[v] = r;
+            else if (first[v] != r) R->corner[v] = 1;
+            vf_off[v + 1]++;
+        }
+    for (int v = 0; v < nv; v++) vf_off[v + 1] += vf_off[v];
+    for (int v = 0; v < nv; v++) first[v] = vf_off[v];
+    for (int f = 0; f < nf; f++)
+        for (int k = 0; k < 3; k++) vf[first[m->faces[3*f + k]]++] = f;
+
+    /* Boundary CDT faces: each lies in exactly one input face, found from the
+     * faces around one of its vertices (an input vertex, else a Steiner point's
+     * edge end). */
+    int nb = 0;
+    for (const s_ncell *nc = cdt->head; nc; nc = nc->next)
+        if (nc->interior)
+            for (int f = 0; f < 4; f++) nb += !nc->opposite[f] || !nc->opposite[f]->interior;
+    R->bface = malloc(sizeof(int) * (size_t)(4 * nb + 1));
+    erow = malloc(sizeof(int) * (size_t)(9 * nb + 1));
+    if (!R->bface || !erow) goto done;
+    for (const s_ncell *nc = cdt->head; nc; nc = nc->next) {
+        if (!nc->interior) continue;
+        for (int f = 0; f < 4; f++) {
+            if (nc->opposite[f] && nc->opposite[f]->interior) continue;
+            int t[3], n = 0;
+            for (int k = 0; k < 4; k++) if (k != f) t[n++] = nc->vertex_id[k];
+            sort3(t);
+            int p = t[0] < nv + 4 ? t[0] - 4 : steiner_edge[2 * (t[0] - nv - 4)] - 4;
+            int in = -1;
+            for (int q = vf_off[p]; q < vf_off[p + 1] && in < 0; q++) {
+                int g = vf[q];
+                if (vertex_on_input_face(m, steiner_edge, g, t[0]) &&
+                    vertex_on_input_face(m, steiner_edge, g, t[1]) &&
+                    vertex_on_input_face(m, steiner_edge, g, t[2])) in = g;
+            }
+            if (in < 0) {
+                fprintf(stderr, "domain_regions_build: boundary face (%d, %d, %d) lies in no input face\n",
+                        t[0], t[1], t[2]);
+                goto done;
+            }
+            int *row = R->bface + 4 * R->N_bface++;
+            row[0] = t[0]; row[1] = t[1]; row[2] = t[2]; row[3] = R->face_region[in];
+        }
+    }
+    qsort(R->bface, (size_t)R->N_bface, sizeof(int[4]), cmp_row3);
+
+    /* Boundary CDT edges: a crease iff the boundary faces around it differ in region. */
+    for (int i = 0; i < R->N_bface; i++) {
+        const int *t = R->bface + 4 * i;
+        int e[3][2] = { { t[0], t[1] }, { t[0], t[2] }, { t[1], t[2] } };
+        for (int k = 0; k < 3; k++) {
+            int *row = erow + 3 * (3 * i + k);
+            row[0] = e[k][0]; row[1] = e[k][1]; row[2] = t[3];
+        }
+    }
+    qsort(erow, (size_t)(3 * R->N_bface), sizeof(int[3]), cmp_row3);
+    R->bedge = erow;
+    erow = NULL;
+    for (int i = 0, n = 3 * R->N_bface; i < n; ) {
+        int j = i + 1;
+        while (j < n && R->bedge[3*j] == R->bedge[3*i] && R->bedge[3*j+1] == R->bedge[3*i+1]) j++;
+        int *row = R->bedge + 3 * R->N_bedge++;
+        int crease = R->bedge[3*(j-1)+2] != R->bedge[3*i+2];   /* rows sorted by region */
+        row[0] = R->bedge[3*i]; row[1] = R->bedge[3*i+1]; row[2] = crease;
+        i = j;
+    }
+    int *shrunk = realloc(R->bedge, sizeof(int) * (size_t)(3 * R->N_bedge + 1));
+    if (shrunk) R->bedge = shrunk;
+    ok = true;
+
+done:
+    free(parent); free(rank); free(vf_off); free(vf); free(first); free(erow);
+    if (!ok) { domain_regions_free(R); return NULL; }
+    return R;
+}
+
+void domain_regions_free(s_domain_regions *R)
+{
+    if (!R) return;
+    free(R->face_region); free(R->corner); free(R->bface); free(R->bedge);
+    free(R);
+}
+
+int domain_face_region(const s_domain_regions *R, int a, int b, int c)
+{
+    int key[3] = { a, b, c };
+    sort3(key);
+    const int *row = bsearch(key, R->bface, (size_t)R->N_bface, sizeof(int[4]), cmp_row3);
+    return row ? row[3] : -1;
+}
+
+int domain_edge_kind(const s_domain_regions *R, int a, int b)
+{
+    int key[2] = { a < b ? a : b, a < b ? b : a };
+    const int *row = bsearch(key, R->bedge, (size_t)R->N_bedge, sizeof(int[3]), cmp_edge_ab);
+    return row ? row[2] : -1;
 }
 
 

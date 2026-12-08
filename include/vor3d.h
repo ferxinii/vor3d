@@ -52,6 +52,7 @@ typedef struct vor3d_domain {
     double     volume;
     struct simplical_complex *cdt; /* non-convex only (private); NULL when convex */
     s_trimesh_inside_grid grid;    /* non-convex only: classification grid of surface */
+    struct domain_regions *regions;/* non-convex only (private): flat patches of surface */
 } s_vor3d_domain;
 
 

@@ -44,6 +44,37 @@ struct vdiagram_locate {
     s_moved_tet *moved;       /* moved[moved_off[i] .. moved_off[i+1]-1] */
 };
 
+/* Facts about a non-convex domain's boundary that cell surfaces need, in CDT ids
+ * (input vertex v is CDT id v + 4, larger ids are Steiner points on input edges).
+ * A region is a maximal edge-connected set of exactly coplanar input faces that
+ * continue each other across their shared edges (a flat patch of the boundary). */
+typedef struct domain_regions {
+    int      N_input;      /* input vertices: CDT ids 4 .. N_input + 3 */
+    int      N_regions;
+    int     *face_region;  /* per input face */
+    uint8_t *corner;       /* per input vertex: 1 iff its faces lie in >= 2 regions */
+    int      N_bface;
+    int     *bface;        /* sorted rows {a, b, c, region}, a < b < c: boundary CDT faces */
+    int      N_bedge;
+    int     *bedge;        /* sorted rows {a, b, crease}, a < b: boundary CDT edges;
+                              crease = 1 iff its boundary faces lie in >= 2 regions */
+} s_domain_regions;
+
+/* vor3d.c */
+/* NULL on no memory or on a boundary face that lies in no input face (internal error). */
+s_domain_regions *domain_regions_build(const s_trimesh *surface, const s_scplx *cdt,
+                                       const int *steiner_edge);
+void domain_regions_free(s_domain_regions *R);
+/* Region of boundary CDT face {a, b, c} (any order), -1 if it is not one. */
+int domain_face_region(const s_domain_regions *R, int a, int b, int c);
+/* Boundary CDT edge {a, b} (any order): -1 not one, 0 inside a region, 1 crease. */
+int domain_edge_kind(const s_domain_regions *R, int a, int b);
+/* CDT vertex v is an input vertex whose faces lie in >= 2 regions. */
+static inline bool domain_vertex_is_corner(const s_domain_regions *R, int v)
+{
+    return v >= 4 && v < R->N_input + 4 && R->corner[v - 4];
+}
+
 /* qsort comparator: int rows ordered by (x[0], x[1]). */
 static inline int cmp_edge_ab(const void *a, const void *b)
 {
