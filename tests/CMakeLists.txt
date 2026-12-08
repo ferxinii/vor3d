@@ -21,6 +21,7 @@ set(VOR3D_TESTS
     "facet_tri|tests/facet_tri.c|"
     "find_cell|tests/find_cell.c|"
     "merge_strays|tests/merge_strays.c|"
+    "cell_surfaces|tests/cell_surfaces.c|"
     "convex_slivers|tests/convex_slivers.c|"
     "rounded_tets|tests/rounded_tets.c|tests/meshes/rounded_slot_1.obj tests/meshes/rounded_slot_2.obj tests/meshes/rounded_slot_3.obj tests/meshes/rounded_slot_4.obj tests/meshes/rounded_lshape.obj tests/meshes/rounded_ushape.obj tests/meshes/rounded_cross.obj tests/meshes/cdt_thin_slot.obj"
     "scale_invariance|tests/scale_invariance.c|"
