@@ -191,7 +191,7 @@ static int cvx_dom_build(const s_convh *hull, s_point W, const int *fadj,
     D->rep    = malloc(sizeof(int) * (size_t)(Nf ? Nf : 1));
     D->esub   = malloc(sizeof(int) * 4 * (size_t)(n_hull_edges ? n_hull_edges : 1));
     D->vc_off = calloc((size_t)nv + 1, sizeof(int));
-    D->vc     = malloc(sizeof(int) * (size_t)(3 * Nf ? 3 * Nf : 1));
+    D->vc     = malloc(sizeof(int) * (size_t)(Nf ? 3 * Nf : 1));
     D->pair   = malloc(sizeof(int) * 6 * (size_t)(n_hull_edges ? n_hull_edges : 1));
     D->ediff  = malloc(3 * (size_t)(Nf ? Nf : 1));
     if (!par || !D->cls || !D->tri || !D->tsgn || !D->rep || !D->esub || !D->vc_off || !D->vc || !D->pair || !D->ediff) {
@@ -1098,8 +1098,8 @@ int clip_convex_domain(const s_convh *hull, s_point center, const s_points *real
         if (d2 > Rup) Rup = d2;
     }
     Rup = sqrt(Rup) * (1 + 8 * CVX_U);
-    s_pc_geom Gint = { NULL, {0}, real_seeds, { -1, -1, -1, -1 }, NULL, NULL, 0 };
-    s_pc_geom Gbnd = { NULL, {0}, real_seeds, { -1, -1, -1, -1 }, &D.pd, NULL, 0 };
+    s_pc_geom Gint = { .seeds = real_seeds, .coinc = { -1, -1, -1, -1 } };
+    s_pc_geom Gbnd = { .seeds = real_seeds, .coinc = { -1, -1, -1, -1 }, .dom = &D.pd };
 
     for (s_ncell *t = seed_dt->head; t; t = t->next) {
         int has_aux = 0;

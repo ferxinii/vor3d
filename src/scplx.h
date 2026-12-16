@@ -93,7 +93,7 @@ s_ncell *malloc_ncell(s_scplx *scplx);            /* zeroed cell from scplx's po
 void free_ncell(s_scplx *scplx, s_ncell *ncell);  /* return cell to scplx's pool */
 
 int ncells_incident_face(s_scplx *scplx, s_ncell *ncell, int dim_face,
-                         const int *v_localid, s_dynarray *out);
+                         const int v_localid[3-dim_face], s_dynarray *out);
 int vertex_neighbors(s_scplx *scplx, int v_global,
                      s_ncell *start_cell, int v_local,
                      int skip_below, s_dynarray *out_ids,  /* ids >= skip_below are ignored */

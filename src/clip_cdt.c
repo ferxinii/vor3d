@@ -1126,8 +1126,8 @@ static int merge_stray_components(const s_points *real_seeds, const s_points *cd
     int Nedge = (int)edges.N;
     const s_ms_edge *ea = (const s_ms_edge *)edges.items;
     int    *adj_off = calloc((size_t)Nnode + 1, sizeof(int));
-    int    *adj_nbr = malloc((size_t)(2 * Nedge ? 2 * Nedge : 1) * sizeof(int));
-    double *adj_w   = malloc((size_t)(2 * Nedge ? 2 * Nedge : 1) * sizeof(double));
+    int    *adj_nbr = malloc((size_t)(Nedge ? 2 * Nedge : 1) * sizeof(int));
+    double *adj_w   = malloc((size_t)(Nedge ? 2 * Nedge : 1) * sizeof(double));
     if (!adj_off || !adj_nbr || !adj_w) { dynarray_free(&edges); free(adj_off); free(adj_nbr); free(adj_w); goto cleanup; }
     for (int e = 0; e < Nedge; e++) { adj_off[ea[e].u + 1]++; adj_off[ea[e].v + 1]++; }
     for (int i = 0; i < Nnode; i++) adj_off[i + 1] += adj_off[i];

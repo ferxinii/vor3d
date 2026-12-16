@@ -755,7 +755,7 @@ static int facet_ring(s_cdt_scratch *sc, int fi, const int corner[3])
         int ca = corner[e], cb = corner[(e+1)%3];
         int oei = -1;
         for (int k = 0; k < 3 && oei < 0; k++) {
-            int oe[2]; dynarray_get_value(&sc->orig_edges, (size_t)fe[k], oe);
+            int oe[2] = {-1, -1}; dynarray_get_value(&sc->orig_edges, (size_t)fe[k], oe);
             if ((oe[0]==ca && oe[1]==cb) || (oe[0]==cb && oe[1]==ca)) oei = fe[k];
         }
         if (oei < 0) return 0;
@@ -1267,7 +1267,7 @@ static int try_cavity_expansion(s_scplx *dt,
      * matched shell radii make cocircular in-plane sets common).  Sorting
      * l2g ascending makes the tie-breaking identical in both halves. */
     for (int i = 0; i < n; i++) {
-        int g; dynarray_get_value(&C->verts, i, &g);
+        int g = -1; dynarray_get_value(&C->verts, i, &g);
         l2g[i] = g;
     }
     qsort(l2g, (size_t)n, sizeof(int), int_cmp_asc);
@@ -1309,9 +1309,12 @@ static int try_cavity_expansion(s_scplx *dt,
         s_point bb_lo = lpts_arr[0], bb_hi = lpts_arr[0];
         for (int i = 1; i < n; i++) {
             s_point q = lpts_arr[i];
-            if (q.x < bb_lo.x) bb_lo.x = q.x;  if (q.x > bb_hi.x) bb_hi.x = q.x;
-            if (q.y < bb_lo.y) bb_lo.y = q.y;  if (q.y > bb_hi.y) bb_hi.y = q.y;
-            if (q.z < bb_lo.z) bb_lo.z = q.z;  if (q.z > bb_hi.z) bb_hi.z = q.z;
+            if (q.x < bb_lo.x) bb_lo.x = q.x;
+            if (q.x > bb_hi.x) bb_hi.x = q.x;
+            if (q.y < bb_lo.y) bb_lo.y = q.y;
+            if (q.y > bb_hi.y) bb_hi.y = q.y;
+            if (q.z < bb_lo.z) bb_lo.z = q.z;
+            if (q.z > bb_hi.z) bb_hi.z = q.z;
         }
         {
             const double inflate = 1e6;

@@ -514,7 +514,7 @@ void free_alpha_shape(s_alpha_shape *as)
     if (!as) return;
     free_trimesh(&as->surface);
     free_tetmesh(&as->tets);
-    *as = (s_alpha_shape){ .surface = trimesh_NAN, .alpha = NAN };
+    *as = (s_alpha_shape){ .alpha = NAN };
 }
 
 s_alpha_shape alpha_shape_3d(const s_vor3d_opts *opts, const s_points *pts,
@@ -522,7 +522,7 @@ s_alpha_shape alpha_shape_3d(const s_vor3d_opts *opts, const s_points *pts,
 {
     const s_vor3d_opts c = opts ? *opts : (s_vor3d_opts){0};
     const bool want_tets = c.alpha_shape_return_tets;
-    const s_alpha_shape FAIL = { .surface = trimesh_NAN, .alpha = NAN };
+    const s_alpha_shape FAIL = { .alpha = NAN };
     int N_in = pts ? pts->N : 0;
     if (out_kept_idx) for (int i = 0; i < N_in; i++) out_kept_idx[i] = -1;
     if (!pts || pts->N < 4) return FAIL;

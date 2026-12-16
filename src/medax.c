@@ -493,7 +493,7 @@ static s_medax emit_medax(const s_scplx *dt, const s_trimesh *mesh,
 {
     s_dynarray pts = dynarray_initialize(sizeof(s_point), 1024);
     s_dynarray rad = dynarray_initialize(sizeof(double), 1024);
-    s_hash_table tet2node;                 /* tet pointer -> emitted node index */
+    s_hash_table tet2node = {0};               /* tet pointer -> emitted node index */
     if (!pts.items || !rad.items) {
         dynarray_free(&pts); dynarray_free(&rad);
         return MEDAX_INVALID;

@@ -19,6 +19,7 @@
 #include <stdbool.h>
 #include <stdio.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdalign.h>
 
 
@@ -146,6 +147,7 @@ static inline bool entry_is_in_arena(const s_hash_table *ht, const s_hash_entry 
 static inline int hash_init(s_hash_table *ht, size_t key_size, size_t value_size, size_t nbuckets, size_t expected_entries, f_hash_func hash, f_hash_key_cmp equals, f_hash_value_free value_free)
 {
     if (nbuckets < 1) { fprintf(stderr, "hash_init: nbuckets needs to be >= 1.\n"); return 0; }
+    if (nbuckets > PTRDIFF_MAX / sizeof(s_hash_entry*)) { fprintf(stderr, "hash_init: nbuckets too large.\n"); return 0; }
     ht->buckets = calloc(nbuckets, sizeof(s_hash_entry*));
     if (!ht->buckets) return 0;
 

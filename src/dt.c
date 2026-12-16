@@ -270,6 +270,9 @@ static bool locally_delaunay_o(const s_scplx *scplx, const s_ncell *ncell, int i
         case DELAUNAY_TEST_NONSTRICT:
             if (in1 != 1) return true;
             else return false;
+        default:
+            assert(0 && "locally_delaunay_o: bad test type");
+            return false;
     }
 }
 

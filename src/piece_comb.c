@@ -183,6 +183,7 @@ int pcomb_build(const s_point *pts, const s_vlabel *labels, int n,
     int *flip = NULL, *eown = NULL, *queue = NULL;
     uint64_t *bits = NULL; char *adj = NULL;
 #define PC_FAIL(ST, WHY) do { P->status = (ST); P->why = (WHY); goto out; } while (0)
+    if (n < 0) PC_FAIL(PC_BAD, "negative candidate count");
     for (int i = 0; i < n; i++) if (labels[i].ovf) PC_FAIL(PC_INCOMPLETE, "ovf");
     size_t ntot = 0;
     for (int i = 0; i < n; i++) ntot += (size_t)pc_nclass_bound(&labels[i], G);
