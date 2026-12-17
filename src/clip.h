@@ -94,7 +94,7 @@ static inline int cmp_edge_ab(const void *a, const void *b)
 /* seed_dt.c */
 /* Seed DT: the seeds plus 8 far auxiliary points; real seeds packed first (*out_N). */
 int build_seed_dt(const s_points *seeds, const double *weights,
-                  s_point mn, s_point mx, double TOL, const s_vor3d_opts *opts,
+                  s_point mn, s_point mx, double TOL,
                   int *out_kept_idx, s_scplx *out_dt, int *out_N);
 int build_cell_adjacency(s_scplx *dt, int N, s_cell_adjacency *adj);   /* 1 OK, 0 no memory */
 void free_cell_adjacency(s_cell_adjacency *adj);
@@ -109,6 +109,10 @@ int compute_vertex_owners(const s_points *qpts, const s_points *rs,
 /* degen[v] = 1 iff seed v is in a >= 5-cospherical Delaunay cell (auxiliary points
  * included); NULL on no memory. */
 uint8_t *seed_degenerate_flags(const s_scplx *dt, int N);
+/* Real seeds whose cells can share a point with cell v (Delaunay neighbours + the
+ * other seeds of v's >= 5-cospherical Delaunay cells), CSR; 1 OK, 0 no memory. */
+int seed_near_cells(const s_scplx *dt, const s_cell_adjacency *adj, int N,
+                    int **out_off, int **out_near);
 /* pow_s(X) - pow_t(X), float. */
 double power_diff(s_point X, s_point s, s_point t, double ws, double wt);
 /* Exact order of the crossings of bisectors s/tj and s/tk along segment AB. */
@@ -150,7 +154,10 @@ static inline bool cell_gets_surface(bool skip_surfaces, const bool *want, int i
 int clip_convex_domain(const s_convh *hull, s_point center, const s_points *real_seeds,
                        s_scplx *seed_dt, const s_cell_adjacency *adj, bool skip_surfaces,
                        const bool *want, s_vcell *vcells);
-/* merge_strays: *out_moved_off / *out_moved get the merged tets (both NULL if none). */
+/* merge_strays: *out_moved_off / *out_moved get the merged tets (both NULL if none).
+ * With want, only the cells the wanted ones depend on are clipped (the others may
+ * come back partial). The merged tets then list every part merged into or out of
+ * a wanted cell; any other part listed has an owner that is not wanted. */
 int clip_cdt_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
                     s_scplx *seed_dt, const s_cell_adjacency *adj,
                     bool merge_strays, bool skip_surfaces, const bool *want,

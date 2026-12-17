@@ -837,7 +837,13 @@ static inline int face_is_domain_boundary(const s_ncell *nc, int f)
  * A stray given to an INTERIOR cell is not merged: that cell's facets are single
  * polygons while the stray's are split per tet, so their interface would not
  * cancel. The pass then sets receive[j] = 1 for each such cell j and returns 2
- * with nothing changed; the caller clips those cells per tet and calls it again. */
+ * with nothing changed; the caller clips those cells per tet and calls it again.
+ * Such a cell stays whole in the component graph (one node, its interfaces summed
+ * from the other side), so the labels are the same in every call.
+ * Masked clip (clipped != NULL, per cell): cells not clipped have no pieces. The
+ * pass first checks that every cell the wanted cells depend on is clipped
+ * (merge_closure); if not, it sets todo[j] = 1 for each missing cell j and
+ * returns 3 with nothing changed, and the caller clips them and calls it again. */
 
 static int  ms_find(int *p, int x) { while (p[x] != x) { p[x] = p[p[x]]; x = p[x]; } return x; }
 static void ms_union(int *p, int a, int b)
@@ -847,7 +853,7 @@ static void ms_union(int *p, int a, int b)
 }
 
 typedef struct { int cell; int comp; int is_seed; double volume; } s_ms_node;
-typedef struct { int u, v; double w; } s_ms_edge;
+typedef struct { int u, v; double w; int seq; } s_ms_edge;   /* seq: emission order */
 typedef struct { double w; int owner; int o; int r; } s_ms_heap;
 
 /* (plane, slot) record: per-cell PK_FACE adjacency grouping (piece components). */
@@ -870,6 +876,14 @@ static int ms_edge_cmp(const void *A, const void *B)
     const s_ms_edge *a = (const s_ms_edge *)A, *b = (const s_ms_edge *)B;
     if (a->u != b->u) return a->u - b->u;
     return a->v - b->v;
+}
+
+/* Sort order: by node pair, then in emission order, so an interface area is always
+ * summed in the same order (qsort is not stable). */
+static int ms_edge_order(const void *A, const void *B)
+{
+    int c = ms_edge_cmp(A, B);
+    return c ? c : ((const s_ms_edge *)A)->seq - ((const s_ms_edge *)B)->seq;
 }
 
 /* Max priority by (w desc, owner seed asc, stray node asc): a<b means a is
@@ -943,15 +957,78 @@ static s_ms_twkey ms_tw_key(int cell, const s_surf_tri *tr, const s_surf_vtx *sv
     return k;
 }
 
+/* Push the non-seed nodes next to node nd that are not dep yet (merge_closure). */
+static void push_strays(int nd, const s_ms_node *nodes, const int *adj_off, const int *adj_nbr,
+                        char *dep, int *stk, int *ns)
+{
+    for (int k = adj_off[nd]; k < adj_off[nd + 1]; k++) {
+        int nb = adj_nbr[k];
+        if (nodes[nb].is_seed || dep[nb]) continue;
+        dep[nb] = 1;
+        stk[(*ns)++] = nb;
+    }
+}
+
+/* Masked clip: the nodes the wanted cells depend on (dep) and the cells that must be
+ * clipped for them. dep = the nodes of the wanted cells, the stray clusters
+ * (connected non-seed nodes) touching a dep node, and the strays next to the seed
+ * node of a whole cell next to dep (receiving one re-clips that cell, which changes
+ * the shared vertices of its neighbours). The labels of dep, and the surfaces built
+ * from them, are those of the full clip when every cell with a dep node and every
+ * cell near one is clipped: a cluster's flood reads only its own edges and
+ * the seed nodes around it, and a surface vertex has copies only in near cells
+ * (seed_near_cells: Voronoi neighbours, or mates in a degenerate Delaunay cell).
+ * Sets todo[c] = 1 for each such cell not clipped yet. Returns their number, -1 on
+ * no memory; *out_dep (per node, owned by the caller) is set iff 0. */
+static int merge_closure(int N, int Nnode, const s_ms_node *nodes, const int *node_off,
+                         const int *seed_comp, const char *interior,
+                         const int *adj_off, const int *adj_nbr, const bool *want,
+                         const int *near_off, const int *near_cell,
+                         const char *clipped, char *todo, char **out_dep)
+{
+    char *dep      = calloc((size_t)(Nnode ? Nnode : 1), 1);
+    char *cell_dep = calloc((size_t)N, 1);                   /* cell has a dep node */
+    char *is_near  = calloc((size_t)N, 1);                   /* ... or is near one */
+    int  *stk      = malloc((size_t)(Nnode ? Nnode : 1) * sizeof(int));
+    if (!dep || !cell_dep || !is_near || !stk) {
+        free(dep); free(cell_dep); free(is_near); free(stk);
+        return -1;
+    }
+    int ns = 0, n_todo = 0;
+    for (int nd = 0; nd < Nnode; nd++)
+        if (want[nodes[nd].cell]) { dep[nd] = 1; stk[ns++] = nd; }
+    while (ns > 0) {
+        int nd = stk[--ns], c = nodes[nd].cell;
+        push_strays(nd, nodes, adj_off, adj_nbr, dep, stk, &ns);
+        if (cell_dep[c]) continue;
+        cell_dep[c] = 1;
+        for (int k = near_off[c] - 1; k < near_off[c + 1]; k++) {   /* c, then near cells */
+            int d = k < near_off[c] ? c : near_cell[k];
+            if (is_near[d]) continue;
+            is_near[d] = 1;
+            if (!clipped[d]) { todo[d] = 1; n_todo++; continue; }
+            if (interior[d] && seed_comp[d] >= 0)
+                push_strays(node_off[d] + seed_comp[d], nodes, adj_off, adj_nbr, dep, stk, &ns);
+        }
+    }
+    free(cell_dep); free(is_near); free(stk);
+    if (n_todo) free(dep);
+    else *out_dep = dep;
+    return n_todo;
+}
+
 static int merge_stray_components(const s_points *real_seeds, const s_points *cdt_pts,
                                   const s_domain_regions *R,
                                   int N, s_surf_acc *surf, s_dynarray *pcs,
                                   s_dynarray *piece_tri_off, bool skip_surfaces,
                                   const bool *want, s_vcell *vcells,
-                                  s_dynarray *moved, char *receive)
+                                  s_dynarray *moved, char *receive,
+                                  const char *clipped, const int *near_off, const int *near,
+                                  char *todo)
 {
     int rc = 0;
-    char *interior = NULL;                                      /* one slot, no tet */
+    char *interior = NULL;                                      /* whole at the clip */
+    char *dep = NULL;                                           /* masked: merge_closure */
 
     for (int i = 0; i < N; i++) { vcells[i] = (s_vcell){0}; vcells[i].seed_id = i; }
 
@@ -1044,9 +1121,10 @@ static int merge_stray_components(const s_points *real_seeds, const s_points *cd
     }
 
     /* ---- component-adjacency graph, weight = shared bisector area ----
-     * An interior cell (one slot, no tet) is one component whose facet on a bisector
-     * is one polygon, so a triangle of a clipped cell i on {i,j}, j interior, faces
-     * j's only node. Two clipped cells are clipped against the same tets and their
+     * An interior cell (one slot, no tet; or re-clipped per tet after receiving a
+     * stray, which keeps the weights unchanged) is one component whose facet on a
+     * bisector is one polygon, so a triangle of a clipped cell i on {i,j}, j interior,
+     * faces j's only node. Two clipped cells are clipped against the same tets and their
      * fans start at the min-key vertex, so the region across a triangle is the
      * component of its twin (same plane, same corner keys) in j. Each interface is
      * counted once: from the clipped side, or from the lower cell of a clipped pair.
@@ -1055,7 +1133,7 @@ static int merge_stray_components(const s_points *real_seeds, const s_points *cd
     size_t n_cbis = 0;
     for (int i = 0; i < N; i++) {
         const s_piece_slot *sl = (const s_piece_slot *)piece_tri_off[i].items;
-        interior[i] = piece_tri_off[i].N == 2 && sl[0].tet[0] < 0;
+        interior[i] = (piece_tri_off[i].N == 2 && sl[0].tet[0] < 0) || receive[i] == 2;
         if (interior[i]) continue;
         for (size_t t = 0; t < surf[i].tri.N; t++)
             if (((const s_surf_tri *)dynarray_get_ptr_c(&surf[i].tri, t))->plane.tag == PK_BIS) n_cbis++;
@@ -1085,7 +1163,8 @@ static int merge_stray_components(const s_points *real_seeds, const s_points *cd
                     continue;
                 }
                 int j = tr->plane.a == i ? tr->plane.b : tr->plane.a, v;
-                if (interior[j]) v = node_off[j];
+                if (clipped && !clipped[j]) continue;     /* merge_closure asks for j */
+                if (interior[j]) v = node_off[j] + seed_comp[j];
                 else {
                     if (j < i) continue;
                     s_ms_twkey k = ms_tw_key(j, tr, sv);
@@ -1099,7 +1178,7 @@ static int merge_stray_components(const s_points *real_seeds, const s_points *cd
                 }
                 s_point A = sv[tr->v[0]].p, B = sv[tr->v[1]].p, C = sv[tr->v[2]].p;
                 double w = 0.5 * norm(cross_prod(subtract_points(B, A), subtract_points(C, A)));
-                s_ms_edge ed = { nd < v ? nd : v, nd < v ? v : nd, w };
+                s_ms_edge ed = { nd < v ? nd : v, nd < v ? v : nd, w, (int)raw.N };
                 if (!dynarray_push(&raw, &ed)) graph_ok = 0;
             }
         }
@@ -1107,7 +1186,7 @@ static int merge_stray_components(const s_points *real_seeds, const s_points *cd
     if (!graph_ok) { dynarray_free(&raw); goto cleanup; }
 
     /* Dedup raw edges by node pair, summing weights (interface area). */
-    qsort(raw.items, raw.N, sizeof(s_ms_edge), ms_edge_cmp);
+    qsort(raw.items, raw.N, sizeof(s_ms_edge), ms_edge_order);
     s_dynarray edges = dynarray_initialize(sizeof(s_ms_edge), 64);
     if (!edges.items) { dynarray_free(&raw); goto cleanup; }
     for (unsigned a = 0; a < raw.N; ) {
@@ -1117,7 +1196,7 @@ static int merge_stray_components(const s_points *real_seeds, const s_points *cd
         while (b < raw.N && ms_edge_cmp(dynarray_get_ptr(&raw, b), e0) == 0) {
             w += ((s_ms_edge *)dynarray_get_ptr(&raw, b))->w; b++;
         }
-        s_ms_edge ed = { e0->u, e0->v, w };
+        s_ms_edge ed = { e0->u, e0->v, w, 0 };
         if (!dynarray_push(&edges, &ed)) { dynarray_free(&raw); dynarray_free(&edges); goto cleanup; }
         a = b;
     }
@@ -1143,6 +1222,16 @@ static int merge_stray_components(const s_points *real_seeds, const s_points *cd
     }
     dynarray_free(&edges);
 
+    if (clipped) {
+        int n_todo = merge_closure(N, Nnode, nodes, node_off, seed_comp, interior, adj_off, adj_nbr,
+                                   want, near_off, near, clipped, todo, &dep);
+        if (n_todo != 0) {
+            free(adj_off); free(adj_nbr); free(adj_w);
+            if (n_todo > 0) rc = 3;
+            goto cleanup;
+        }
+    }
+
     /* ---- priority flood (watershed) ---- */
     int *label = malloc((size_t)(Nnode ? Nnode : 1) * sizeof(int));
     s_ms_heap *heap = malloc((size_t)(2 * Nedge + 1) * sizeof(s_ms_heap));
@@ -1163,10 +1252,11 @@ static int merge_stray_components(const s_points *real_seeds, const s_points *cd
             if (label[adj_nbr[k]] < 0)
                 ms_heap_push(heap, &hn, (s_ms_heap){ adj_w[k], top.owner, adj_nbr[k], top.o });
     }
-    for (int nd = 0; nd < Nnode; nd++)
+    for (int nd = 0; nd < Nnode; nd++)          /* masked: a node not in dep may miss edges */
         if (label[nd] < 0) {
-            fprintf(stderr, "merge_stray_components: node %d (cell %d) unreachable; keeping own seed\n",
-                    nd, nodes[nd].cell);
+            if (!clipped || dep[nd])
+                fprintf(stderr, "merge_stray_components: node %d (cell %d) unreachable; keeping own seed\n",
+                        nd, nodes[nd].cell);
             label[nd] = nodes[nd].cell;
         }
 
@@ -1174,7 +1264,9 @@ static int merge_stray_components(const s_points *real_seeds, const s_points *cd
 
     int n_recv = 0;
     for (int nd = 0; nd < Nnode; nd++)
-        if (!nodes[nd].is_seed && interior[label[nd]]) { receive[label[nd]] = 1; n_recv++; }
+        if (!nodes[nd].is_seed && interior[label[nd]] && receive[label[nd]] != 2) {
+            receive[label[nd]] = 1; n_recv++;
+        }
     if (n_recv) { free(label); rc = 2; goto cleanup; }
     if (!skip_surfaces && !surf_acc_unify_coords(surf, N)) { free(label); goto cleanup; }
 
@@ -1334,7 +1426,7 @@ static int merge_stray_components(const s_points *real_seeds, const s_points *cd
     free(label);
 
 cleanup:
-    free(nodes); free(interior);
+    free(nodes); free(interior); free(dep);
     for (int i = 0; piece_comp && i < N; i++) free(piece_comp[i]);
     free(piece_comp); free(ncomp); free(seed_comp); free(node_off);
     return rc;
@@ -1468,12 +1560,129 @@ static int reclip_cell_per_tet(const s_scplx *cdt, int j, const s_points *real_s
     return 1;
 }
 
+/* One clip round of clip_cdt_domain: every cell i with todo[i] is clipped against
+ * the tets it meets, in tet order (interior ones are emitted whole). Interior cells
+ * and cells outside the round are skipped but still expanded through (to every
+ * neighbour), so the flood stays connected and reaches every cell it reaches when
+ * all cells are clipped: a cell gets the same pieces in the same order in any
+ * round. slots (nullable, merge_strays): per-cell piece slots. stamp, queue,
+ * tet_stamp and cb are the caller's. Returns 1 OK, 0 error. */
+static int clip_round(const s_vor3d_domain *domain, const s_points *real_seeds,
+                      s_scplx *seed_dt, const s_cell_adjacency *adj, const char *cellkind,
+                      const char *todo, const int *owner, const char *tie, int *resolved,
+                      int *stamp, s_dynarray *queue, int *tet_stamp, struct clip_cellbuf *cb,
+                      s_surf_acc *surf, s_dynarray *pcs, s_dynarray *slots, double *vol)
+{
+    int N = real_seeds->N;
+    const double *seed_weights = seed_dt->weights;        /* NULL = unweighted */
+    for (s_ncell *nc = domain->cdt->head; nc; nc = nc->next) {
+        if (!nc->interior) continue;              /* skip exterior pockets (flagged CDT) */
+        int ts = ++*tet_stamp;
+        s_point tv[4];
+        extract_vertices_ncell(domain->cdt, nc, tv);
+
+        /* Skip exactly flat tets (no interior: every piece would be flat). */
+        if (orient3d(tv[0].x,tv[0].y,tv[0].z, tv[1].x,tv[1].y,tv[1].z,
+                     tv[2].x,tv[2].y,tv[2].z, tv[3].x,tv[3].y,tv[3].z) == 0) continue;
+
+        s_point c = { .x = (tv[0].x+tv[1].x+tv[2].x+tv[3].x)*0.25,
+                      .y = (tv[0].y+tv[1].y+tv[2].y+tv[3].y)*0.25,
+                      .z = (tv[0].z+tv[1].z+tv[2].z+tv[3].z)*0.25 };
+        queue->N = 0;
+        int o = nearest_seed(seed_dt, real_seeds, seed_weights, adj, N, c);
+        if (o >= 0) { stamp[o] = ts; if (!dynarray_push(queue, &o)) return 0; }
+
+        for (unsigned qh = 0; qh < queue->N; qh++) {
+            int i; dynarray_get_value(queue, qh, &i);
+            int NB = adj->offset[i+1] - adj->offset[i];
+            const int *nbr = NB ? adj->neighbor + adj->offset[i] : NULL;
+            double wi = seed_weights ? seed_weights[i] : 0.0;
+            if (!lp3_vcell_maybe_hits_tet(tv, real_seeds->p[i], real_seeds, seed_weights, wi, nbr, NB))
+                continue;                                 /* frontier */
+
+            int do_expand = 0;
+            if (!cellkind[i] || !todo[i]) {               /* INTERIOR (emitted whole later), */
+                do_expand = 1;                            /* or not clipped in this round */
+            } else {                                      /* BOUNDARY: clip against this tet */
+                int n_vtx  = adj->vtx_off[i+1]  - adj->vtx_off[i];
+                int n_edge = adj->edge_off[i+1] - adj->edge_off[i];
+                const int *vv = n_vtx  ? adj->vtx  + 3 * adj->vtx_off[i] : NULL;
+                const int *ve = n_edge ? adj->edge + 4 * adj->edge_off[i] : NULL;
+                int *rv = resolved ? resolved + adj->vtx_off[i] : NULL;
+                s_pcomb pc;
+                int r = clip_cell_tet(i, real_seeds, seed_weights, adj, vv, n_vtx, ve, n_edge,
+                                      tv, nc->vertex_id, owner, tie, rv, ts, &pc, cb);
+                unsigned bm = 0;
+                for (int f = 0; f < 4; f++) if (face_is_domain_boundary(nc, f)) bm |= 1u << f;
+                int k = r == 1 ? keep_lattice_piece(&pc, cb, i, nc->vertex_id, bm, &surf[i], &pcs[i],
+                                                    slots ? &slots[i] : NULL, &vol[i])
+                               : -1;
+                /* Unweighted: only across the piece's bisector facets. The pieces of a tet
+                 * are connected through them, and a facet lying in a tet face has nothing
+                 * of this tet behind it. Weighted: expand to every neighbour. */
+                int by_facet = k == 1 && !seed_weights, ok = 1;
+                for (int q = 0; by_facet && ok && q < pc.nf; q++) {
+                    int j = pc.fplane[q];
+                    if (j < 0 || pc.fcoinc[q] >= 0 || stamp[j] == ts) continue;
+                    stamp[j] = ts;
+                    ok = dynarray_push(queue, &j);
+                }
+                pcomb_free(&pc);
+                if (k < 0 || !ok) return 0;
+                do_expand = k && !by_facet;
+            }
+            if (do_expand)
+                for (int k = adj->offset[i]; k < adj->offset[i+1]; k++) {
+                    int j = adj->neighbor[k];
+                    if (j >= 0 && j < N && stamp[j] != ts) {
+                        stamp[j] = ts;
+                        if (!dynarray_push(queue, &j)) return 0;
+                    }
+                }
+        }
+    }
+
+    /* Interior cells: build the single whole-cell hull into their accumulator, so
+     * the caller handles interior and boundary cells uniformly. */
+    for (int i = 0; i < N; i++) {
+        if (cellkind[i] || !todo[i]) continue;
+        int n_vtx = adj->vtx_off[i+1] - adj->vtx_off[i];
+        const int *vv = n_vtx ? adj->vtx + 3 * adj->vtx_off[i] : NULL;
+        s_pcomb pc;
+        int nnb = adj->offset[i+1] - adj->offset[i];
+        int r = interior_cell_lattice(i, real_seeds, seed_weights,
+                                      nnb ? adj->neighbor + adj->offset[i] : NULL, nnb,
+                                      vv, n_vtx, &pc, cb);
+        int k = r == 1 ? keep_lattice_piece(&pc, cb, i, NULL, 0, &surf[i], &pcs[i],
+                                            slots ? &slots[i] : NULL, &vol[i])
+                       : -1;
+        pcomb_free(&pc);
+        if (k < 0) return 0;
+    }
+    return 1;
+}
+
+/* Cells of the first clip round, in todo: every cell (want NULL), or the wanted
+ * cells and the cells near them (seed_near_cells), which hold every copy of a
+ * vertex of a wanted cell's surface. */
+static void first_clip_set(const bool *want, const int *near_off, const int *near, int N,
+                           char *todo)
+{
+    for (int i = 0; i < N; i++) todo[i] = !want || want[i];
+    for (int i = 0; i < N && want; i++) {
+        if (!want[i]) continue;
+        for (int k = near_off[i]; k < near_off[i+1]; k++) todo[near[k]] = 1;
+    }
+}
+
 /* Inverse (tet-outer) clip of the whole domain. For each interior CDT tet, find
  * the Voronoi cells that carve it (seed-DT point location of the tet centroid +
  * vertices, then a flood fill over Voronoi adjacency from every cell whose clip is
- * non-empty, see the main clip for which neighbours) and clip each, scattering the
+ * non-empty, see clip_round for which neighbours) and clip each, scattering the
  * pieces into per-cell accumulators. Fills vcells[0..N-1]. No AABBs, no candidate lists.
  * The domain CDT may be interior-only or flagged (exterior pockets are skipped).
+ * With want, only the cells a wanted cell depends on are clipped, and the wanted
+ * cells come out as in the full clip (the caller empties the others).
  * Returns 1 on success, 0 on allocation error. */
 int clip_cdt_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
                     s_scplx *seed_dt, const s_cell_adjacency *adj,
@@ -1501,6 +1710,9 @@ int clip_cdt_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
     s_dynarray  queue = dynarray_initialize(sizeof(int), 64);
     struct clip_cellbuf cb = CLIP_CELLBUF_INIT;
     char *receive = NULL;                                 /* merge_strays: interior cells re-clipped */
+    char *todo    = NULL;                                 /* per cell: clipped in this round */
+    char *clipped = NULL;                                 /* per cell: clipped in an earlier round */
+    int  *near_off = NULL, *near = NULL;                  /* want: seed_near_cells */
     s_hash_table seen; int seen_ok = 0;
     s_dynarray tq = {0};
     if (!pcs || !surf || (merge_strays && !piece_tri_off) ||
@@ -1619,110 +1831,39 @@ int clip_cdt_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
         }
     }
 
-    /* Main clip. Interior cells are skipped (emitted whole below) but
-     * still expanded through, so the flood stays connected. */
-    for (s_ncell *nc = domain->cdt->head; nc; nc = nc->next) {
-        if (!nc->interior) continue;              /* skip exterior pockets (flagged CDT) */
-        tet_stamp++;
-        s_point tv[4];
-        extract_vertices_ncell(domain->cdt, nc, tv);
-
-        /* Skip exactly flat tets (no interior: every piece would be flat). */
-        if (orient3d(tv[0].x,tv[0].y,tv[0].z, tv[1].x,tv[1].y,tv[1].z,
-                     tv[2].x,tv[2].y,tv[2].z, tv[3].x,tv[3].y,tv[3].z) == 0) continue;
-
-        s_point c = { .x = (tv[0].x+tv[1].x+tv[2].x+tv[3].x)*0.25,
-                      .y = (tv[0].y+tv[1].y+tv[2].y+tv[3].y)*0.25,
-                      .z = (tv[0].z+tv[1].z+tv[2].z+tv[3].z)*0.25 };
-        queue.N = 0;
-        int o = nearest_seed(seed_dt, real_seeds, seed_weights, adj, N, c);
-        if (o >= 0) { stamp[o] = tet_stamp; if (!dynarray_push(&queue, &o)) goto err; }
-
-        for (unsigned qh = 0; qh < queue.N; qh++) {
-            int i; dynarray_get_value(&queue, qh, &i);
-            int NB = adj->offset[i+1] - adj->offset[i];
-            const int *nbr = NB ? adj->neighbor + adj->offset[i] : NULL;
-            double wi = seed_weights ? seed_weights[i] : 0.0;
-            if (!lp3_vcell_maybe_hits_tet(tv, real_seeds->p[i], real_seeds, seed_weights, wi, nbr, NB))
-                continue;                                 /* frontier */
-
-            int do_expand = 0;
-            if (!cellkind[i]) {                           /* INTERIOR: emitted whole later */
-                do_expand = 1;
-            } else {                                      /* BOUNDARY: clip against this tet */
-                int n_vtx  = adj->vtx_off[i+1]  - adj->vtx_off[i];
-                int n_edge = adj->edge_off[i+1] - adj->edge_off[i];
-                const int *vv = n_vtx  ? adj->vtx  + 3 * adj->vtx_off[i] : NULL;
-                const int *ve = n_edge ? adj->edge + 4 * adj->edge_off[i] : NULL;
-                int *rv = resolved ? resolved + adj->vtx_off[i] : NULL;
-                s_pcomb pc;
-                int r = clip_cell_tet(i, real_seeds, seed_weights, adj, vv, n_vtx, ve, n_edge,
-                                      tv, nc->vertex_id, owner, tie, rv, tet_stamp, &pc, &cb);
-                unsigned bm = 0;
-                for (int f = 0; f < 4; f++) if (face_is_domain_boundary(nc, f)) bm |= 1u << f;
-                int k = r == 1 ? keep_lattice_piece(&pc, &cb, i, nc->vertex_id, bm, &surf[i], &pcs[i],
-                                                    merge_strays ? &piece_tri_off[i] : NULL, &vol[i])
-                               : -1;
-                /* Unweighted: only across the piece's bisector facets. The pieces of a tet
-                 * are connected through them, and a facet lying in a tet face has nothing
-                 * of this tet behind it. Weighted: expand to every neighbour. */
-                int by_facet = k == 1 && !seed_weights, ok = 1;
-                for (int q = 0; by_facet && ok && q < pc.nf; q++) {
-                    int j = pc.fplane[q];
-                    if (j < 0 || pc.fcoinc[q] >= 0 || stamp[j] == tet_stamp) continue;
-                    stamp[j] = tet_stamp;
-                    ok = dynarray_push(&queue, &j);
-                }
-                pcomb_free(&pc);
-                if (k < 0 || !ok) goto err;
-                do_expand = k && !by_facet;
-            }
-            if (do_expand)
-                for (int k = adj->offset[i]; k < adj->offset[i+1]; k++) {
-                    int j = adj->neighbor[k];
-                    if (j >= 0 && j < N && stamp[j] != tet_stamp) {
-                        stamp[j] = tet_stamp;
-                        if (!dynarray_push(&queue, &j)) goto err;
-                    }
-                }
-        }
-    }
-
-    /* Interior cells: build the single whole-cell hull into their accumulator, so
-     * the transfer loop below handles interior and boundary cells uniformly. */
-    for (int i = 0; i < N; i++) {
-        if (cellkind[i]) continue;
-        int n_vtx = adj->vtx_off[i+1] - adj->vtx_off[i];
-        const int *vv = n_vtx ? adj->vtx + 3 * adj->vtx_off[i] : NULL;
-        s_pcomb pc;
-        int nnb = adj->offset[i+1] - adj->offset[i];
-        int r = interior_cell_lattice(i, real_seeds, seed_weights,
-                                      nnb ? adj->neighbor + adj->offset[i] : NULL, nnb,
-                                      vv, n_vtx, &pc, &cb);
-        int k = r == 1 ? keep_lattice_piece(&pc, &cb, i, NULL, 0, &surf[i], &pcs[i],
-                                            merge_strays ? &piece_tri_off[i] : NULL, &vol[i])
-                       : -1;
-        pcomb_free(&pc);
-        if (k < 0) goto err;
-    }
-
+    /* Clip rounds. A masked clip starts from first_clip_set and clips the cells
+     * merge_stray_components asks for in further rounds (each adds cells, so they
+     * end); otherwise one round clips every cell. */
+    if (!(todo = calloc((size_t)N, 1)) || !(clipped = calloc((size_t)N, 1))) goto err;
+    if (want && !seed_near_cells(seed_dt, adj, N, &near_off, &near)) goto err;
+    first_clip_set(want, near_off, near, N, todo);
     if (merge_strays) {
-        /* Close each cell's piece_tri_off with the final offset (= end of
-         * the last piece's triangles), now that all pieces are emitted. */
+        moved = dynarray_initialize(sizeof(s_ms_moved), 16);
+        if (!moved.items || !(receive = calloc((size_t)N, 1))) goto err;
+    }
+    for (;;) {
+        if (!clip_round(domain, real_seeds, seed_dt, adj, cellkind, todo, owner, tie, resolved,
+                        stamp, &queue, &tet_stamp, &cb, surf, pcs,
+                        merge_strays ? piece_tri_off : NULL, vol)) goto err;
+        if (!merge_strays) break;
+
+        /* Close each clipped cell's piece_tri_off with the final offset (= end of
+         * the last piece's triangles), now that all its pieces are emitted. */
         for (int i = 0; i < N; i++) {
+            if (!todo[i]) continue;
             s_piece_slot sl = { (int)surf[i].tri.N, (int)surf[i].vtx.N, -1, 0.0, { -1, -1, -1, -1 } };
             if (!dynarray_push(&piece_tri_off[i], &sl)) goto err;
+            todo[i] = 0; clipped[i] = 1;
         }
         /* Reassign stray components so each seed owns one connected
          * region. Fills vcells[] and MOVES the pieces out of pcs[] on success. */
-        moved = dynarray_initialize(sizeof(s_ms_moved), 16);
-        if (!moved.items || !(receive = calloc((size_t)N, 1))) goto err;
-        for (;;) {   /* ends: each round clips at least one more interior cell */
-            int r = merge_stray_components(real_seeds, &domain->cdt->points, domain->regions,
-                                           N, surf, pcs, piece_tri_off, skip_surfaces, want,
-                                           vcells, &moved, receive);
-            if (r == 1) break;
-            if (r != 2) goto err;   /* pieces still owned by pcs[]; err path frees them */
+        int r;
+        for (;;) {   /* ends: each pass re-clips at least one more interior cell */
+            r = merge_stray_components(real_seeds, &domain->cdt->points, domain->regions,
+                                       N, surf, pcs, piece_tri_off, skip_surfaces, want,
+                                       vcells, &moved, receive, want ? clipped : NULL,
+                                       near_off, near, todo);
+            if (r != 2) break;
             if (!seen_ok) {
                 if (!(seen_ok = hash_init(&seen, sizeof(s_ncell *), sizeof(int), 4096, 1024,
                                           ptr_hash, ptr_equals, NULL))) goto err;
@@ -1742,6 +1883,11 @@ int clip_cdt_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
             }
             if (!n_new) goto err;
         }
+        if (r == 1) break;
+        if (r != 3) goto err;   /* pieces still owned by pcs[]; err path frees them */
+    }
+
+    if (merge_strays) {
         for (int i = 0; i < N; i++) {
             dynarray_free(&pcs[i]);          /* buffer only; s_convh moved into vcells */
             surf_acc_free(&surf[i]);
@@ -1795,7 +1941,9 @@ int clip_cdt_domain(const s_vor3d_domain *domain, const s_points *real_seeds,
     CLIP_CELLBUF_FREE(cb);
     free(owner); free(tie); free(resolved); free(cellkind);
     free(pcs); free(surf); free(piece_tri_off); free(vol); free(stamp);
-    free(receive); if (seen_ok) hash_free(&seen); dynarray_free(&tq);
+    free(receive); free(todo); free(clipped); free(near_off); free(near);
+    if (seen_ok) hash_free(&seen);
+    dynarray_free(&tq);
     return 1;
 
 err:
@@ -1813,6 +1961,8 @@ err_early:
     CLIP_CELLBUF_FREE(cb);
     free(owner); free(tie); free(resolved); free(cellkind);
     free(pcs); free(surf); free(piece_tri_off); free(vol); free(stamp);
-    free(receive); if (seen_ok) hash_free(&seen); dynarray_free(&tq);
+    free(receive); free(todo); free(clipped); free(near_off); free(near);
+    if (seen_ok) hash_free(&seen);
+    dynarray_free(&tq);
     return 0;
 }

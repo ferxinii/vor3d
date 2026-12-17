@@ -424,56 +424,27 @@ static s_point ncell_centroid(const s_scplx *scplx, const s_ncell *ncell) {
 }
 
 
-/* Integer in [0, n) from the complex's RNG (n >= 1). */
-static int rand_below(const s_scplx *scplx, int n)
-{
-    int k = (int)(scplx->randd01(scplx->rctx) * n);
-    return k < n ? k : n - 1;
-}
-
-/* Fisher-Yates over {0,1,2,3} using the complex's caller-owned RNG. When it is
- * NULL the identity order {0,1,2,3} is used: still deterministic (the walk's
- * loop-detection + brute-force backstop handle any degenerate cycle). */
-static void random_order_04(const s_scplx *scplx, int out[4])
-{
-    for (int ii=0; ii<4; ii++) out[ii] = ii;
-
-    if (!scplx->randd01) return;
-    for (int ii=3; ii>0; ii--) {
-        int jj = rand_below(scplx, ii + 1);
-        int tmp = out[ii];
-        out[ii] = out[jj];
-        out[jj] = tmp;
-    }
-}
-
 /* Shared point-location walk.  If query_id >= 0 the query is the registered
  * point points.p[query_id] and its orientation against each face is computed
  * through the predicate seam BY ID (exact-mode capable; used by
  * insert_one_point).  If query_id < 0 the query is the arbitrary coordinate p
  * and uses coordinate orientation (Voronoi callers, always exact_ids==0).  The
  * two are bit-identical when scplx->exact_ids == 0.  The o1 (opposite-vertex)
- * test is always a vertex, so it always goes through the seam by id. */
+ * test is always a vertex, so it always goes through the seam by id.
+ * Deterministic: the walk starts at the hint's tet, else at the first vertex
+ * that has one, else at head, and tries the faces in order 0..3; a cycle
+ * (degenerate geometry) is caught by the loop detection below. */
 static s_ncell *in_ncell_walk_core(const s_scplx *scplx, s_point p, int query_id)
 {
     assert(scplx->N_ncells >= 1 && "N_ncells < 1");
     s_ncell *current = scplx->head;
     int hint = scplx->walk_hint_vid;
-    /* The RNG state (rctx) is caller-owned, so drawing through a const complex
-     * is legal. NULL randd01 => start at index 0 / head (deterministic). */
-    const bool rng = scplx->randd01 != NULL;
     if (scplx->point2tet && hint >= 0 && hint < scplx->points.N &&
         scplx->point2tet[hint]) {
         current = scplx->point2tet[hint];
     } else if (scplx->point2tet) {
-        int randi = rng ? rand_below(scplx, scplx->points.N) : 0;
-        for (int ii = 0; ii < scplx->points.N; ii++) {
-            int idx = (randi + ii) % scplx->points.N;
-            if (scplx->point2tet[idx]) { current = scplx->point2tet[idx]; break; }
-        }
-    } else {
-        int randi = rng ? rand_below(scplx, scplx->N_ncells) : 0;
-        for (int ii = 0; ii < randi; ii++) current = current->next;
+        for (int ii = 0; ii < scplx->points.N; ii++)
+            if (scplx->point2tet[ii]) { current = scplx->point2tet[ii]; break; }
     }
 
     s_point facet_vertices[3];
@@ -492,10 +463,7 @@ static s_ncell *in_ncell_walk_core(const s_scplx *scplx, s_point p, int query_id
         return bruteforce_find_ncell_containing(scplx, p);
     current->walk_token = wstamp;
 
-    int order[4]; random_order_04(scplx, order);
-    for (int kk=0; kk<4; kk++) {  /* Visit faces in random order to prevent loops ? */
-        int ii = order[kk];
-
+    for (int ii=0; ii<4; ii++) {
         s_ncell *next = current->opposite[ii];  /* NULL == boundary (hull) face */
 
         int fids[3]; extract_ids_face(current, 2, &ii, fids);
@@ -556,7 +524,7 @@ static s_ncell *in_ncell_walk_core(const s_scplx *scplx, s_point p, int query_id
  * tet pointer -- flips free tets, but point2tet is maintained through every
  * flip) so the next walk starts there.  Consecutive spatially coherent queries
  * (BRIO-style insertion, per-vertex owner scans) then walk O(1) tets instead
- * of O(n^1/3) from a random start.  The stamp is mutable scratch on a
+ * of O(n^1/3) from a fixed start.  The stamp is mutable scratch on a
  * logically-const complex, same pattern as walk_stamp above. */
 static s_ncell *in_ncell_walk_impl(const s_scplx *scplx, s_point p, int query_id)
 {

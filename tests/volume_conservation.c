@@ -65,7 +65,7 @@ int main(int argc, char **argv)
         double worst = 0;
         for (int it = 0; it < iters; it++) {
             s_points seeds = random_seeds_inside(&dom, &rng);
-            s_vdiagram vd = vdiagram_from_seeds(&(s_vor3d_opts){ .randd01 = rnd01, .rctx = &rng }, &dom, &seeds, NULL, NULL);
+            s_vdiagram vd = vdiagram_from_seeds(NULL, &dom, &seeds, NULL, NULL);
             free_points(&seeds);
             if (!vdiagram_is_valid(&vd) || !(fabs(vdiagram_vol_rel_err(&vd)) <= 1e-6)) {
                 fail++;

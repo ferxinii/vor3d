@@ -2,10 +2,15 @@
  * out_kept_idx, with and without diagram_skip_cell_surfaces) against the same
  * diagram without it. A wanted cell is bitwise the same (volume, pieces,
  * surfaces); any other cell is empty; vd.wanted records the mask by cell and
- * vdiagram_vol_rel_err is NaN; seeds, adjacency and vdiagram_find_cell are
- * unchanged. Cases: a convex cube, lshape, a weighted
- * lshape, trefoil with merged stray components; each with a duplicate seed.
- * Built and run by CTest. Exit 0 = all pass. */
+ * vdiagram_vol_rel_err is NaN; seeds and adjacency are unchanged;
+ * vdiagram_find_cell gives the same wanted cell, VDIAGRAM_CELL_UNWANTED for a
+ * point of another cell, -1 outside. Masks: every 3rd seed, and a sparse one
+ * (every 17th) that leaves most cells unclipped. Cases with random seeds (each
+ * with a duplicate seed): a convex cube, lshape, a weighted lshape, trefoil with
+ * merged stray components (a stray cluster reaches beyond the wanted cells'
+ * neighbours, so the clip takes a second round). Cases with 5^3 seed lattices
+ * and merged strays (cospherical seeds, strays received by whole cells):
+ * ushape, unweighted and weighted. Built and run by CTest. Exit 0 = all pass. */
 
 #include "vor3d.h"
 #include <stdio.h>
@@ -13,7 +18,7 @@
 #include <string.h>
 #include <math.h>
 
-static double rnd(void *ctx) { (void)ctx; return rand() / (RAND_MAX + 1.0); }
+static double rnd(void) { return rand() / (RAND_MAX + 1.0); }
 
 static bool same_points(const s_points *a, const s_points *b)
 {
@@ -49,13 +54,6 @@ static bool is_empty(const s_vcell *c, int i)
            c->N_surface == 0 && !c->surface;
 }
 
-static s_vdiagram build(s_vor3d_opts o, const s_vor3d_domain *D, const s_points *S,
-                        const double *w, int *kept)
-{
-    srand(11);   /* the same walks in every build */
-    return vdiagram_from_seeds(&o, D, S, w, kept);
-}
-
 /* Masked diagram m against the full diagram f (kept: input seed -> slot). */
 static int compare(const char *name, const s_vor3d_domain *D, const s_vdiagram *f,
                    const s_vdiagram *m, const int *kept, const bool *want, int n_in,
@@ -85,23 +83,48 @@ static int compare(const char *name, const s_vor3d_domain *D, const s_vdiagram *
             n_bad += !same_cell(a, b);
         }
     }
-    int n_loc = 0;
+    int n_loc = 0, n_unwanted = 0;
     srand(5);
     for (int q = 0; q < 2000; q++) {
         s_point x;
         for (int a = 0; a < 3; a++)
-            x.coords[a] = D->bbox_min.coords[a] + (D->bbox_max.coords[a] - D->bbox_min.coords[a]) * rnd(NULL);
-        n_loc += vdiagram_find_cell(D, f, x) != vdiagram_find_cell(D, m, x);
+            x.coords[a] = D->bbox_min.coords[a] + (D->bbox_max.coords[a] - D->bbox_min.coords[a]) * rnd();
+        int c = vdiagram_find_cell(D, f, x);
+        if (c >= 0 && !m->wanted[c]) { c = VDIAGRAM_CELL_UNWANTED; n_unwanted++; }
+        n_loc += vdiagram_find_cell(D, m, x) != c;
     }
-    printf("%-28s cells %3d wanted %3d bad %d find_cell differs %d %s\n", name, f->seeds.N, n_want,
-           n_bad, n_loc, n_bad || n_loc || !n_want ? "FAIL" : "OK");
-    return n_bad || n_loc || !n_want;
+    int fail = n_bad || n_loc || !n_want || !n_unwanted;
+    printf("%-34s cells %3d wanted %3d bad %d find_cell differs %d %s\n", name, f->seeds.N, n_want,
+           n_bad, n_loc, fail ? "FAIL" : "OK");
+    return fail;
 }
 
-/* mesh NULL = unit cube; n random seeds in the bbox, the last a copy of the first. */
-static int run(const char *mesh, int n, bool weighted, bool merge)
+/* Seeds of a case: n random seeds in the bbox, the last a copy of the first, or
+ * (lattice > 0) a lattice^3 grid over the bbox grown by 5 % on each side. */
+static s_points case_seeds(const s_vor3d_domain *D, int n, int lattice)
 {
-    s_vor3d_opts o = { .randd01 = rnd, .tol_dup = 1e-12, .diagram_merge_stray_components = merge };
+    s_point lo = D->bbox_min, d = subtract_points(D->bbox_max, lo);
+    s_points S = { lattice ? lattice * lattice * lattice : n, NULL };
+    S.p = malloc(sizeof(s_point) * (size_t)S.N);
+    if (lattice) {
+        int k = 0;
+        for (int i = 0; i < lattice; i++) for (int j = 0; j < lattice; j++) for (int l = 0; l < lattice; l++)
+            S.p[k++] = (s_point){{{ lo.x + d.x * (-.05 + 1.1 * i / (lattice - 1)),
+                                    lo.y + d.y * (-.05 + 1.1 * j / (lattice - 1)),
+                                    lo.z + d.z * (-.05 + 1.1 * l / (lattice - 1)) }}};
+        return S;
+    }
+    for (int i = 0; i < n; i++)
+        for (int a = 0; a < 3; a++) S.p[i].coords[a] = lo.coords[a] + d.coords[a] * rnd();
+    S.p[n - 1] = S.p[0];
+    return S;
+}
+
+/* mesh NULL = unit cube. Weights: random (random seeds) or a few heavy seeds
+ * (lattice). Each mask (every stride-th seed, and the duplicate) in 3 variants. */
+static int run(const char *mesh, int n, int lattice, bool weighted, bool merge)
+{
+    s_vor3d_opts o = { .tol_dup = 1e-12, .diagram_merge_stray_components = merge };
     s_vor3d_domain D;
     srand(3);
     if (!mesh) {
@@ -116,33 +139,34 @@ static int run(const char *mesh, int n, bool weighted, bool merge)
     const char *name = mesh ? strrchr(mesh, '/') + 1 : "cube";
     if (!vor3d_domain_is_valid(&D)) { printf("%s: domain FAIL\n", name); return 1; }
 
-    s_points S = { n, malloc(sizeof(s_point) * (size_t)n) };
+    s_points S = case_seeds(&D, n, lattice);
+    n = S.N;
     double *w = weighted ? malloc(sizeof(double) * (size_t)n) : NULL;
+    double sp = cbrt(D.volume / n);
+    for (int i = 0; w && i < n; i++)
+        w[i] = !lattice ? 0.01 * rnd() : (i % 7 == 0 && i < 21) ? 4.0 * sp * sp : 0.01 * sp * sp;
     bool *want = malloc(sizeof(bool) * (size_t)n);
     int *kept = malloc(sizeof(int) * (size_t)n), *kept_m = malloc(sizeof(int) * (size_t)n);
-    for (int i = 0; i < n; i++) {
-        for (int a = 0; a < 3; a++)
-            S.p[i].coords[a] = D.bbox_min.coords[a] + (D.bbox_max.coords[a] - D.bbox_min.coords[a]) * rnd(NULL);
-        if (w) w[i] = 0.01 * rnd(NULL);
-        want[i] = i % 3 == 0;
-    }
-    S.p[n - 1] = S.p[0];
-    want[n - 1] = true;
 
     char label[64];
     int n_fail = 0;
-    s_vdiagram f = build(o, &D, &S, w, kept);
+    s_vdiagram f = vdiagram_from_seeds(&o, &D, &S, w, kept);
     if (!vdiagram_is_valid(&f)) { printf("%s: full diagram FAIL\n", name); n_fail++; goto out; }
-    for (int variant = 0; variant < 3; variant++) {
-        s_vor3d_opts om = o;
-        om.diagram_want_cells = want;
-        om.diagram_skip_cell_surfaces = variant == 2;
-        s_vdiagram m = build(om, &D, &S, w, variant == 0 ? kept_m : NULL);
-        if (variant == 0 && !same_ints(kept, kept_m, n)) { printf("%s: kept differs FAIL\n", name); n_fail++; }
-        snprintf(label, sizeof label, "%s%s %s", name, weighted ? " w" : "",
-                 variant == 0 ? "mask" : variant == 1 ? "mask, no kept" : "mask, no surf");
-        n_fail += compare(label, &D, &f, &m, kept, want, n, variant == 2);
-        free_vdiagram(&m);
+    for (int stride = 3; stride <= 17; stride += 14) {
+        for (int i = 0; i < n; i++) want[i] = i % stride == 0;
+        want[n - 1] = true;
+        for (int variant = 0; variant < 3; variant++) {
+            s_vor3d_opts om = o;
+            om.diagram_want_cells = want;
+            om.diagram_skip_cell_surfaces = variant == 2;
+            s_vdiagram m = vdiagram_from_seeds(&om, &D, &S, w, variant == 0 ? kept_m : NULL);
+            if (variant == 0 && !same_ints(kept, kept_m, n)) { printf("%s: kept differs FAIL\n", name); n_fail++; }
+            snprintf(label, sizeof label, "%s%s%s 1/%d %s", name, lattice ? " lattice" : "",
+                     weighted ? " w" : "", stride,
+                     variant == 0 ? "mask" : variant == 1 ? "mask, no kept" : "mask, no surf");
+            n_fail += compare(label, &D, &f, &m, kept, want, n, variant == 2);
+            free_vdiagram(&m);
+        }
     }
     free_vdiagram(&f);
 out:
@@ -154,10 +178,12 @@ out:
 int main(void)
 {
     int n_fail = 0;
-    n_fail += run(NULL, 60, false, false);
-    n_fail += run("example/meshes/lshape.obj", 80, false, false);
-    n_fail += run("example/meshes/lshape.obj", 80, true, false);
-    n_fail += run("example/meshes/trefoil.obj", 125, false, true);
+    n_fail += run(NULL, 60, 0, false, false);
+    n_fail += run("example/meshes/lshape.obj", 80, 0, false, false);
+    n_fail += run("example/meshes/lshape.obj", 80, 0, true, false);
+    n_fail += run("example/meshes/trefoil.obj", 125, 0, false, true);
+    n_fail += run("example/meshes/ushape.obj", 0, 5, false, true);
+    n_fail += run("example/meshes/ushape.obj", 0, 5, true, true);
     printf("%s\n", n_fail ? "FAIL" : "ALL OK");
     return n_fail != 0;
 }

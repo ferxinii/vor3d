@@ -15,8 +15,6 @@
 #include <string.h>
 #include <math.h>
 
-static double rnd(void *ctx) { (void)ctx; return rand() / (RAND_MAX + 1.0); }
-
 static void tri(const s_vcell_surface *s, int t, s_point f[3])
 {
     for (int k = 0; k < 3; k++) f[k] = s->mesh.points.p[s->mesh.faces[3*t+k]];
@@ -61,9 +59,8 @@ static s_point seed_point(const s_vdiagram *vd, int i)
 
 static int run(const char *mesh, int G, bool weighted)
 {
-    srand(7);
     s_trimesh m = trimesh_from_obj(mesh);
-    s_vor3d_domain D = vor3d_domain_from_trimesh(&(s_vor3d_opts){ .randd01 = rnd }, &m);
+    s_vor3d_domain D = vor3d_domain_from_trimesh(NULL, &m);
     free_trimesh(&m);
     if (!vor3d_domain_is_valid(&D)) { printf("%s: domain FAIL\n", mesh); return 1; }
     s_point lo = D.bbox_min, d = subtract_points(D.bbox_max, lo);
@@ -80,7 +77,7 @@ static int run(const char *mesh, int G, bool weighted)
     }
     s_vdiagram v[2];
     for (int mo = 0; mo < 2; mo++)
-        v[mo] = vdiagram_from_seeds(&(s_vor3d_opts){ .randd01 = rnd, .tol_dup = 1e-12,
+        v[mo] = vdiagram_from_seeds(&(s_vor3d_opts){ .tol_dup = 1e-12,
                                                      .diagram_merge_stray_components = mo }, &D, &S, w, NULL);
     int ok = vdiagram_is_valid(&v[0]) && vdiagram_is_valid(&v[1]) && v[0].seeds.N == v[1].seeds.N;
     int n_stray = 0, n_unres = 0, n_bad = 0, n_split = 0;

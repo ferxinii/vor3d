@@ -1341,7 +1341,7 @@ static int try_cavity_expansion(s_scplx *dt,
         s_dt_builder lb = dt->exact_ids
             ? dt_builder_begin_exact(&lpts, 0.0, &bb_lo, &bb_hi, dt->pred_reg, l2g,
                                      dt->points.N, false)
-            : dt_builder_begin(&lpts, NULL, 0.0, &bb_lo, &bb_hi, NULL, NULL, false);
+            : dt_builder_begin(&lpts, NULL, 0.0, &bb_lo, &bb_hi, false);
         free(lpts_arr);
         if (!lb._stack) { goto done; }
         ldt = dt_builder_end(&lb, true, NULL, NULL, 0);

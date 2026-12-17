@@ -148,7 +148,7 @@ static int count_unmatched(const s_vdiagram *vd)
 
 static int run(const char *name, const s_trimesh *mesh, int N, unsigned long long seed)
 {
-    s_vor3d_opts o = { .randd01 = rnd, .tol_dup = 1e-12 };
+    s_vor3d_opts o = { .tol_dup = 1e-12 };
     rng_state = seed;
     s_vor3d_domain D = vor3d_domain_from_trimesh(&o, mesh);
     if (!vor3d_domain_is_valid(&D)) { printf("%s: domain failed\n", name); return 1; }

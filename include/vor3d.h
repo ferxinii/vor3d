@@ -84,7 +84,7 @@ bool vor3d_domain_contains(const s_vor3d_domain *d, s_point p);
 
 /* Voronoi (weights NULL) or power diagram of exactly the given seeds, clipped
  * to the domain; seeds outside it are kept (their cells may be empty).
- * opts: tol_dup, randd01/rctx, diagram_merge_stray_components,
+ * opts: tol_dup, diagram_merge_stray_components,
  * diagram_skip_cell_surfaces, diagram_want_cells.
  * out_kept_idx (nullable): slot of input seed i in vd, -1 if duplicate or
  * power-redundant. Zeroed on failure, which includes a cell facet thinner than
@@ -98,8 +98,10 @@ bool vdiagram_is_valid(const s_vdiagram *vd);
 /* (domain_volume - sum of cell volumes) / domain_volume; NaN if some cell was not
  * wanted (its volume is not in vd). */
 double vdiagram_vol_rel_err(const s_vdiagram *vd);
-/* Index of the cell containing x, or -1 if x is outside the domain; exact.
+/* Index of the cell containing x, -1 if x is outside the domain, or
+ * VDIAGRAM_CELL_UNWANTED if x is in a cell that was not wanted (vd.wanted); exact.
  * domain: the one vd was built on. On a face shared by cells: any of them. */
+#define VDIAGRAM_CELL_UNWANTED (-2)
 int vdiagram_find_cell(const s_vor3d_domain *domain, const s_vdiagram *vd, s_point x);
 void free_vdiagram(s_vdiagram *vd);
 void free_vcell(s_vcell *c);

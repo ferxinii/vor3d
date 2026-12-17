@@ -6,7 +6,6 @@
  *   inside_10k     : 10k exact inside/outside queries on the mesh (point_in_trimesh)
  *   dt_20k/dt_100k : unweighted incremental DT of random points
  *   rt_20k         : weighted (regular) DT of random balls
- *   dt_100k_rng / vor_box_2k_rng : same with a walk RNG (indirect-call cost)
  *   vor_box_2k     : convex Voronoi (vdiagram_from_seeds, convex domain) of 2k seeds in a cube
  *   cdt_mesh       : exact CDT (cdt_tetrahedralize) of the mesh
  *   medax_mesh     : medax_from_trimesh on the mesh
@@ -31,8 +30,6 @@
 #include "trimesh.h"
 #include "points.h"
 #include "dynarray.h"
-#include "random.h"
-static double rnd01(void *c) { return random_uniform_double(c); }
 
 #define BENCH_SEED 12345
 static const double TOL = 1e-12;
@@ -106,10 +103,8 @@ static void bench_dt(const char *name, int N, int weighted)
         for (int i = 0; i < N; i++) { double r = rnd(0.001, 0.01); w[i] = r * r; }
     }
 
-    s_random_context rc = random_initialize(BENCH_SEED);
-    bool rng = strstr(name, "rng") != NULL;
     double t0 = wall();
-    s_dt_builder b = dt_builder_begin(&pts, w, TOL, NULL, NULL, rng ? rnd01 : NULL, &rc, true);
+    s_dt_builder b = dt_builder_begin(&pts, w, TOL, NULL, NULL, true);
     int Nreal = 0;
     s_scplx dt = dt_builder_end(&b, false, &Nreal, NULL, 0);
     double el = wall() - t0;
@@ -134,10 +129,8 @@ static void bench_vor_box(const char *name)
     s_points cpts = { .N = 8, .p = corners };
     s_vor3d_domain dom = vor3d_domain_from_points(&cpts);
     s_points seeds = random_points_cube(N, 0.05, 0.95);   /* all strictly inside */
-    s_random_context rc = random_initialize(BENCH_SEED);
-    bool rng = strstr(name, "rng") != NULL;
     double t0 = wall();
-    s_vdiagram vd = vdiagram_from_seeds(&(s_vor3d_opts){ .tol_dup = TOL, .randd01 = rng ? rnd01 : NULL, .rctx = &rc }, &dom, &seeds, NULL, NULL);
+    s_vdiagram vd = vdiagram_from_seeds(&(s_vor3d_opts){ .tol_dup = TOL }, &dom, &seeds, NULL, NULL);
     double el = wall() - t0;
 
     char d[128];
@@ -263,9 +256,7 @@ int main(int argc, char **argv)
     if (want(filter, "dt_100k"))     bench_dt("dt_100k", 100000, 0);
     if (want(filter, "dt_100k_morton")) bench_dt("dt_100k_morton", 100000, 0);
     if (want(filter, "rt_20k"))      bench_dt("rt_20k", 20000, 1);
-    if (want(filter, "dt_100k_rng")) bench_dt("dt_100k_rng", 100000, 0);
     if (want(filter, "vor_box_2k"))  bench_vor_box("vor_box_2k");
-    if (want(filter, "vor_box_2k_rng")) bench_vor_box("vor_box_2k_rng");
     if (want(filter, "cdt_mesh"))    bench_cdt(&mesh);
     if (want(filter, "medax_mesh"))  bench_medax(&mesh, 0.01);
     if (want(filter, "ncvx_mesh"))   bench_ncvx(&mesh);

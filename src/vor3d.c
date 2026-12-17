@@ -390,7 +390,7 @@ s_vdiagram vdiagram_from_seeds(const s_vor3d_opts *opts, const s_vor3d_domain *d
     struct vdiagram_locate *loc = NULL;
     bool *wanted = NULL;                         /* by kept seed; NULL = every cell */
 
-    if (!build_seed_dt(seeds, weights, domain->bbox_min, domain->bbox_max, TOL, opts, kept,
+    if (!build_seed_dt(seeds, weights, domain->bbox_min, domain->bbox_max, TOL, kept,
                        &seed_dt, &N))
         goto fail;
     s_points real_seeds = { .N = N, .p = seed_dt.points.p };   /* real seeds packed first */
@@ -547,9 +547,10 @@ int vdiagram_find_cell(const s_vor3d_domain *domain, const s_vdiagram *vd, s_poi
             if (power_cmp(vd, w, x, i, j) < 0) { i = j; moved = true; break; }
         }
     }
-    /* Parts of cell i merged into another cell. */
+    /* Parts of cell i merged into another cell. A masked clip lists every part
+     * merged into or out of a wanted cell, and gives no other part a wanted owner. */
     if (vd->loc && vd->loc->moved_off)
         for (int k = vd->loc->moved_off[i]; k < vd->loc->moved_off[i+1]; k++)
-            if (in_tet(&vd->loc->moved[k], x)) return vd->loc->moved[k].owner;
-    return i;
+            if (in_tet(&vd->loc->moved[k], x)) { i = vd->loc->moved[k].owner; break; }
+    return vd->wanted && !vd->wanted[i] ? VDIAGRAM_CELL_UNWANTED : i;
 }

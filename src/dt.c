@@ -2065,7 +2065,6 @@ static s_dt_builder dt_builder_begin_impl(const s_points *seeds, const double *w
                               double TOL_dup, const s_point *bb_min_hint,
                               const s_point *bb_max_hint, bool exact,
                               const int *l2g_real, int scratch_base,
-                              double (*randd01)(void *), void *rctx,
                               s_implicit_pred_reg *shared_reg, bool shuffle)
 {
     s_dt_builder b = {0};
@@ -2082,11 +2081,6 @@ static s_dt_builder dt_builder_begin_impl(const s_points *seeds, const double *w
     if (!initialize_scplx(seeds, weights, &b.dt, bb_min_hint, bb_max_hint)) {
         free(ignored); stack_free(stack); free(stack); return b;
     }
-    /* Attach the caller's RNG BEFORE the seed-insertion loop below so every
-     * point-location walk during construction uses it. */
-    b.dt.randd01 = randd01;
-    b.dt.rctx = rctx;
-
     if (exact && !shared_reg) {
         /* Exact GLOBAL DT: OWN a fresh registry -- register every point
          * (sentinels 0..3 + seeds) as an explicit entry.  Registry index ==
@@ -2177,10 +2171,10 @@ static s_dt_builder dt_builder_begin_impl(const s_points *seeds, const double *w
 
 s_dt_builder dt_builder_begin(const s_points *seeds, const double *weights, double TOL_dup,
                               const s_point *bb_min_hint, const s_point *bb_max_hint,
-                              double (*randd01)(void *), void *rctx, bool shuffle)
+                              bool shuffle)
 {
     return dt_builder_begin_impl(seeds, weights, TOL_dup, bb_min_hint, bb_max_hint,
-                                 false, NULL, 0, randd01, rctx, NULL, shuffle);
+                                 false, NULL, 0, NULL, shuffle);
 }
 
 s_dt_builder dt_builder_begin_exact(const s_points *seeds, double TOL_dup,
@@ -2189,7 +2183,7 @@ s_dt_builder dt_builder_begin_exact(const s_points *seeds, double TOL_dup,
                                     int scratch_base, bool shuffle)
 {
     return dt_builder_begin_impl(seeds, NULL, TOL_dup, bb_min_hint, bb_max_hint,
-                                 true, l2g_real, scratch_base, NULL, NULL, reg, shuffle);
+                                 true, l2g_real, scratch_base, reg, shuffle);
 }
 
 
@@ -2364,7 +2358,7 @@ s_tetmesh delaunay_3d(const s_vor3d_opts *opts, const s_points *pts,
     int *kept = malloc((size_t)pts->N * sizeof(int));
     if (!kept) return (s_tetmesh){0};
     for (int i = 0; i < pts->N; i++) kept[i] = i;
-    s_dt_builder b = dt_builder_begin(pts, weights, c.tol_dup, NULL, NULL, c.randd01, c.rctx, true);
+    s_dt_builder b = dt_builder_begin(pts, weights, c.tol_dup, NULL, NULL, true);
     if (!b._stack) { free(kept); return (s_tetmesh){0}; }
     s_scplx dt = dt_builder_end(&b, /*keep_big_tetra=*/false, NULL, kept, pts->N);
 

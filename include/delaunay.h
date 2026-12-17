@@ -18,7 +18,7 @@ typedef struct tetmesh {
 } s_tetmesh;
 
 /* Delaunay triangulation, or regular triangulation if weights != NULL.
- * opts: tol_dup, randd01/rctx. out_kept_idx (nullable): index of input point i
+ * opts: tol_dup. out_kept_idx (nullable): index of input point i
  * in t.points, -1 if duplicate or redundant. Zeroed on failure. */
 s_tetmesh delaunay_3d(const s_vor3d_opts *opts, const s_points *pts,
                       const double *weights, int *out_kept_idx);

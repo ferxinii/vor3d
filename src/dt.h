@@ -45,12 +45,9 @@ typedef struct {
 /* shuffle: insert the seeds in a random order, always the same one (input in a
  * spatially coherent order is slow otherwise). Ids do not change; which copy of a
  * duplicate survives does. */
-/* randd01/rctx: caller's RNG in [0,1) randomizing the point-location walks (start
- * + face order); stored on the returned complex, propagates through dt_builder_end.
- * NULL = fixed deterministic order. The complex must not outlive rctx. */
 s_dt_builder dt_builder_begin(const s_points *seeds, const double *weights, double TOL_dup,
                                const s_point *bb_min_hint, const s_point *bb_max_hint,
-                               double (*randd01)(void *), void *rctx, bool shuffle);
+                               bool shuffle);
 
 /* Exact-id build (CDT): all builder predicates run on an s_implicit_pred_reg
  * (registry index == scplx point index; see geometry/gtests_implicit.h), no

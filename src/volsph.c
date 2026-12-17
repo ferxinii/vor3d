@@ -640,7 +640,7 @@ static double union_core(const s_points *centers, const double radii[],
     if (!weights || !ball_of_point) { free(weights); free(ball_of_point); return NAN; }
     for (int i = 0; i < N; i++) { weights[i] = radii[i]*radii[i]; ball_of_point[i] = i; }
 
-    s_dt_builder b = dt_builder_begin(centers, weights, TOL_dup, NULL, NULL, NULL, NULL, true);
+    s_dt_builder b = dt_builder_begin(centers, weights, TOL_dup, NULL, NULL, true);
     if (!b._stack) { free(weights); free(ball_of_point); return NAN; }
     s_scplx dt = dt_builder_end(&b, /*keep_big_tetra=*/true, NULL, ball_of_point, N);
 

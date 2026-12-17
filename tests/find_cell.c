@@ -37,7 +37,7 @@ static bool in_some_piece(const s_vcell *c, s_point x)
 static int run(const char *mesh, int G, bool weighted, bool merge, int NQ)
 {
     srand(7);
-    s_vor3d_opts o = { .randd01 = rnd, .tol_dup = 1e-12, .diagram_merge_stray_components = merge };
+    s_vor3d_opts o = { .tol_dup = 1e-12, .diagram_merge_stray_components = merge };
     s_vor3d_domain D;
     if (!mesh) {
         s_point c[8];

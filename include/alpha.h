@@ -21,7 +21,7 @@ typedef struct alpha_complex {
 } s_alpha_complex;
 
 /* Alpha complex at alpha, a SQUARED (power) radius; power distance |x-p|^2 - w.
- * opts: tol_dup, randd01/rctx. out_kept_idx (nullable): index of input point i
+ * opts: tol_dup. out_kept_idx (nullable): index of input point i
  * in ac.points, -1 if not in K. An empty K is not a failure; on failure
  * ac.alpha = NAN. */
 s_alpha_complex alpha_complex_3d(const s_vor3d_opts *opts, const s_points *pts,
@@ -44,9 +44,9 @@ typedef struct alpha_shape {
 
 /* Surface of the union of the (weighted) Delaunay tets with squared power
  * radius <= alpha, repaired to be edge-manifold. alpha = NAN: the smallest
- * alpha that keeps every point. opts: tol_dup, randd01/rctx,
- * alpha_shape_return_tets. out_kept_idx (nullable): index of input point i in
- * as.surface.points, -1 if not a surface vertex. On failure as.alpha = NAN. */
+ * alpha that keeps every point. opts: tol_dup, alpha_shape_return_tets.
+ * out_kept_idx (nullable): index of input point i in as.surface.points, -1 if
+ * not a surface vertex. On failure as.alpha = NAN. */
 s_alpha_shape alpha_shape_3d(const s_vor3d_opts *opts, const s_points *pts,
                              const double *weights, double alpha, int *out_kept_idx);
 bool alpha_shape_is_valid(const s_alpha_shape *as);

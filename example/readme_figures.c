@@ -394,8 +394,7 @@ static void fig_ashape(void)
     const int N = 6000;
     s_points pts = random_seeds_in(&d, N);
     double vol = d.volume, h = cbrt(vol / N);
-    s_random_context r = random_initialize(11);
-    s_alpha_shape as = alpha_shape_3d(&(s_vor3d_opts){ .tol_dup = 1e-12, .randd01 = rnd01_cb, .rctx = &r }, &pts, NULL, pow(2.4*h, 2), NULL);
+    s_alpha_shape as = alpha_shape_3d(&(s_vor3d_opts){ .tol_dup = 1e-12 }, &pts, NULL, pow(2.4*h, 2), NULL);
     if (!alpha_shape_is_valid(&as)) { fprintf(stderr, "alpha shape failed\n"); exit(1); }
     printf("  alpha %.4g, %d faces, volume %.4f (domain %.4f)\n", as.alpha, as.surface.Nf, as.volume, vol);
     r3d_view v = { 20, 20, 0.86 };

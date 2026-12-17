@@ -11,7 +11,7 @@
 #include "random.h"
 #include "plot/vor3d_plot.h"
 
-/* RNG callback for the library: walk order in the DT (does not change the result). */
+/* Uniform in [0,1), for random_point_uniform_3D. */
 static double rnd01(void *ctx) { return random_uniform_double(ctx); }
 
 static void report(const char *name, const s_vdiagram *vd)
@@ -29,7 +29,7 @@ static void report(const char *name, const s_vdiagram *vd)
 int main(void)
 {
     s_random_context rng = random_initialize(1);
-    s_vor3d_opts opts = { .randd01 = rnd01, .rctx = &rng };
+    s_vor3d_opts opts = { 0 };
 
     /* 1. Unit cube domain (convex hull of its 8 corners), 50 random seeds. */
     s_point corners[8];

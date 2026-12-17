@@ -415,6 +415,31 @@ int canonical_edge_cluster(int cell_seed, int j1, int j2,
     return n;
 }
 
+/* 1 iff tet t and the tet across its face f lie in one Delaunay cell with >= 5
+ * cospherical (weighted: orthospherical) vertices, i.e. the other tet's opposite
+ * vertex *q lies exactly on t's sphere. Each such pair is reported from one side
+ * (the tet at the lower address). */
+static int cospherical_across(const s_scplx *dt, const s_ncell *t, int f, int *q)
+{
+    int NP = dt->points.N;
+    const s_point *P = dt->points.p;
+    const double *w = dt->weights;
+    const int *v = t->vertex_id;
+    for (int k = 0; k < 4; k++) if (v[k] < 0 || v[k] >= NP) return 0;
+    const s_ncell *o = t->opposite[f];
+    if (!o || (uintptr_t)o < (uintptr_t)t) return 0;
+    *q = -1;
+    for (int k = 0; k < 4 && *q < 0; k++) {
+        int x = o->vertex_id[k];
+        if (x != v[0] && x != v[1] && x != v[2] && x != v[3]) *q = x;
+    }
+    if (*q < 0 || *q >= NP) return 0;
+    s_point sph[4] = { P[v[0]], P[v[1]], P[v[2]], P[v[3]] };
+    if (!w) return test_insphere(sph, P[*q]) == 0;
+    double ws[4] = { w[v[0]], w[v[1]], w[v[2]], w[v[3]] };
+    return test_orthosphere(4, sph, ws, P[*q], w[*q]) == 0;
+}
+
 /* degen[v] = 1 iff real seed v is a vertex of a Delaunay cell with >= 5 cospherical
  * (weighted: orthospherical) vertices, auxiliary points included, i.e. of two
  * face-adjacent DT tets whose opposite vertex lies exactly on the other's sphere.
@@ -427,34 +452,124 @@ uint8_t *seed_degenerate_flags(const s_scplx *dt, int N)
 {
     uint8_t *degen = calloc((size_t)(N > 0 ? N : 1), 1);
     if (!degen) return NULL;
-    int NP = dt->points.N;
-    const s_point *P = dt->points.p;
-    const double *w = dt->weights;
-    for (const s_ncell *t = dt->head; t; t = t->next) {
-        const int *v = t->vertex_id;
-        if (v[0] < 0 || v[0] >= NP || v[1] < 0 || v[1] >= NP ||
-            v[2] < 0 || v[2] >= NP || v[3] < 0 || v[3] >= NP) continue;
+    for (const s_ncell *t = dt->head; t; t = t->next)
         for (int f = 0; f < 4; f++) {
-            const s_ncell *o = t->opposite[f];
-            if (!o || (uintptr_t)o < (uintptr_t)t) continue;     /* each pair once */
-            int q = -1;
-            for (int k = 0; k < 4; k++) {
-                int x = o->vertex_id[k];
-                if (x != v[0] && x != v[1] && x != v[2] && x != v[3]) { q = x; break; }
-            }
-            if (q < 0 || q >= NP) continue;
-            s_point sph[4] = { P[v[0]], P[v[1]], P[v[2]], P[v[3]] };
-            int on;
-            if (w) {
-                double ws[4] = { w[v[0]], w[v[1]], w[v[2]], w[v[3]] };
-                on = test_orthosphere(4, sph, ws, P[q], w[q]) == 0;
-            } else on = test_insphere(sph, P[q]) == 0;
-            if (!on) continue;
-            for (int k = 0; k < 4; k++) if (v[k] < N) degen[v[k]] = 1;
+            int q;
+            if (!cospherical_across(dt, t, f, &q)) continue;
+            for (int k = 0; k < 4; k++) if (t->vertex_id[k] < N) degen[t->vertex_id[k]] = 1;
             if (q < N) degen[q] = 1;
         }
-    }
     return degen;
+}
+
+static int cmp_ptr_asc(const void *a, const void *b)
+{
+    uintptr_t x = (uintptr_t)*(const s_ncell *const *)a, y = (uintptr_t)*(const s_ncell *const *)b;
+    return (x > y) - (x < y);
+}
+
+static int cmp_pair_asc(const void *a, const void *b)
+{
+    const int *x = a, *y = b;
+    return x[0] != y[0] ? (x[0] > y[0]) - (x[0] < y[0]) : (x[1] > y[1]) - (x[1] < y[1]);
+}
+
+static int uf_find(int *p, int x) { while (p[x] != x) { p[x] = p[p[x]]; x = p[x]; } return x; }
+
+/* Real seeds whose cells can share a point with the cell of real seed v: the cells
+ * through a point are those of the vertices of one Delaunay cell, so they are v's
+ * Delaunay neighbours and, for a Delaunay cell with >= 5 cospherical vertices (tets
+ * joined by cospherical_across), its other real vertices. CSR:
+ * near[off[v] .. off[v+1]-1], sorted, without v. 1 OK, 0 no memory. */
+int seed_near_cells(const s_scplx *dt, const s_cell_adjacency *adj, int N,
+                    int **out_off, int **out_near)
+{
+    *out_off = NULL; *out_near = NULL;
+    int nt = dt->N_ncells, ok = 0, np = 0;
+    const s_ncell **tets = malloc(sizeof(*tets) * (size_t)(nt ? nt : 1));
+    int *par  = malloc(sizeof(int) * (size_t)(nt ? nt : 1));
+    char *deg = calloc((size_t)(nt ? nt : 1), 1);
+    int *pairs = NULL, *off = calloc((size_t)N + 1, sizeof(int)), *near = NULL;
+    if (!tets || !par || !deg || !off) goto out;
+    int n = 0;
+    for (const s_ncell *t = dt->head; t && n < nt; t = t->next) tets[n++] = t;
+    qsort(tets, (size_t)n, sizeof(*tets), cmp_ptr_asc);
+    for (int i = 0; i < n; i++) par[i] = i;
+
+    /* Delaunay cells: union of the tets joined across cospherical faces. */
+    for (int i = 0; i < n; i++)
+        for (int f = 0; f < 4; f++) {
+            int q;
+            if (!cospherical_across(dt, tets[i], f, &q)) continue;
+            const s_ncell *o = tets[i]->opposite[f];
+            const s_ncell **hit = bsearch(&o, tets, (size_t)n, sizeof(*tets), cmp_ptr_asc);
+            if (!hit) continue;
+            int a = uf_find(par, i), b = uf_find(par, (int)(hit - tets));
+            if (a != b) par[a < b ? b : a] = a < b ? a : b;
+            deg[i] = deg[hit - tets] = 1;
+        }
+
+    /* (cell, real member) pairs, sorted and unique. */
+    int cap = 0;
+    for (int i = 0; i < n; i++) cap += deg[i] ? 4 : 0;
+    if (!(pairs = malloc(sizeof(int) * 2 * (size_t)(cap ? cap : 1)))) goto out;
+    for (int i = 0; i < n; i++) {
+        if (!deg[i]) continue;
+        for (int k = 0; k < 4; k++) {
+            int v = tets[i]->vertex_id[k];
+            if (v >= 0 && v < N) { pairs[2*np] = uf_find(par, i); pairs[2*np+1] = v; np++; }
+        }
+    }
+    qsort(pairs, (size_t)np, 2 * sizeof(int), cmp_pair_asc);
+    int nu = 0;
+    for (int k = 0; k < np; k++)
+        if (nu == 0 || pairs[2*k] != pairs[2*(nu-1)] || pairs[2*k+1] != pairs[2*(nu-1)+1]) {
+            pairs[2*nu] = pairs[2*k]; pairs[2*nu+1] = pairs[2*k+1]; nu++;
+        }
+
+    /* Count, then fill: neighbours + the other members of each cell. */
+    for (int pass = 0; pass < 2; pass++) {
+        int *cur = pass ? calloc((size_t)N, sizeof(int)) : NULL;
+        if (pass && !cur) goto out;
+        for (int v = 0; v < N; v++)
+            for (int k = adj->offset[v]; k < adj->offset[v+1]; k++) {
+                int j = adj->neighbor[k];
+                if (j < 0 || j >= N) continue;
+                if (pass) near[off[v] + cur[v]++] = j; else off[v + 1]++;
+            }
+        for (int a = 0; a < nu; ) {
+            int b = a;
+            while (b < nu && pairs[2*b] == pairs[2*a]) b++;
+            for (int x = a; x < b; x++)
+                for (int y = a; y < b; y++) {
+                    if (x == y) continue;
+                    int v = pairs[2*x+1];
+                    if (pass) near[off[v] + cur[v]++] = pairs[2*y+1]; else off[v + 1]++;
+                }
+            a = b;
+        }
+        if (!pass) {
+            for (int v = 0; v < N; v++) off[v + 1] += off[v];
+            if (!(near = malloc(sizeof(int) * (size_t)(off[N] ? off[N] : 1)))) goto out;
+        }
+        free(cur);
+    }
+
+    /* Sort each list and drop repeats (compacting the CSR in place). */
+    int w = 0;
+    for (int v = 0; v < N; v++) {
+        int lo = off[v], hi = off[v + 1];
+        qsort(near + lo, (size_t)(hi - lo), sizeof(int), cmp_int_asc);
+        off[v] = w;
+        for (int k = lo; k < hi; k++)
+            if (k == lo || near[k] != near[k - 1]) near[w++] = near[k];
+    }
+    off[N] = w;
+    *out_off = off; *out_near = near; off = NULL; near = NULL;
+    ok = 1;
+out:
+    free(tets); free(par); free(deg); free(pairs); free(off); free(near);
+    return ok;
 }
 
 /* Seed DT shared by both clip routes: the real seeds plus 8 FAR auxiliary points
@@ -470,7 +585,7 @@ uint8_t *seed_degenerate_flags(const s_scplx *dt, int N)
  * (nullable, length seeds->N, pre-filled with the identity) is composed with
  * the DT compaction (duplicates / power-redundant seeds -> -1). */
 int build_seed_dt(const s_points *seeds, const double *weights,
-                  s_point mn, s_point mx, double TOL, const s_vor3d_opts *opts,
+                  s_point mn, s_point mx, double TOL,
                   int *out_kept_idx, s_scplx *out_dt, int *out_N)
 {
     s_point c  = { .x = 0.5*(mn.x+mx.x), .y = 0.5*(mn.y+mx.y), .z = 0.5*(mn.z+mx.z) };
@@ -486,8 +601,7 @@ int build_seed_dt(const s_points *seeds, const double *weights,
     s_point big_min = { .x = c.x-(FAR+2)*h, .y = c.y-(FAR+2)*h, .z = c.z-(FAR+2)*h };
     s_point big_max = { .x = c.x+(FAR+2)*h, .y = c.y+(FAR+2)*h, .z = c.z+(FAR+2)*h };
 
-    s_dt_builder builder = dt_builder_begin(seeds, weights, TOL, &big_min, &big_max,
-                                              opts ? opts->randd01 : NULL, opts ? opts->rctx : NULL, true);
+    s_dt_builder builder = dt_builder_begin(seeds, weights, TOL, &big_min, &big_max, true);
     if (!builder._stack) return 0;
     s_points aux_pts = { .N = 8, .p = aux };
     if (!dt_builder_extend(&builder, &aux_pts, TOL)) {

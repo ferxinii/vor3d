@@ -28,8 +28,6 @@
 #include "volsph.h"
 #include "scplx.h"
 #include "dynarray.h"
-#include "random.h"
-static double rnd01(void *c) { return random_uniform_double(c); }
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -137,11 +135,10 @@ int main(void)
     printf("[unweighted] complex vs shape, closure, kept\n");
     double alphas[] = { 1e-6, 0.002, 0.005, 0.01, 0.05, 1e3 };
     for (int a = 0; a < 6; a++) {
-        s_random_context r1 = random_initialize(3), r2 = random_initialize(3);
-        s_alpha_complex ac = alpha_complex_3d(&(s_vor3d_opts){ .tol_dup = 1e-12, .randd01 = rnd01, .rctx = &r1 }, &pts, NULL, alphas[a], kept);
+        s_alpha_complex ac = alpha_complex_3d(&(s_vor3d_opts){ .tol_dup = 1e-12 }, &pts, NULL, alphas[a], kept);
         CHECK(alpha_complex_is_valid(&ac) && ac.alpha == alphas[a], "complex alpha=%g failed", alphas[a]);
         check_complex(&ac, &pts, NULL, kept, "unweighted");
-        s_alpha_shape as = alpha_shape_3d(&(s_vor3d_opts){ .tol_dup = 1e-12, .randd01 = rnd01, .rctx = &r2 }, &pts, NULL, alphas[a], kept);
+        s_alpha_shape as = alpha_shape_3d(&(s_vor3d_opts){ .tol_dup = 1e-12 }, &pts, NULL, alphas[a], kept);
         double vk = complex_tet_volume(&ac);
         if (ac.N_tets == 0) CHECK(!alpha_shape_is_valid(&as), "empty in-set must fail the shape");
         else {

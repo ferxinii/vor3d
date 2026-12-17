@@ -16,10 +16,11 @@ typedef struct simplical_complex {  // May in stack
     int walk_stamp;      // in_ncell_walk loop-detection stamp; independent of mark_stamp
                          // so the walk never collides with CDT/other mark_token users.
     int walk_hint_vid;   // vertex id near the last successful walk's result; the next
-                         // walk starts at point2tet[walk_hint_vid] instead of a random
+                         // walk starts at point2tet[walk_hint_vid] instead of a fixed
                          // tet (O(1) hops for spatially coherent insertions/queries).
                          // Any start tet is valid, so a stale hint (post-compaction id
-                         // reuse) is harmless; out-of-range/NULL falls back to random.
+                         // reuse) is harmless; out-of-range/NULL falls back to the first
+                         // point2tet entry, else head.
     struct ncell **point2tet;  // [v] = one tet containing vertex v; NULL if unused
     int exact_ids;  // 0 = coordinate predicates (default); 1 = exact predicates by vertex id
                     // (see dt_predseam.h), resolved against *pred_reg below.
@@ -39,10 +40,6 @@ typedef struct simplical_complex {  // May in stack
                               // Compile with -DNCELL_NO_POOL for plain per-cell malloc
                               // (ASAN-friendly: use-after-free of a flipped tet stays
                               // detectable instead of silently reading a recycled cell).
-    double (*randd01)(void *); // caller's RNG in [0,1): randomizes walk start + face
-    void *rctx;                // order; NULL = fixed deterministic order (loop detection +
-                               // brute-force backstop keep it sound). Set by the build
-                               // entry points; propagates through by-value copies.
 } s_scplx;
 
 
