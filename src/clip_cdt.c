@@ -1128,13 +1128,18 @@ static int merge_stray_components(const s_points *real_seeds, const s_points *cd
      * fans start at the min-key vertex, so the region across a triangle is the
      * component of its twin (same plane, same corner keys) in j. Each interface is
      * counted once: from the clipped side, or from the lower cell of a clipped pair.
-     * Two disjoint patches of one bisector plane are never cross-linked. */
+     * Two disjoint patches of one bisector plane are never cross-linked.
+     * With no stray node the graph stays empty: the flood labels every seed node
+     * with its own cell and merge_closure follows edges only to strays, so no edge
+     * is ever read. */
+    int n_stray = 0;
+    for (int nd = 0; nd < Nnode; nd++) n_stray += !nodes[nd].is_seed;
     if (!(interior = calloc((size_t)N, 1))) goto cleanup;
     size_t n_cbis = 0;
     for (int i = 0; i < N; i++) {
         const s_piece_slot *sl = (const s_piece_slot *)piece_tri_off[i].items;
         interior[i] = (piece_tri_off[i].N == 2 && sl[0].tet[0] < 0) || receive[i] == 2;
-        if (interior[i]) continue;
+        if (interior[i] || n_stray == 0) continue;
         for (size_t t = 0; t < surf[i].tri.N; t++)
             if (((const s_surf_tri *)dynarray_get_ptr_c(&surf[i].tri, t))->plane.tag == PK_BIS) n_cbis++;
     }
@@ -1143,7 +1148,7 @@ static int merge_stray_components(const s_points *real_seeds, const s_points *cd
                    ms_tw_hash, ms_tw_equals, NULL)) goto cleanup;
     s_dynarray raw = dynarray_initialize(sizeof(s_ms_edge), 64);
     int graph_ok = raw.items != NULL;
-    for (int pass = 0; pass < 2 && graph_ok; pass++)    /* 0: fill twn, 1: link */
+    for (int pass = 0; pass < 2 && graph_ok && n_stray > 0; pass++)    /* 0: fill twn, 1: link */
         for (int i = 0; i < N && graph_ok; i++) {
             int np = (int)piece_tri_off[i].N - 1;
             if (np <= 0 || interior[i]) continue;
