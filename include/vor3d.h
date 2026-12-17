@@ -42,7 +42,8 @@ typedef struct vdiagram {
     int      *adj_offset;     /* cell adjacency (CSR): neighbours of cell i are     */
     int      *adj_neighbor;   /*   adj_neighbor[adj_offset[i] .. adj_offset[i+1]-1] */
     double    domain_volume;
-    double    vol_rel_err;    /* (domain_volume - sum of cell volumes) / domain_volume */
+    bool     *wanted;         /* per cell: built (opts.diagram_want_cells); NULL = every cell.
+                                 An unwanted cell is empty, like a cell with no volume */
     bool      is_convex;      /* kernel that built it */
     struct vdiagram_locate *loc;   /* private: for vdiagram_find_cell; may be NULL */
 } s_vdiagram;
@@ -84,16 +85,19 @@ bool vor3d_domain_contains(const s_vor3d_domain *d, s_point p);
 /* Voronoi (weights NULL) or power diagram of exactly the given seeds, clipped
  * to the domain; seeds outside it are kept (their cells may be empty).
  * opts: tol_dup, randd01/rctx, diagram_merge_stray_components,
- * diagram_skip_cell_surfaces.
+ * diagram_skip_cell_surfaces, diagram_want_cells.
  * out_kept_idx (nullable): slot of input seed i in vd, -1 if duplicate or
  * power-redundant. Zeroed on failure, which includes a cell facet thinner than
  * double precision (e.g. seeds within ~1e-14 of a grid or of a mirror-symmetric
- * set, in a rotated frame); non-convex domain: only while building the cell
- * surfaces (diagram_skip_cell_surfaces avoids it). */
+ * set, in a rotated frame); non-convex domain: only while building the surface
+ * of a wanted cell (diagram_skip_cell_surfaces avoids it). */
 s_vdiagram vdiagram_from_seeds(const s_vor3d_opts *opts, const s_vor3d_domain *domain,
                                const s_points *seeds, const double *weights, int *out_kept_idx);
 
 bool vdiagram_is_valid(const s_vdiagram *vd);
+/* (domain_volume - sum of cell volumes) / domain_volume; NaN if some cell was not
+ * wanted (its volume is not in vd). */
+double vdiagram_vol_rel_err(const s_vdiagram *vd);
 /* Index of the cell containing x, or -1 if x is outside the domain; exact.
  * domain: the one vd was built on. On a face shared by cells: any of them. */
 int vdiagram_find_cell(const s_vor3d_domain *domain, const s_vdiagram *vd, s_point x);

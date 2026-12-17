@@ -148,7 +148,7 @@ static void digest_diagram(s_digest *g, const s_vdiagram *vd, const int *kept, i
     push_iv(g, vd->adj_offset, vd->seeds.N + 1);
     push_iv(g, vd->adj_neighbor, vd->adj_offset[vd->seeds.N]);
     push_d(g, vd->domain_volume, 3, s, mag);
-    push_d(g, vd->vol_rel_err, 0, s, 1);
+    push_d(g, vdiagram_vol_rel_err(vd), 0, s, 1);
     for (int i = 0; i < vd->seeds.N; i++) {
         const s_vcell *c = &vd->vcells[i];
         push_i(g, c->seed_id);

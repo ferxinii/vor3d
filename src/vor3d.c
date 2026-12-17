@@ -341,12 +341,31 @@ bool vor3d_domain_contains(const s_vor3d_domain *d, s_point p)
 
 /* ---- Diagram ---- */
 
+/* Kept cells wanted by the per-input-seed mask want (seed i is slot kept[i], -1
+ * dropped); NULL on no memory. */
+static bool *wanted_kept_cells(const bool *want, const int *kept, int n_in, int N)
+{
+    bool *w = calloc((size_t)(N > 0 ? N : 1), sizeof(bool));
+    if (!w) return NULL;
+    for (int i = 0; i < n_in; i++)
+        if (want[i] && kept[i] >= 0) w[kept[i]] = true;
+    return w;
+}
+
+/* Every cell not wanted becomes empty: no pieces, volume 0, no surface. */
+static void empty_unwanted_cells(s_vcell *vcells, const bool *wanted, int N)
+{
+    for (int i = 0; i < N; i++)
+        if (!wanted[i]) { free_vcell(&vcells[i]); vcells[i].seed_id = i; }
+}
+
 s_vdiagram vdiagram_from_seeds(const s_vor3d_opts *opts, const s_vor3d_domain *domain,
                                const s_points *seeds, const double *weights, int *out_kept_idx)
 {
     const double TOL = opts ? opts->tol_dup : 0.0;
     bool merge_strays = opts && opts->diagram_merge_stray_components;
     const bool skip_surfaces = opts && opts->diagram_skip_cell_surfaces;
+    const bool *want = opts ? opts->diagram_want_cells : NULL;
     const int n_in = (seeds && seeds->N > 0) ? seeds->N : 0;
     if (out_kept_idx) for (int i = 0; i < n_in; i++) out_kept_idx[i] = -1;
     if (n_in == 0 || !domain || !vor3d_domain_is_valid(domain))
@@ -355,7 +374,11 @@ s_vdiagram vdiagram_from_seeds(const s_vor3d_opts *opts, const s_vor3d_domain *d
     const bool convex = domain->is_convex;
     if (convex) merge_strays = false;       /* convex cells are always connected */
 
-    if (out_kept_idx) for (int i = 0; i < n_in; i++) out_kept_idx[i] = i;
+    /* The mask is by input seed: it needs the kept slots even when the caller does not. */
+    int *own_kept = want && !out_kept_idx ? malloc(sizeof(int) * (size_t)n_in) : NULL;
+    if (want && !out_kept_idx && !own_kept) return (s_vdiagram){0};
+    int *kept = out_kept_idx ? out_kept_idx : own_kept;
+    if (kept) for (int i = 0; i < n_in; i++) kept[i] = i;
 
     s_scplx seed_dt = {0};
     int N = 0;
@@ -365,11 +388,13 @@ s_vdiagram vdiagram_from_seeds(const s_vor3d_opts *opts, const s_vor3d_domain *d
     int *moved_off = NULL;
     s_moved_tet *moved = NULL;
     struct vdiagram_locate *loc = NULL;
+    bool *wanted = NULL;                         /* by kept seed; NULL = every cell */
 
-    if (!build_seed_dt(seeds, weights, domain->bbox_min, domain->bbox_max, TOL, opts, out_kept_idx,
+    if (!build_seed_dt(seeds, weights, domain->bbox_min, domain->bbox_max, TOL, opts, kept,
                        &seed_dt, &N))
         goto fail;
     s_points real_seeds = { .N = N, .p = seed_dt.points.p };   /* real seeds packed first */
+    if (want && !(wanted = wanted_kept_cells(want, kept, n_in, N))) goto fail;
 
     if (!build_cell_adjacency(&seed_dt, N, &adj)) goto fail;
     have_adj = true;
@@ -381,12 +406,12 @@ s_vdiagram vdiagram_from_seeds(const s_vor3d_opts *opts, const s_vor3d_domain *d
     if (!vcells) goto fail;
     if (convex) {
         if (!clip_convex_domain(&domain->convh, point_average(&domain->convh.points), &real_seeds, &seed_dt, &adj,
-                                skip_surfaces, vcells)) {
+                                skip_surfaces, wanted, vcells)) {
             for (int i = 0; i < N; i++) free_vcell(&vcells[i]);
             goto fail;
         }
     } else if (!clip_cdt_domain(domain, &real_seeds, &seed_dt, &adj,
-                                merge_strays, skip_surfaces, vcells, &moved_off, &moved)) {
+                                merge_strays, skip_surfaces, wanted, vcells, &moved_off, &moved)) {
         goto fail;
     }
 
@@ -419,14 +444,15 @@ s_vdiagram vdiagram_from_seeds(const s_vor3d_opts *opts, const s_vor3d_domain *d
     free_cell_adjacency(&adj);
     free_complex(&seed_dt);
 
-    double sum = 0.0;
-    for (int i = 0; i < N; i++) sum += vcells[i].volume;
     out.domain_volume = domain->volume;
-    out.vol_rel_err   = (domain->volume - sum) / domain->volume;
     out.is_convex     = convex;
+    if (wanted) empty_unwanted_cells(vcells, wanted, N);
+    out.wanted = wanted;
+    free(own_kept);
     return out;
 
 fail:
+    free(wanted); free(own_kept);
     free(vcells);
     free(moved_off); free(moved);
     if (loc) { free(loc->weights); free(loc->moved_off); free(loc->moved); free(loc); }
@@ -454,6 +480,16 @@ bool vdiagram_is_valid(const s_vdiagram *vd)
     return vd->vcells != NULL;
 }
 
+double vdiagram_vol_rel_err(const s_vdiagram *vd)
+{
+    double sum = 0.0;
+    for (int i = 0; i < vd->seeds.N; i++) {
+        if (vd->wanted && !vd->wanted[i]) return NAN;
+        sum += vd->vcells[i].volume;
+    }
+    return (vd->domain_volume - sum) / vd->domain_volume;
+}
+
 void free_vdiagram(s_vdiagram *vd)
 {
     if (vd->vcells) {
@@ -463,6 +499,7 @@ void free_vdiagram(s_vdiagram *vd)
     free_points(&vd->seeds);
     free(vd->adj_offset);
     free(vd->adj_neighbor);
+    free(vd->wanted);
     if (vd->loc) {
         free(vd->loc->weights);
         free(vd->loc->moved_off);

@@ -67,12 +67,12 @@ int main(int argc, char **argv)
             s_points seeds = random_seeds_inside(&dom, &rng);
             s_vdiagram vd = vdiagram_from_seeds(&(s_vor3d_opts){ .randd01 = rnd01, .rctx = &rng }, &dom, &seeds, NULL, NULL);
             free_points(&seeds);
-            if (!vdiagram_is_valid(&vd) || !(fabs(vd.vol_rel_err) <= 1e-6)) {
+            if (!vdiagram_is_valid(&vd) || !(fabs(vdiagram_vol_rel_err(&vd)) <= 1e-6)) {
                 fail++;
                 printf("%s iter %d FAILED (valid=%d vol_rel_err=%g)\n",
-                       names[shape], it, vdiagram_is_valid(&vd), vd.vol_rel_err);
-            } else if (fabs(vd.vol_rel_err) > worst) {
-                worst = fabs(vd.vol_rel_err);
+                       names[shape], it, vdiagram_is_valid(&vd), vdiagram_vol_rel_err(&vd));
+            } else if (fabs(vdiagram_vol_rel_err(&vd)) > worst) {
+                worst = fabs(vdiagram_vol_rel_err(&vd));
             }
             free_vdiagram(&vd);
         }

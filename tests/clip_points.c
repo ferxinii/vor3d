@@ -119,7 +119,7 @@ int main(void)
             if (vor3d_domain_is_valid(&D))
                 vd = vdiagram_from_seeds(NULL, &D, &S, mode == MIRROR_CUBE_W || mode == MIRROR_CUBE_W_ROT ? W : NULL, NULL);
             if (!vdiagram_is_valid(&vd)) bad++;
-            else worst = fmax(worst, fabs(vd.vol_rel_err));
+            else worst = fmax(worst, fabs(vdiagram_vol_rel_err(&vd)));
             free_vdiagram(&vd);
             free_vor3d_domain(&D);
         }

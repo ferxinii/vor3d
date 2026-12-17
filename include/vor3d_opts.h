@@ -18,6 +18,11 @@ typedef struct vor3d_opts {
                                                 cell, so every cell is connected */
     bool     diagram_skip_cell_surfaces;     /* vdiagram_from_seeds: every cell gets
                                                 N_surface = 0, surface = NULL */
+    const bool *diagram_want_cells;          /* vdiagram_from_seeds: per input seed, NULL = all.
+                                                A cell not wanted comes back empty (N_pieces 0,
+                                                volume 0, no surface), recorded in vd.wanted;
+                                                seeds, adjacency and vdiagram_find_cell are as
+                                                without it */
     bool     alpha_shape_return_tets;        /* alpha_shape_3d: also fill as.tets */
     bool     medax_return_graph;             /* medax_from_trimesh: also build ma.graph */
     double   medax_sample_spacing;           /* surface sample spacing; <= 0: mesh vertices only

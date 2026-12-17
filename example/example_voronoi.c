@@ -23,7 +23,7 @@ static void report(const char *name, const s_vdiagram *vd)
         if (v > vmax) vmax = v;
     }
     printf("%-10s %3d cells, volume min %.4f max %.4f, rel. error %.1e\n",
-           name, vd->seeds.N, vmin, vmax, vd->vol_rel_err);
+           name, vd->seeds.N, vmin, vmax, vdiagram_vol_rel_err(vd));
 }
 
 int main(void)

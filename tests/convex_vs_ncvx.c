@@ -147,8 +147,8 @@ static void compare(const char *tag, const s_vor3d_domain *dc, const s_vor3d_dom
     if (vc.seeds.N != vn.seeds.N) goto out;
 
     double V = dc->volume;
-    CHECK(fabs(vc.vol_rel_err) <= 1e-9, "%s: convex vol_rel_err %.3e", tag, vc.vol_rel_err);
-    CHECK(fabs(vn.vol_rel_err) <= 1e-9, "%s: ncvx vol_rel_err %.3e", tag, vn.vol_rel_err);
+    CHECK(fabs(vdiagram_vol_rel_err(&vc)) <= 1e-9, "%s: convex vol_rel_err %.3e", tag, vdiagram_vol_rel_err(&vc));
+    CHECK(fabs(vdiagram_vol_rel_err(&vn)) <= 1e-9, "%s: ncvx vol_rel_err %.3e", tag, vdiagram_vol_rel_err(&vn));
 
     int M = vc.seeds.N, n_empty = 0, vbad = 0, abad = 0, sbad = 0;
     double worst = 0;
@@ -221,7 +221,7 @@ static void compare(const char *tag, const s_vor3d_domain *dc, const s_vor3d_dom
     int n_drop = 0;
     for (int i = 0; i < N; i++) if (kc[i] < 0) n_drop++;
     printf("  %-34s N=%4d kept=%4d dropped=%3d empty=%3d worst|dv|=%.1e |da|=%.1e rel_err cvx=%+.1e ncvx=%+.1e\n",
-           tag, N, M, n_drop, n_empty, worst, aworst, vc.vol_rel_err, vn.vol_rel_err);
+           tag, N, M, n_drop, n_empty, worst, aworst, vdiagram_vol_rel_err(&vc), vdiagram_vol_rel_err(&vn));
 out:
     free_vdiagram(&vc); free_vdiagram(&vn);
     free(kc); free(kn);

@@ -115,9 +115,9 @@ static int run(const char *fam, int i, int cell, int may_fail)
         free_vor3d_domain(&dom);
         return 0;
     }
-    if (!vdiagram_is_valid(&vd) || !(fabs(vd.vol_rel_err) <= 1e-6)) {
+    if (!vdiagram_is_valid(&vd) || !(fabs(vdiagram_vol_rel_err(&vd)) <= 1e-6)) {
         printf("%s %d: diagram FAIL (valid %d, vol_rel_err %.3e)\n", fam, i,
-               vdiagram_is_valid(&vd), vdiagram_is_valid(&vd) ? vd.vol_rel_err : 0.0);
+               vdiagram_is_valid(&vd), vdiagram_is_valid(&vd) ? vdiagram_vol_rel_err(&vd) : 0.0);
         fail = 1;
     } else if (cell >= 0 && !(kept[cell] >= 0 && vd.vcells[kept[cell]].volume > 0)) {
         printf("%s %d: cell %d is empty\n", fam, i, cell);
@@ -138,7 +138,7 @@ static int run(const char *fam, int i, int cell, int may_fail)
             }
         }
     }
-    if (!fail) printf("%s %d: ok (%d seeds, vol_rel_err %.2e)\n", fam, i, ns, vd.vol_rel_err);
+    if (!fail) printf("%s %d: ok (%d seeds, vol_rel_err %.2e)\n", fam, i, ns, vdiagram_vol_rel_err(&vd));
     if (vdiagram_is_valid(&vd)) free_vdiagram(&vd);
     free_vor3d_domain(&dom);
     return fail;

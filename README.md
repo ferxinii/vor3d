@@ -30,7 +30,7 @@ domain volume to within 1.5e-14 (relative).
   Coordinates and volumes are ordinary `double`s: a point where three planes meet (seed
   bisectors, domain faces) is solved in floating point with a proven error bound, and exactly when
   that bound exceeds 1e-11 of its distance to the seed.
-- **The cells tile the domain.** `vd.vol_rel_err = 1 - (sum of cell volumes) / (domain volume)`
+- **The cells tile the domain.** `vdiagram_vol_rel_err(&vd) = 1 - (sum of cell volumes) / (domain volume)`
   stays at rounding level: at most 2.4e-14 for up to 100,000 random seeds in each of the six
   gallery domains (see [Performance](#performance)), and no cell is ever lost.
 - **Degenerate input works.** Grid-aligned seeds are the classic failure case (every 5 seeds are
@@ -251,7 +251,7 @@ int main(void)
     s_vdiagram vd = vdiagram_from_seeds(&opts, &dom, &seeds, NULL, NULL);
     for (int i = 0; i < vd.seeds.N; i++)
         printf("cell %d: volume %g\n", i, vd.vcells[i].volume);
-    printf("domain %g, relative error %.1e\n", vd.domain_volume, vd.vol_rel_err);
+    printf("domain %g, relative error %.1e\n", vd.domain_volume, vdiagram_vol_rel_err(&vd));
 
     free_vdiagram(&vd); free_points(&seeds); free_vor3d_domain(&dom); free_trimesh(&mesh);
 }

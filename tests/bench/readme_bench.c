@@ -2,7 +2,7 @@
  * seeds in the six gallery domains, N = 1k .. 100k.
  *
  * Timed: CPU time of vdiagram_from_seeds only (domain built once beforehand), single thread, unweighted,
- * diagram_merge_stray_components = false (cell surfaces are always built). Accuracy: vd.vol_rel_err, i.e. 1 - (sum of cell
+ * diagram_merge_stray_components = false (cell surfaces are always built). Accuracy: vdiagram_vol_rel_err(&vd), i.e. 1 - (sum of cell
  * volumes) / (domain volume). Seeds: uniform in the domain (srand(12345) per run).
  *
  * Output: two Markdown tables on stdout (time, error), and perf_time.png / perf_error.png
@@ -69,7 +69,7 @@ static double run(const s_vor3d_domain *d, int N, double *err)
     s_vdiagram vd = vdiagram_from_seeds(&(s_vor3d_opts){ .tol_dup = 1e-12 }, d, &S, NULL, NULL);
     double t = cpu_now() - t0;
     if (!vdiagram_is_valid(&vd) || vd.seeds.N != N) { fprintf(stderr, "diagram failed (N = %d)\n", N); exit(1); }
-    *err = vd.vol_rel_err;
+    *err = vdiagram_vol_rel_err(&vd);
     free_vdiagram(&vd);
     free_points(&S);
     return t;

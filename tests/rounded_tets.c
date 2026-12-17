@@ -57,7 +57,7 @@ static int diagram_ok(const s_trimesh *m)
         }
     s_points S = { 20, P };
     s_vdiagram vd = vdiagram_from_seeds(NULL, &D, &S, NULL, NULL);
-    int ok = vdiagram_is_valid(&vd) && fabs(vd.vol_rel_err) < 1e-9;
+    int ok = vdiagram_is_valid(&vd) && fabs(vdiagram_vol_rel_err(&vd)) < 1e-9;
     free_vdiagram(&vd);
     free_vor3d_domain(&D);
     return ok;

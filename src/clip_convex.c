@@ -1047,7 +1047,7 @@ static int cvx_find_vertex(const struct cvx_dom *D, const int *cls, int nc)
  * (allocation, degenerate domain, or a failed lattice: printed). */
 int clip_convex_domain(const s_convh *hull, s_point center, const s_points *real_seeds,
                        s_scplx *seed_dt, const s_cell_adjacency *adj, bool skip_surfaces,
-                       s_vcell *vcells)
+                       const bool *want, s_vcell *vcells)
 {
     int N = real_seeds->N;
     int Nf = hull->Nf;
@@ -1312,7 +1312,7 @@ int clip_convex_domain(const s_convh *hull, s_point center, const s_points *real
     /* pieces + surfaces: one double per vertex key in the whole diagram first */
     if (!surf_acc_unify_coords(acc, N)) goto err;
     for (int i = 0; i < N; i++) {
-        if (!cvx_finish_cell(&vcells[i], i, &acc[i], &lat[i], !skip_surfaces)) goto err;
+        if (!cvx_finish_cell(&vcells[i], i, &acc[i], &lat[i], cell_gets_surface(skip_surfaces, want, i))) goto err;
         surf_acc_free(&acc[i]); cvx_lat_free(&lat[i]);
     }
     rc = 1;

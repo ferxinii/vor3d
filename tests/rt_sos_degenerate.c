@@ -132,7 +132,7 @@ static void run_flat(const char *name, const s_vor3d_domain *dom, int N,
         s_points seeds = { N, P };
         s_vdiagram vd = vdiagram_from_seeds(NULL, dom, &seeds, W, kept);
         if (!vdiagram_is_valid(&vd)) { bad_dgm++; continue; }
-        if (!(fabs(vd.vol_rel_err) < 1e-12)) bad_vol++;
+        if (!(fabs(vdiagram_vol_rel_err(&vd)) < 1e-12)) bad_vol++;
         int ok = vd.seeds.N == N - 1 && kept[pos[0]] == -1;
         for (int i = 1; i < N; i++) ok = ok && kept[pos[i]] >= 0;
         if (!ok) bad_kept++;

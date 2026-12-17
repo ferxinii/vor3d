@@ -84,7 +84,7 @@ static s_vdiagram diagram(const s_points *seeds, const double *w, const s_vor3d_
 {
     s_vdiagram vd = vdiagram_from_seeds(&(s_vor3d_opts){ .tol_dup = TOL, .diagram_merge_stray_components = merge_strays }, dom, seeds, w, kept);
     if (!vd.vcells) { fprintf(stderr, "vdiagram_from_seeds failed\n"); exit(1); }
-    printf("  diagram: %d cells, vol_rel_err %.2e\n", vd.seeds.N, vd.vol_rel_err);
+    printf("  diagram: %d cells, vol_rel_err %.2e\n", vd.seeds.N, vdiagram_vol_rel_err(&vd));
     return vd;
 }
 
